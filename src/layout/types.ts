@@ -2,6 +2,11 @@ import type { Rational } from '../core/rational.js';
 import type { MeasureEventIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
 export interface BBox {
   readonly minX: number; // sp
   readonly minY: number; // sp (Y-up)
@@ -17,7 +22,9 @@ export type GlyphRole =
   | 'flag'
   | 'rest'
   | 'accidental'
-  | 'dot';
+  | 'dot'
+  | 'tupletDigit'
+  | 'repeatDot';
 
 export interface GlyphBox {
   readonly kind: 'glyph';
@@ -37,16 +44,23 @@ export interface LineShape {
   readonly x2: number;
   readonly y2: number;
   readonly thickness: number; // sp
-  readonly role: 'staffLine' | 'stem' | 'ledgerLine' | 'barline';
+  readonly role: 'staffLine' | 'stem' | 'ledgerLine' | 'barline' | 'tupletBracket' | 'graceSlash';
 }
 
 export interface PolygonShape {
   readonly kind: 'polygon';
-  readonly points: readonly { readonly x: number; readonly y: number }[];
+  readonly points: readonly Point[];
   readonly role: 'beam';
 }
 
-export type LayoutItem = GlyphBox | LineShape | PolygonShape;
+export interface BezierCurveShape {
+  readonly kind: 'bezierPath';
+  readonly role: 'tie' | 'slur';
+  readonly outer: readonly [Point, Point, Point, Point];
+  readonly inner: readonly [Point, Point, Point, Point];
+}
+
+export type LayoutItem = GlyphBox | LineShape | PolygonShape | BezierCurveShape;
 
 export interface DebugColumnInfo {
   readonly eventId: string;
@@ -73,6 +87,7 @@ export interface LayoutTree {
 export interface LayoutOptions {
   readonly metrics?: SmuflMetrics;
   readonly targetWidth?: number; // block justified width in sp
+  readonly hideTimeSig?: boolean;
 }
 
 export interface PositionedHead {
@@ -95,6 +110,7 @@ export interface ColumnLayout {
   readonly restGlyph: GlyphBox | null;
   readonly unBeamedStem: LineShape | null;
   readonly unBeamedFlag: GlyphBox | null;
+  readonly graceItems: readonly LayoutItem[];
   readonly leftExtent: number;
   readonly rightExtent: number;
   readonly anchors: readonly { readonly x: number; readonly y: number; readonly label: string }[];
@@ -147,8 +163,25 @@ export function shiftItemX<T extends LayoutItem>(item: T, dx: number): T {
       x2: item.x2 + dx,
     };
   }
+  if (item.kind === 'polygon') {
+    return {
+      ...item,
+      points: item.points.map((pt) => ({ x: pt.x + dx, y: pt.y })),
+    };
+  }
   return {
     ...item,
-    points: item.points.map((pt) => ({ x: pt.x + dx, y: pt.y })),
+    outer: [
+      { x: item.outer[0].x + dx, y: item.outer[0].y },
+      { x: item.outer[1].x + dx, y: item.outer[1].y },
+      { x: item.outer[2].x + dx, y: item.outer[2].y },
+      { x: item.outer[3].x + dx, y: item.outer[3].y },
+    ],
+    inner: [
+      { x: item.inner[0].x + dx, y: item.inner[0].y },
+      { x: item.inner[1].x + dx, y: item.inner[1].y },
+      { x: item.inner[2].x + dx, y: item.inner[2].y },
+      { x: item.inner[3].x + dx, y: item.inner[3].y },
+    ],
   };
 }

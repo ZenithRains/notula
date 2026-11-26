@@ -31,6 +31,12 @@
 | `SPC-02` | `spec/06-horizontal-spacing.md` | `minInterColumnGap = 0.55 sp` | 极端连续和弦带临时记号时，最小间隙 `0.55 sp` 是否显得拥挤 | Gourlay (1987) |
 | `SPC-03` | `spec/06-horizontal-spacing.md` | 光学补偿：上干接下干 `+0.20 sp`，下干接上干 `-0.15 sp` | 仅限相近音高或全局生效？对带符杠组内相邻音符是否施加减半系数 | Gould p. 40–41 / Ross p. 62–64 |
 | `SPC-04` | `spec/06-horizontal-spacing.md` | `preBarlineGap = 0.90 sp`, `postBarlineGap = 1.00 sp` | 小节首音带升号时 `postBarlineGap` 与 `accidental` 左缘叠加的视觉留白校验 | Gould p. 42 |
+| `TIE-03` | `spec/07-ties-slurs.md` | `tieHorizontalGap = 0.25 sp`，垂直起点 `±0.35 sp`，弧高 `0.55..1.35 sp` | 跨小节极短延音线及谱线中峰避让 `+0.22 sp` 的视觉微调 | Gould p. 65–67 |
+| `SLUR-03` | `spec/07-ties-slurs.md` | 端点偏置 `0.45 / 0.70 sp`，基础拱高 `0.85..2.8 sp`，碰撞裕量 `0.28 sp` | 大跨度跳进（跨 2 八度）连线端头抬升与防“蘑菇头”曲线权重 | Gould p. 112–118 |
+| `TUP-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `tupletNumToBeamGap = 0.45 sp`，`tupletClearance = 0.55 sp`，钩长 `0.65 sp` | 连音括号何时省略（如含断杠或跨越休止符）及多位数字缺口宽度 | Gould p. 196–200 |
+| `CAD-01` | `spec/08-tuplets-cadenza-grace-repeats.md` | `\cadenzaOn` 下未加 `[` `]` 的连续音符默认按每 4 音分组 | 华彩长音阶按 4 音、6 音或节拍习惯分组的排版审美 | Gould p. 566 |
+| `GRC-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `graceScale = 0.65`，符干宽 `0.09 sp`，内部/宿主间距 `0.45 sp` | 倚音在双拍子拥挤小节内与小节线/前音符的间隙压缩极限 | Gould p. 127–131 |
+| `GRC-03` | `spec/08-tuplets-cadenza-grace-repeats.md` | 多音成杠短倚音对角斜线（长度 `1.4 sp`，斜率 `+0.8`） | 单音（使用 SMuFL 锚点）vs 多音成杠倚音的斜线角度与穿透位置 | Gould p. 129–130 |
 
 ---
 
@@ -64,3 +70,32 @@
 4. **`ACC-01` 障碍物全包避让**：规定“先二度错位与加线、后排布临时记号”，临时记号与纵向相交的加线及错位符头保持 `accidentalToNoteGap`，消除 `cis'4` 升号撞下加一线漏洞。
 5. **`SPC-01` + `SPC-02` + `SPC-05` 休止符与拉伸防除零**：`d_min` 统计覆盖休止符解决 `c'4 r32` 负间距问题；列左右包围盒改从已定位字形与加线实际墨迹取极值；块级拉伸增加空弹簧与非法 `targetWidth` 守卫。
 6. **`DOT-01` & `DSL-01`**：附点改用无界最近空闲奇数步搜索避免四音以上密集和弦耗尽候选；词法器采用整数与小节线最长匹配消除二义性。
+
+---
+
+## 4. Codex Audit Pass #2 对抗式审查提示词（针对 `spec/07` & `spec/08`）
+
+```text
+请严格遵循 AGENTS.md 中的净室红线（禁止查阅或引用 LilyPond/MuseScore/Verovio 源码），
+逐一审查 spec/07-ties-slurs.md、spec/08-tuplets-cadenza-grace-repeats.md 以及更新后的 spec/smufl-mvp-metrics.json（53 个字形）：
+
+1. 数值一致性检查：核对 tieEndpointThickness / tieMidpointThickness / slurEndpointThickness / slurMidpointThickness / tupletBracketThickness / repeatBarlineDotSeparation 与 tuplet0..9 / tupletColon / repeatDot / graceNoteSlash 锚点是否与 spec/smufl-mvp-metrics.json 完全一致。
+2. 双贝塞尔几何证明检查：验证 TIE-04 / SLUR-04 沿常值单位法向量 N 偏移（endpoints ±0.05 sp, controls ±0.13 sp）在 t=0, 0.5, 1 处的厚度与零自交性；检查端点水平/垂直几乎重合或极短跨度退化情况。
+3. IR 交互与状态机边界：
+   - 检查 TIE-01 跨小节延音线 + IR-05 pendingAutoClose + IR-04 barState 的交互，以及 cis'1 ~ cis'2 cis'2 的变音行为。
+   - 检查 GRC-01 倚音在 \cadenzaOn、小节首音、带有临时记号宿主音及 d_min 剔除逻辑的边界。
+   - 检查 REL-01 \relative 在和弦 <p0 p1 p2>、休止符、连音符与反复记号嵌套下的八度还原逻辑。
+4. DSL 与词法歧义：检查 ~、(、)、!、?、|:、:|、:|:、\tuplet N/M { ... }、\relative c' { ... }、\grace { ... } 与现有词法（PitchName、Duration、Barline）是否产生切分冲突。
+
+请按 [严重 / 中等 / 建议] 分级输出修改建议及对应 Rule ID，不要修改源码。
+```
+
+---
+
+## 5. Codex Audit Pass #2 已修复闭环记录
+
+1. **`TIE-04` 零自交前提补全**：要求 `P3.x - P0.x > 0.2 sp` 且四点沿弦投影严格单调有序 `0 <= s1 <= s2 <= L`，并在 `SLUR-03` 每次抬升迭代中按新弦重建控制点，杜绝任意斜率下的自交或反转。
+2. **`SLUR-03` 密集采样与全局障碍收集**：由 9 点采样升级为 `max(24, ceil(span * 8))` 密集采样并计入 `0.11 sp` 半厚度，在控制多边形完整 X 范围内收集障碍（豁免端头附着对象）。
+3. **`TIE-01 / IR-04 / IR-05 / GRC-01 / ACC-05` 确定性四步结算顺序**：锁定跨小节被延音线连接的音符跳过 `barState` 写回、`c'4 ~ \grace { d'8 } c'4` 延音保留、`cis'1 \grace { cis'32 } cis'2` 倚音先行写入小节 `barState`。
+4. **`TUP-01 / TUP-02` 括号省略精确条件**：先由 `BEAM-01` 完成主符杠分组，仅当连音符事件 ID 严格等于完整主符杠组时省略括号。
+5. **`REP-01 / REL-01 / GRC-03` 边界补全**：保存曲首 `|:` 为 `openingBarline`；明确 `repeatDot` 左中原点与整串 `tuplet` 数字墨迹居中；补全 16/32 分短倚音斜线回退与跨块 `\relative` 作用域。

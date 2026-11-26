@@ -49,7 +49,8 @@ export function layoutChordAccidentals(
   heads: readonly PositionedHead[],
   ledgerLines: readonly LineShape[],
   metrics: SmuflMetrics,
-  sourceId: string
+  sourceId: string,
+  scale = 1
 ): GlyphBox[] {
   const rawItems: Array<{ glyphName: SmuflGlyphName; step: number }> = [];
   for (const n of sortedNotesAsc) {
@@ -61,6 +62,10 @@ export function layoutChordAccidentals(
     }
   }
   if (rawItems.length === 0) return [];
+
+  const toNoteGap = ACCIDENTAL_CONSTANTS.toNoteGap * scale;
+  const colGap = ACCIDENTAL_CONSTANTS.columnGap * scale;
+  const vPad = ACCIDENTAL_CONSTANTS.verticalPad * scale;
 
   // Obstacles: all positioned noteheads + ledger line rectangles
   const obstacles: ObstacleRect[] = [];
@@ -83,15 +88,12 @@ export function layoutChordAccidentals(
     .map((item) => {
       const m = metrics.glyphs[item.glyphName];
       const y = item.step * 0.5;
-      const minY = y + m.bBoxSW[1];
-      const maxY = y + m.bBoxNE[1];
+      const minY = y + m.bBoxSW[1] * scale;
+      const maxY = y + m.bBoxNE[1] * scale;
 
       let localTargetLeftX = Infinity;
       for (const obs of obstacles) {
-        if (
-          obs.minY <= maxY + ACCIDENTAL_CONSTANTS.verticalPad &&
-          obs.maxY >= minY - ACCIDENTAL_CONSTANTS.verticalPad
-        ) {
+        if (obs.minY <= maxY + vPad && obs.maxY >= minY - vPad) {
           if (obs.minX < localTargetLeftX) {
             localTargetLeftX = obs.minX;
           }
@@ -107,8 +109,8 @@ export function layoutChordAccidentals(
         y,
         minY,
         maxY,
-        width: m.width,
-        bBoxNE0: m.bBoxNE[0],
+        width: m.width * scale,
+        bBoxNE0: m.bBoxNE[0] * scale,
         localTargetLeftX,
       };
     });
@@ -130,11 +132,7 @@ export function layoutChordAccidentals(
     let placed = false;
     for (const col of columns) {
       const collides = col.some(
-        (other) =>
-          !(
-            item.maxY + ACCIDENTAL_CONSTANTS.verticalPad <= other.minY ||
-            other.maxY + ACCIDENTAL_CONSTANTS.verticalPad <= item.minY
-          )
+        (other) => !(item.maxY + vPad <= other.minY || other.maxY + vPad <= item.minY)
       );
       if (!collides) {
         col.push(item);
@@ -155,16 +153,16 @@ export function layoutChordAccidentals(
     const col = columns[c]!;
     let colRightX = Infinity;
     for (const item of col) {
-      colRightX = Math.min(colRightX, item.localTargetLeftX - ACCIDENTAL_CONSTANTS.toNoteGap);
+      colRightX = Math.min(colRightX, item.localTargetLeftX - toNoteGap);
     }
     if (c > 0) {
-      colRightX = Math.min(colRightX, prevColLeftX - ACCIDENTAL_CONSTANTS.columnGap);
+      colRightX = Math.min(colRightX, prevColLeftX - colGap);
     }
 
     let colLeftX = Infinity;
     for (const item of col) {
       const originX = colRightX - item.bBoxNE0;
-      const g = makeGlyphBox(item.glyphName, originX, item.y, 'accidental', metrics, 1, sourceId);
+      const g = makeGlyphBox(item.glyphName, originX, item.y, 'accidental', metrics, scale, sourceId);
       result.push(g);
       colLeftX = Math.min(colLeftX, g.bbox.minX);
     }

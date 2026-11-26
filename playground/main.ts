@@ -49,6 +49,22 @@ des8 f aes des' f' aes' | ges'8 ees' c' aes f des |.
 c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 `,
   },
+  {
+    label: '7. Minuet (\\relative, Slurs & Repeat)',
+    code: `% 4-bar Minuet with \\relative, slurs, tuplet, and repeat barline
+\\clef treble \\key g \\major \\time 3/4
+\\relative c'' {
+  |: d4 g,8( a b c) | d4 g,4 g4 | \\tuplet 3/2 { e'8( d c } b4 a4) | g2. :|
+}
+`,
+  },
+  {
+    label: '8. Cadenza (\\cadenzaOn, Grace, 5:4, Tie)',
+    code: `% Free-meter cadenza with acciaccatura, 5:4 tuplet, tie, and phrasing slur
+\\clef treble \\cadenzaOn
+\\acciaccatura { fis''8 } g''4( e''8 \\tuplet 5/4 { d''16 c'' b' a' g' } fis'4 ~ fis'8[ e'8] d'2) |.
+`,
+  },
 ];
 
 const dslInput = document.getElementById('dslInput') as HTMLTextAreaElement;

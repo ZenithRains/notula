@@ -27,6 +27,18 @@ export interface PitchIR {
   readonly diatonicPitch: number; // octave * 7 + letterIndex
   readonly midi: number;
   readonly displayedAccidental: Alteration | null; // null = no accidental glyph drawn
+  readonly cautionary?: boolean;
+}
+
+export interface GraceEventIR {
+  readonly kind: 'grace';
+  readonly id: string;
+  readonly acciaccatura: boolean;
+  readonly notes: readonly PitchIR[];
+  readonly baseDen: BaseDurationDen;
+  readonly dots: 0 | 1 | 2;
+  readonly beamCount: 0 | 1 | 2 | 3;
+  readonly span: Span;
 }
 
 export interface NoteOrChordEventIR {
@@ -38,6 +50,8 @@ export interface NoteOrChordEventIR {
   readonly duration: Rational;
   readonly beatStart: Rational;
   readonly beamCount: 0 | 1 | 2 | 3;
+  readonly gracePrefix?: readonly GraceEventIR[];
+  readonly tupletIds?: readonly string[];
   readonly voiceId?: string;
   readonly staffId?: string;
   readonly span: Span;
@@ -51,6 +65,7 @@ export interface RestEventIR {
   readonly duration: Rational;
   readonly beatStart: Rational;
   readonly beamCount: 0;
+  readonly tupletIds?: readonly string[];
   readonly voiceId?: string;
   readonly staffId?: string;
   readonly span: Span;
@@ -63,6 +78,25 @@ export interface BeamGroupIR {
   readonly manual: boolean;
 }
 
+export interface TieLinkIR {
+  readonly fromEventId: string;
+  readonly toEventId: string;
+  readonly diatonicPitch: number;
+  readonly alter: Alteration;
+}
+
+export interface SlurLinkIR {
+  readonly fromEventId: string;
+  readonly toEventId: string;
+}
+
+export interface TupletIR {
+  readonly id: string;
+  readonly num: number;
+  readonly den: number;
+  readonly eventIds: readonly string[];
+}
+
 export interface MeasureIR {
   readonly index: number;
   readonly clef: ClefName;
@@ -71,6 +105,7 @@ export interface MeasureIR {
   readonly showClef: boolean;
   readonly showKey: boolean;
   readonly showTime: boolean;
+  readonly openingBarline?: '|:';
   readonly events: readonly MeasureEventIR[];
   readonly beamGroups: readonly BeamGroupIR[];
   readonly barline: BarlineKind;
@@ -79,6 +114,9 @@ export interface MeasureIR {
 
 export interface ScoreIR {
   readonly measures: readonly MeasureIR[];
+  readonly ties: readonly TieLinkIR[];
+  readonly slurs: readonly SlurLinkIR[];
+  readonly tuplets: readonly TupletIR[];
   readonly minEventDuration: Rational;
   readonly diagnostics: readonly Diagnostic[];
 }

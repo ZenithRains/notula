@@ -19,13 +19,14 @@ export interface Diagnostic {
 export type PitchLetter = 'c' | 'd' | 'e' | 'f' | 'g' | 'a' | 'b';
 export type Alteration = -2 | -1 | 0 | 1 | 2;
 export type ClefName = 'treble' | 'bass' | 'alto' | 'tenor';
-export type BarlineKind = '|' | '||' | '|.';
+export type BarlineKind = '|' | '||' | '|.' | '|:' | ':|' | ':|:';
 export type BaseDurationDen = 1 | 2 | 4 | 8 | 16 | 32;
 
 export interface AstPitch {
   readonly letter: PitchLetter;
   readonly alter: Alteration;
   readonly octave: number; // c = 3, c' = 4, c, = 2
+  readonly forcedAccidental?: '!' | '?';
   readonly span: Span;
 }
 
@@ -64,6 +65,9 @@ export type AstStatement =
       readonly kind: 'note';
       readonly pitch: AstPitch;
       readonly duration: AstDuration | null;
+      readonly tie?: boolean;
+      readonly slurStart?: boolean;
+      readonly slurEnd?: boolean;
       readonly span: Span;
     }
   | {
@@ -75,6 +79,9 @@ export type AstStatement =
       readonly kind: 'chord';
       readonly pitches: readonly AstPitch[];
       readonly duration: AstDuration | null;
+      readonly tie?: boolean;
+      readonly slurStart?: boolean;
+      readonly slurEnd?: boolean;
       readonly span: Span;
     }
   | {
@@ -83,6 +90,30 @@ export type AstStatement =
     }
   | {
       readonly kind: 'beamClose';
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'tuplet';
+      readonly num: number;
+      readonly den: number;
+      readonly body: readonly AstStatement[];
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'relative';
+      readonly refPitch: AstPitch | null;
+      readonly body: readonly AstStatement[];
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'grace';
+      readonly acciaccatura: boolean;
+      readonly body: readonly AstStatement[];
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'cadenza';
+      readonly on: boolean;
       readonly span: Span;
     };
 

@@ -1,6 +1,7 @@
-import type { ScoreIR } from '../ir/types.js';
+import type { BeamGroupIR, ScoreIR } from '../ir/types.js';
 import { BRAVURA_METRICS } from '../metrics/bravura-metrics.js';
 import { chooseGroupStemDirection, layoutBeamGroup } from './beaming.js';
+import { layoutGracePrefix } from './grace.js';
 import {
   buildBarlineShapes,
   computeIdealSpace,
@@ -11,6 +12,8 @@ import {
 } from './spacing.js';
 import { buildPreamble, diatonicToStaffStep, PREAMBLE_CONSTANTS } from './staff.js';
 import { layoutNoteColumn, layoutRestColumn } from './stems-chords.js';
+import { layoutTies, layoutSlurs } from './ties-slurs.js';
+import { layoutTuplets } from './tuplets.js';
 import {
   shiftItemX,
   type ColumnLayout,
@@ -18,6 +21,8 @@ import {
   type LayoutItem,
   type LayoutOptions,
   type LayoutTree,
+  type LineShape,
+  type PolygonShape,
 } from './types.js';
 
 export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTree {
@@ -25,12 +30,14 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
   const dMin = resolveScoreDMin(ir.minEventDuration);
   const sMin = computeSMin(dMin);
 
-  // Map eventId -> group stem direction for beamed notes
   const beamedStemDir = new Map<string, 'up' | 'down'>();
   const beamedIds = new Set<string>();
+  const allBeamGroups: BeamGroupIR[] = [];
+
   for (const m of ir.measures) {
     const evMap = new Map(m.events.map((e) => [e.id, e] as const));
     for (const bg of m.beamGroups) {
+      allBeamGroups.push(bg);
       const noteEvs = bg.eventIds
         .map((id) => evMap.get(id))
         .filter((e): e is Extract<typeof e, { kind: 'notes' }> => e !== undefined && e.kind === 'notes');
@@ -44,13 +51,13 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
     }
   }
 
-  // Build local ColumnLayout for every event
+  // Build local ColumnLayout for every event (including gracePrefix attached to leftExtent)
   const measureColumns: ColumnLayout[][] = ir.measures.map((m) =>
     m.events.map((ev) => {
       if (ev.kind === 'rest') {
         return layoutRestColumn(ev, m.index, metrics);
       }
-      return layoutNoteColumn(
+      const baseCol = layoutNoteColumn(
         ev,
         m.index,
         m.clef,
@@ -58,19 +65,31 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
         beamedIds.has(ev.id),
         beamedStemDir.get(ev.id)
       );
+      if (ev.gracePrefix && ev.gracePrefix.length > 0) {
+        const graceRes = layoutGracePrefix(ev.gracePrefix, baseCol.leftExtent, m.clef, metrics);
+        return {
+          ...baseCol,
+          graceItems: graceRes.items,
+          leftExtent: Math.min(baseCol.leftExtent, graceRes.leftExtent),
+        };
+      }
+      return baseCol;
     })
   );
 
-  // Build horizontal segments (springs & fixed offsets)
   interface SpringSlot {
-    readonly index: number; // index into columnPositions
+    readonly index: number;
     readonly weight: number;
   }
 
   const preambleItems: LayoutItem[] = [];
   const columnPositions: Array<{ col: ColumnLayout; x: number; springWidth: number }> = [];
   const springSlots: SpringSlot[] = [];
-  const barlinePlacements: Array<{ measureIdx: number; leftX: number; kind: typeof ir.measures[number]['barline'] }> = [];
+  const barlinePlacements: Array<{
+    measureIdx: number;
+    leftX: number;
+    kind: typeof ir.measures[number]['barline'];
+  }> = [];
 
   let cursorX = 0;
 
@@ -78,15 +97,16 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
     const m = ir.measures[mIdx]!;
     const cols = measureColumns[mIdx]!;
     const isInitial = mIdx === 0;
+    const showTime = m.showTime && !options.hideTimeSig;
 
-    if (m.showClef || m.showKey || m.showTime) {
+    if (m.showClef || m.showKey || showTime) {
       const pre = buildPreamble(
         m.clef,
         m.key,
         m.time,
         m.showClef,
         m.showKey,
-        m.showTime,
+        showTime,
         cursorX,
         isInitial,
         metrics
@@ -98,6 +118,12 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
       cursorX = pre.rightEdgeX + gap;
     } else if (!isInitial) {
       cursorX += SPACING_CONSTANTS.postBarlineGap;
+    }
+
+    if (m.openingBarline) {
+      const openBuilt = buildBarlineShapes(m.openingBarline, cursorX, metrics);
+      preambleItems.push(...openBuilt.shapes, ...openBuilt.dots);
+      cursorX = openBuilt.rightEdgeX + SPACING_CONSTANTS.postBarlineGap;
     }
 
     if (cols.length === 0) {
@@ -124,7 +150,6 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
       const lastX = columnPositions[columnPositions.length - 1]!.x;
       const lastDurIdeal = computeIdealSpace(lastCol.event.duration, dMin, sMin);
       const minEndAfterLast = lastX + lastCol.rightExtent + SPACING_CONSTANTS.preBarlineGap;
-      // Also reserve trailing space proportional to last note's duration before barline
       cursorX = Math.max(minEndAfterLast, lastX + lastDurIdeal);
     }
 
@@ -133,7 +158,7 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
     cursorX = barInfo.rightEdgeX;
   }
 
-  // SPC-05: Block justification stretching (guarded against empty springs & invalid targetWidth)
+  // SPC-05: Block justification stretching
   let overflowed = false;
   const naturalWidth = cursorX;
   const targetW = options.targetWidth;
@@ -144,7 +169,6 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
       const sumW = springSlots.reduce((acc, s) => acc + s.weight, 0);
       const extra = targetW - naturalWidth;
       if (sumW > 0 && extra > 0) {
-        // Track cumulative shift per column index and per measure barline
         const colExtraShift = new Array<number>(columnPositions.length).fill(0);
         let running = 0;
         const slotMap = new Map<number, number>();
@@ -152,20 +176,18 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
           slotMap.set(s.index, (extra * s.weight) / sumW);
         }
 
-        // Also allocate trailing measure-end spring slightly? Spec says distribute over springs
         for (let i = 0; i < columnPositions.length; i++) {
           running += slotMap.get(i) ?? 0;
           colExtraShift[i] = running;
         }
 
-        // Re-apply shifts to columns and barlines cleanly
         for (let i = 0; i < columnPositions.length; i++) {
           columnPositions[i] = {
             ...columnPositions[i]!,
             x: columnPositions[i]!.x + colExtraShift[i]!,
           };
         }
-        // Shift barlines according to last column shift in/before each measure
+
         for (let bIdx = 0; bIdx < barlinePlacements.length; bIdx++) {
           const mIdx = barlinePlacements[bIdx]!.measureIdx;
           let lastColIdx = -1;
@@ -178,7 +200,7 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
             leftX: barlinePlacements[bIdx]!.leftX + shift,
           };
         }
-        // Make final barline outer edge match targetWidth if last measure had columns
+
         if (barlinePlacements.length > 0 && columnPositions.length > 0) {
           const lastBar = barlinePlacements[barlinePlacements.length - 1]!;
           const built = buildBarlineShapes(lastBar.kind, lastBar.leftX, metrics);
@@ -194,16 +216,14 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
     }
   }
 
-  // Compute final totalWidth from last barline's outer right edge
   let totalWidth = cursorX;
-  const barlineShapes: LayoutItem[] = [];
+  const barlineItems: LayoutItem[] = [];
   for (const bp of barlinePlacements) {
     const built = buildBarlineShapes(bp.kind, bp.leftX, metrics);
-    barlineShapes.push(...built.shapes);
+    barlineItems.push(...built.shapes, ...built.dots);
     totalWidth = Math.max(totalWidth, built.rightEdgeX);
   }
 
-  // Staff lines spanning [0, totalWidth]
   const staffThickness = metrics.engravingDefaults.staffLineThickness;
   const staffLines: LayoutItem[] = [-2, -1, 0, 1, 2].map((y) => ({
     kind: 'line',
@@ -215,16 +235,19 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
     role: 'staffLine',
   }));
 
-  // Emit all column items shifted to global X
   const columnsById = new Map<string, { col: ColumnLayout; x: number }>();
+  const globalColumns: Array<{ col: ColumnLayout; x: number }> = [];
   const colItems: LayoutItem[] = [];
   const debugAnchors: Array<{ x: number; y: number; label: string }> = [];
   const debugColumns: DebugColumnInfo[] = [];
 
   for (const entry of columnPositions) {
     const { col, x, springWidth } = entry;
-    columnsById.set(col.event.id, { col, x });
+    const placed = { col, x };
+    columnsById.set(col.event.id, placed);
+    globalColumns.push(placed);
 
+    for (const gi of col.graceItems) colItems.push(shiftItemX(gi, x));
     for (const ll of col.ledgerLines) colItems.push(shiftItemX(ll, x));
     for (const h of col.heads) colItems.push(shiftItemX(h.glyph, x));
     for (const acc of col.accidentals) colItems.push(shiftItemX(acc, x));
@@ -246,21 +269,46 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
     });
   }
 
-  // Emit beam polygons & beamed stems
-  const beamItems: LayoutItem[] = [];
+  const beamPolygons: PolygonShape[] = [];
+  const beamedStems: LineShape[] = [];
   for (const m of ir.measures) {
     for (const bg of m.beamGroups) {
       const res = layoutBeamGroup(bg, columnsById, metrics);
-      beamItems.push(...res.stems, ...res.polygons);
+      beamedStems.push(...res.stems);
+      beamPolygons.push(...res.polygons);
     }
   }
 
+  const tupletRes = layoutTuplets(
+    ir.tuplets,
+    allBeamGroups,
+    columnsById,
+    beamPolygons,
+    beamedStems,
+    metrics
+  );
+
+  const tieShapes = layoutTies(ir.ties, columnsById, metrics);
+  const slurShapes = layoutSlurs(
+    ir.slurs,
+    globalColumns,
+    beamPolygons,
+    beamedStems,
+    tupletRes.boxes,
+    metrics
+  );
+
   const allItems: LayoutItem[] = [
     ...staffLines,
-    ...barlineShapes,
+    ...barlineItems,
     ...preambleItems,
     ...colItems,
-    ...beamItems,
+    ...beamedStems,
+    ...beamPolygons,
+    ...tupletRes.lines,
+    ...tupletRes.glyphs,
+    ...tieShapes,
+    ...slurShapes,
   ];
 
   let minY = -2.0 - staffThickness / 2;
@@ -273,8 +321,13 @@ export function layoutScore(ir: ScoreIR, options: LayoutOptions = {}): LayoutTre
       const ht = item.thickness / 2;
       minY = Math.min(minY, item.y1 - ht, item.y2 - ht);
       maxY = Math.max(maxY, item.y1 + ht, item.y2 + ht);
-    } else {
+    } else if (item.kind === 'polygon') {
       for (const pt of item.points) {
+        minY = Math.min(minY, pt.y);
+        maxY = Math.max(maxY, pt.y);
+      }
+    } else {
+      for (const pt of [...item.outer, ...item.inner]) {
         minY = Math.min(minY, pt.y);
         maxY = Math.max(maxY, pt.y);
       }

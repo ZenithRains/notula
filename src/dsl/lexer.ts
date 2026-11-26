@@ -1,4 +1,4 @@
-import type { Alteration, Diagnostic, PitchLetter, Position, Span } from './ast.js';
+import type { Alteration, BarlineKind, Diagnostic, PitchLetter, Position, Span } from './ast.js';
 
 export type Token =
   | { readonly type: 'command'; readonly name: string; readonly span: Span }
@@ -15,11 +15,18 @@ export type Token =
   | { readonly type: 'ident'; readonly value: string; readonly span: Span }
   | { readonly type: 'int'; readonly value: number; readonly raw: string; readonly span: Span }
   | { readonly type: 'dots'; readonly count: number; readonly span: Span }
-  | { readonly type: 'barline'; readonly value: '|' | '||' | '|.'; readonly span: Span }
+  | { readonly type: 'barline'; readonly value: BarlineKind; readonly span: Span }
   | { readonly type: 'langle'; readonly span: Span }
   | { readonly type: 'rangle'; readonly span: Span }
   | { readonly type: 'lbracket'; readonly span: Span }
   | { readonly type: 'rbracket'; readonly span: Span }
+  | { readonly type: 'lbrace'; readonly span: Span }
+  | { readonly type: 'rbrace'; readonly span: Span }
+  | { readonly type: 'lparen'; readonly span: Span }
+  | { readonly type: 'rparen'; readonly span: Span }
+  | { readonly type: 'tilde'; readonly span: Span }
+  | { readonly type: 'bang'; readonly span: Span }
+  | { readonly type: 'question'; readonly span: Span }
   | { readonly type: 'slash'; readonly span: Span }
   | { readonly type: 'eof'; readonly span: Span };
 
@@ -65,13 +72,11 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
   while (offset < source.length) {
     const ch = source[offset]!;
 
-    // Whitespace
     if (/\s/.test(ch)) {
       advance();
       continue;
     }
 
-    // Line comment
     if (ch === '%') {
       while (offset < source.length && source[offset] !== '\n') {
         advance();
@@ -81,7 +86,6 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
 
     const start = pos();
 
-    // Command \name
     if (ch === '\\') {
       advance();
       const nameStart = offset;
@@ -103,7 +107,6 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
-    // String literal "..."
     if (ch === '"') {
       advance();
       let value = '';
@@ -137,9 +140,32 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
-    // Longest-match barline: |. -> || -> |
+    // Longest-match repeat barlines starting with ':'
+    if (ch === ':') {
+      if (source.slice(offset, offset + 3) === ':|:') {
+        advance(3);
+        tokens.push({ type: 'barline', value: ':|:', span: { start, end: pos() } });
+      } else if (source.slice(offset, offset + 2) === ':|') {
+        advance(2);
+        tokens.push({ type: 'barline', value: ':|', span: { start, end: pos() } });
+      } else {
+        advance();
+        diagnostics.push({
+          severity: 'error',
+          code: 'LEX_UNEXPECTED_CHAR',
+          message: 'Unexpected character ":" (expected :| or :|:)',
+          span: { start, end: pos() },
+        });
+      }
+      continue;
+    }
+
+    // Longest-match barline: |: -> |. -> || -> |
     if (ch === '|') {
-      if (source.slice(offset, offset + 2) === '|.') {
+      if (source.slice(offset, offset + 2) === '|:') {
+        advance(2);
+        tokens.push({ type: 'barline', value: '|:', span: { start, end: pos() } });
+      } else if (source.slice(offset, offset + 2) === '|.') {
         advance(2);
         tokens.push({ type: 'barline', value: '|.', span: { start, end: pos() } });
       } else if (source.slice(offset, offset + 2) === '||') {
@@ -153,33 +179,27 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
     }
 
     // Single-char punctuation
-    if (ch === '<') {
+    const singleMap: Record<string, Token['type']> = {
+      '<': 'langle',
+      '>': 'rangle',
+      '[': 'lbracket',
+      ']': 'rbracket',
+      '{': 'lbrace',
+      '}': 'rbrace',
+      '(': 'lparen',
+      ')': 'rparen',
+      '~': 'tilde',
+      '!': 'bang',
+      '?': 'question',
+      '/': 'slash',
+    };
+    const singleType = singleMap[ch];
+    if (singleType) {
       advance();
-      tokens.push({ type: 'langle', span: { start, end: pos() } });
-      continue;
-    }
-    if (ch === '>') {
-      advance();
-      tokens.push({ type: 'rangle', span: { start, end: pos() } });
-      continue;
-    }
-    if (ch === '[') {
-      advance();
-      tokens.push({ type: 'lbracket', span: { start, end: pos() } });
-      continue;
-    }
-    if (ch === ']') {
-      advance();
-      tokens.push({ type: 'rbracket', span: { start, end: pos() } });
-      continue;
-    }
-    if (ch === '/') {
-      advance();
-      tokens.push({ type: 'slash', span: { start, end: pos() } });
+      tokens.push({ type: singleType, span: { start, end: pos() } } as Token);
       continue;
     }
 
-    // Dots
     if (ch === '.') {
       const dotStart = offset;
       while (offset < source.length && source[offset] === '.') {
@@ -193,7 +213,6 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
-    // Longest-match integer
     if (/[0-9]/.test(ch)) {
       const numStart = offset;
       while (offset < source.length && /[0-9]/.test(source[offset]!)) {
@@ -209,7 +228,6 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
-    // Alphabetic words: pitch, rest, or keyword identifier
     if (/[a-zA-Z]/.test(ch)) {
       const wordStart = offset;
       while (offset < source.length && /[a-zA-Z]/.test(source[offset]!)) {
@@ -263,7 +281,6 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
-    // Unknown character
     advance();
     diagnostics.push({
       severity: 'error',
