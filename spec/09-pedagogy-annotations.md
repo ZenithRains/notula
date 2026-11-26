@@ -123,3 +123,73 @@ export interface TextBox {
 <c' e' g'>4_"I" <d' f' a'>4_"ii6" <g b d' f'@leading>4_"V^6_5" <c' e' g'>4@primary_"I" |
 \hl passing { d'8^"PT" e'8 } f'4-3 g'4-4 c''4-5 |.
 ```
+
+---
+
+## 3. 速度记号（Tempo & Metronome Markings）
+
+### `TEMPO-01` `\tempo` 语法与 `TempoMarkIR` 归属校验 `[STANDARD]`
+- **出处**：Gould *Behind Bars* p. 180–185、LilyPond `\tempo` 常用子集与 Notula 单谱例顶行归属原则。
+- **DSL 文法**：
+  - `TempoStmt := "\tempo" (StringLit (BeatUnit "."? "=" PositiveInt)? | BeatUnit "."? "=" PositiveInt)`
+  - 允许三种形态：文字+节拍器（`\tempo "Allegro" 4 = 120`）、纯节拍器（`\tempo 4. = 66`）与纯文字表情速度（`\tempo "a tempo"`）；
+  - 校验：`StringLit` 去除首尾空白后不能为空串；`BeatUnit ∈ {1, 2, 4, 8, 16, 32}`、至多 1 个附点 `.`、`bpm` 为 `[1, 999]` 整数，否则发出错误 `PARSE_INVALID_TEMPO` 并安全恢复至下一语句起始 token。
+- **IR 契约（`TempoMarkIR` 与 `ScoreIR.tempos`）**：
+  - 归一化四分音符速度：`quarterBpm = bpm * (4 / beatUnit) * (beatDots === 1 ? 1.5 : 1)`（例如 `4. = 66` 得 `quarterBpm = 99`，纯文字记号 `quarterBpm = undefined`）。
+  - 仅允许出现在顶行谱表（`staffIndex === 0`），置于非顶行时发警告 `IR_TEMPO_NON_TOP_STAFF` 并忽略；
+  - 禁止出现在复调分声部 `<< ... \\ ... >>`、连音符 `\tuplet` 或倚音 `\grace` / `\acciaccatura` 内部，遇到发警告 `IR_TEMPO_INVALID_CONTEXT` 并忽略；
+  - 同一 `(measureIndex, beatStart)` 出现多个 `\tempo` 时发警告 `IR_TEMPO_CONFLICT` 并保留首个；
+  - 乐谱末尾没有任何后续时值事件（音符/休止符/占位符）跟随的孤立 `\tempo` 发警告 `IR_STRAY_TEMPO` 并忽略；
+  - 合法记号按 `(measureIndex, beatStart)` 升序存入 `ScoreIR.tempos?: readonly TempoMarkIR[]`。
+
+### `TEMPO-02` 速度排版组成、SMuFL 节拍器字形度量与水平锚定 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`metNoteWhole`..`metNote32ndUp`、`metAugmentationDot`）、Gould *Behind Bars* p. 180–183。
+- **SMuFL 节拍器字形真值（`Bravura 1.482`）**：
+
+| 字形名 | 码位 | `bBoxSW` (`sp`) | `bBoxNE` (`sp`) | `advanceWidth` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `metNoteWhole` | `U+ECA2` | `[0, -0.5]` | `[1.836, 0.592]` | `1.836` |
+| `metNoteHalfUp` | `U+ECA3` | `[0, -0.564]` | `[1.364, 2.752]` | `1.364` |
+| `metNoteQuarterUp` | `U+ECA5` | `[0, -0.564]` | `[1.328, 2.752]` | `1.328` |
+| `metNote8thUp` | `U+ECA7` | `[0, -0.564]` | `[2.132, 2.784]` | `2.136` |
+| `metNote16thUp` | `U+ECA9` | `[0, -0.564]` | `[2.084, 2.8]` | `2.088` |
+| `metNote32ndUp` | `U+ECAB` | `[0, -0.564]` | `[2.152, 3.692]` | `2.152` |
+| `metAugmentationDot` | `U+ECB7` | `[0, -0.2]` | `[0.4, 0.2]` | `0.4` |
+
+- **组件排版与度量**：
+  - 文字部分：`TextBox`（`role: 'tempoText'`、`bold: true`、`fontSizeSp = 1.45 sp` `[VERIFY-BOOK]`、`safetyBoost = 1.06` 经 `estimateTextWidthSp` 计算）。
+  - 节拍器音符与附点：`GlyphBox`（`role: 'tempoGlyph'`、`metGlyphScale = 0.55` `[VERIFY-BOOK]`），按 `beatUnit ∈ {1,2,4,8,16,32}` 映射 `metNoteWhole`..`metNote32ndUp`，如有 `beatDots === 1` 则附加缩放后的 `metAugmentationDot`；所有水平步进与墨迹边界严格读取 `metrics.glyphs[name]` 缩放后的真实 `bBoxSW` / `bBoxNE`。
+  - 显示格式：图文兼备渲染为 `Allegro (<metGlyph>[dot] = 120)`，纯节拍器渲染为 `<metGlyph>[dot] = 120`，纯文字渲染为 `Andante`；所有速度图元绝不携带 `highlightTag` 或 `data-event-id`。
+- **水平锚点对齐规则**：
+  - 当速度记号处于当前系统首小节（`measureIndex === sys.startMeasure`）、拍位为 `0`（`cmp(beatStart, ZERO) === 0`）且顶行谱表在该系统前导区输出了 `role === 'timeSig'` 字形时，其最左墨迹锚定于 `timeSigMinX = min(item.bbox.minX)`；
+  - 若 `beatStart` 严格晚于该小节全部节奏切片（例如无拍号自由拍末尾 `\cadenzaOn c'4 \tempo 4 = 60 | \break d'4 |.`），锚定于该小节闭合小节线左缘 `closeBar.leftX`，并将 `closeBar.leftX + width` 计入 `naturalWidth`、DP 断行宽度、`SystemBounds.width` 与 `overflowed` 判定（谱表横线仍止于闭合小节线）；
+  - 其余情形（小节中段、`beatStart > 0` 或无拍号前导系统）锚定于断行后重算的对应拍位列水平坐标 `sliceX`。
+
+### `TEMPO-03` 垂直清障、DP 横向预留、同系统错层与嵌入模式裁剪 `[VERIFY-BOOK]` / `[STANDARD]`
+- **出处**：Gould *Behind Bars* p. 180–184、`SYS-02` / `SYS-05` 系统排版流水线。
+- **嵌入模式裁剪**：
+  - 仅在 **`Display Block`** 模式渲染于顶行谱表（`staffIdx === 0`）上方；在 **`Compact-Inline`** 与 **`Micro-Inline`** 模式中**完全省略**速度记号绘制。
+- **DP 断行前横向空间预留**：
+  - 在 `solveSystemMeasures` 与 DP 断行前预留同一系统内相邻速度记号的水平间距，并将小节内末尾速度延伸至闭合小节线前；对锚定于闭合小节线左缘的尾随速度（如无拍号自由拍末尾），则将 `closeBar.leftX + width` 纳入 `naturalWidth`、DP 断行宽度、对齐拉伸上限、`SystemBounds.width` 与 `overflowed` 判定（谱表横线仍止于闭合小节线，防止长速度文字互相压叠或无声明越出系统行尾）。
+- **垂直净空地板、全障碍避让与错层**：
+  - 在顶行 `layoutTextAnnotations` 之后放置，从顶行全量非谱线图元（含圆滑线、延长音、`fermata`、指法、上方力度及上方分析文本 `^"..."`）与同系统已放置速度图元收集水平重叠包围盒：
+    $$\text{tempoMinY} \ge \max\left(3.2,\; \text{worstOverlapMaxY} + \text{tempoGap}\right),\quad \text{tempoGap} = 0.85\text{ sp}\;\text{[VERIFY-BOOK]}$$
+  - 若与同系统前序速度记号水平重叠，垂直抬升错层以保证墨迹零重叠；
+  - 所有已放置速度图元必须同时并入顶行 `staffItems`（在 `measureItemsVerticalEnvelope` 计算前）与全局 `allItems`（在 `computeItemsFullBBox` 计算前），确保 `LayoutTree.maxY`、`totalWidth` 与 `SYS-05` 多系统垂直间距完整覆盖速度墨迹。
+- **可测不变量（Invariants）**：
+  - `\tempo "Allegro" 4 = 120` 在 `Display` 模式小节首输出 `tempoText`（`bold: true`, `fontSizeSp: 1.45`）与 `tempoGlyph`（`metNoteQuarterUp`, `scale: 0.55`），左缘对齐 `timeSigMinX`，`minY >= 3.2 sp`；在 `Compact-Inline` 模式下产出 0 个速度图元。
+  - 长速度记号与高音圆滑线/上方分析标注共存时，任意速度图元底部与下方重叠墨迹顶部保持 `>= 0.85 - 1e-6 sp` 净空且计入 `LayoutTree.maxY`。
+
+### 速度与Grace混合黄金测试乐句（Golden Test Snippets）
+```lilypond
+\clef treble \key c \major \time 4/4
+\tempo "Allegro" 4 = 120
+\acciaccatura { g'8 } fis'4 \grace { d'8. e'16 } c'4 \grace { c'8 d'16 e'16 } g'2 |
+\tempo "Meno mosso" 4. = 66
+\grace { c'4 d'8 } e'4 \grace { e'16[ f'16] g'16 } a'4 g'2 |
+\tempo "a tempo"
+\acciaccatura { b'16 c''16 } d''4 c''4 b'4 c''4 |.
+```
+```lilypond
+\clef treble \cadenzaOn c'4 \tempo "Allegro molto assai" | \break d'4 |.
+```

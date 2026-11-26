@@ -75,6 +75,8 @@ export interface GraceEventIR {
   readonly baseDen: BaseDurationDen;
   readonly dots: 0 | 1 | 2;
   readonly beamCount: 0 | 1 | 2 | 3;
+  readonly graceBlockId?: number;
+  readonly graceBeamGroup?: number;
   readonly highlight?: string;
   readonly span: Span;
 }
@@ -217,6 +219,18 @@ export interface StaffIR {
   readonly hairpins?: readonly HairpinIR[];
 }
 
+export interface TempoMarkIR {
+  readonly id: string;
+  readonly measureIndex: number;
+  readonly beatStart: Rational;
+  readonly text?: string;
+  readonly beatUnit?: BaseDurationDen;
+  readonly beatDots?: 0 | 1;
+  readonly bpm?: number;
+  readonly quarterBpm?: number;
+  readonly span: Span;
+}
+
 export type StaffGroupKind = 'single' | 'grandStaff' | 'stacked';
 
 export interface ScoreIR {
@@ -226,6 +240,7 @@ export interface ScoreIR {
   readonly ties: readonly TieLinkIR[];
   readonly slurs: readonly SlurLinkIR[];
   readonly tuplets: readonly TupletIR[];
+  readonly tempos?: readonly TempoMarkIR[];
   readonly minEventDuration: Rational;
   readonly diagnostics: readonly Diagnostic[];
 }

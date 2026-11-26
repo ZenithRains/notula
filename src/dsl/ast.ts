@@ -99,6 +99,14 @@ export type AstStatement =
   | TimeStatement
   | PartialStatement
   | {
+      readonly kind: 'tempo';
+      readonly text?: string;
+      readonly beatUnit?: BaseDurationDen;
+      readonly beatDots?: 0 | 1;
+      readonly bpm?: number;
+      readonly span: Span;
+    }
+  | {
       readonly kind: 'bar';
       readonly barline: BarlineKind;
       readonly explicit: boolean;

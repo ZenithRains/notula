@@ -7,6 +7,7 @@ import type {
   MeasureIR,
   NoteOrChordEventIR,
   ScoreIR,
+  TempoMarkIR,
 } from '../ir/types.js';
 
 export interface GainContourPoint {
@@ -176,6 +177,35 @@ interface FermataHold {
   readonly holdSec: number;
 }
 
+interface TempoSegment {
+  readonly b0: number;
+  readonly b1: number;
+  readonly secPerWhole: number;
+}
+
+function clampBpm(bpm: number): number {
+  return Math.max(10, Math.min(600, bpm));
+}
+
+function integrateBeatsFromZero(segs: readonly TempoSegment[], beat: number): number {
+  if (beat <= 0) return 0;
+  let sec = 0;
+  let covered = 0;
+  for (const s of segs) {
+    if (beat <= s.b0) break;
+    const hi = Math.min(beat, s.b1);
+    if (hi > s.b0) {
+      sec += (hi - s.b0) * s.secPerWhole;
+      covered = hi;
+    }
+    if (beat <= s.b1) return sec;
+  }
+  if (beat > covered && segs.length > 0) {
+    sec += (beat - covered) * segs[segs.length - 1]!.secPerWhole;
+  }
+  return sec;
+}
+
 interface MappedHairpinOcc {
   readonly hp: HairpinIR;
   readonly startOccIdx: number;
@@ -303,16 +333,23 @@ export function buildPlaybackTimeline(
   ir: ScoreIR,
   options: TimelineOptions = {}
 ): PlaybackTimeline {
-  const bpm =
+  const overrideBpm =
     options.bpm !== undefined && Number.isFinite(options.bpm)
-      ? Math.max(10, Math.min(600, options.bpm))
-      : 100;
+      ? clampBpm(options.bpm)
+      : undefined;
   const expandRepeats = options.expandRepeats ?? true;
-  const secPerWhole = (60 / bpm) * 4;
 
   const primaryMeasures = ir.staves[0]?.measures ?? ir.measures;
   if (primaryMeasures.length === 0) {
-    return { bpm, totalDurationSec: 0, events: [], visualSpans: [] };
+    const emptyBeat0Bpm = ir.tempos?.find(
+      (t) => t.measureIndex === 0 && cmp(t.beatStart, ZERO) <= 0 && t.quarterBpm !== undefined && Number.isFinite(t.quarterBpm)
+    )?.quarterBpm;
+    return {
+      bpm: overrideBpm ?? (emptyBeat0Bpm !== undefined ? clampBpm(emptyBeat0Bpm) : 100),
+      totalDurationSec: 0,
+      events: [],
+      visualSpans: [],
+    };
   }
 
   const steps = buildMeasureOrder(primaryMeasures, expandRepeats);
@@ -346,6 +383,69 @@ export function buildPlaybackTimeline(
     return toNumber(fallbackCap);
   });
 
+  // AUD-06: Precompute piecewise-constant tempo segments per expanded occurrence
+  const temposByMeasure = new Map<number, TempoMarkIR[]>();
+  if (overrideBpm === undefined && ir.tempos && ir.tempos.length > 0) {
+    for (const tm of ir.tempos) {
+      if (tm.quarterBpm === undefined || !Number.isFinite(tm.quarterBpm)) continue;
+      const list = temposByMeasure.get(tm.measureIndex) ?? [];
+      list.push(tm);
+      temposByMeasure.set(tm.measureIndex, list);
+    }
+    for (const list of temposByMeasure.values()) {
+      list.sort((a, b) => cmp(a.beatStart, b.beatStart));
+    }
+  }
+
+  let activeQuarterBpm = overrideBpm ?? 100;
+  let savedQuarterBpm = activeQuarterBpm;
+  let initialEffectiveBpm = activeQuarterBpm;
+  const occTempoSegments: TempoSegment[][] = [];
+
+  for (let occIdx = 0; occIdx < steps.length; occIdx++) {
+    const step = steps[occIdx]!;
+    if (overrideBpm === undefined) {
+      if (step.restoreOnEntry) activeQuarterBpm = savedQuarterBpm;
+      if (step.saveOnEntry) savedQuarterBpm = activeQuarterBpm;
+    }
+
+    const mDur = measureDurationsWhole[step.mIdx]!;
+    const segs: TempoSegment[] = [];
+    let curB = 0;
+
+    if (overrideBpm === undefined) {
+      const mTempos = temposByMeasure.get(step.mIdx);
+      if (mTempos) {
+        for (const tm of mTempos) {
+          const tb = Math.max(0, toNumber(tm.beatStart));
+          if (tb > curB + 1e-12 && tb < mDur - 1e-12) {
+            segs.push({ b0: curB, b1: tb, secPerWhole: (60 / activeQuarterBpm) * 4 });
+            curB = tb;
+          } else if (tb >= mDur - 1e-12 && curB < mDur - 1e-12) {
+            segs.push({ b0: curB, b1: mDur, secPerWhole: (60 / activeQuarterBpm) * 4 });
+            curB = mDur;
+          }
+          activeQuarterBpm = clampBpm(tm.quarterBpm!);
+          if (occIdx === 0 && tb <= 1e-12) {
+            initialEffectiveBpm = activeQuarterBpm;
+          }
+        }
+      }
+    }
+
+    if (curB < mDur - 1e-12 || segs.length === 0) {
+      const rate = overrideBpm ?? activeQuarterBpm;
+      segs.push({
+        b0: curB,
+        b1: Math.max(curB, mDur),
+        secPerWhole: (60 / rate) * 4,
+      });
+    }
+    occTempoSegments.push(segs);
+  }
+
+  const bpm = overrideBpm ?? initialEffectiveBpm;
+
   // Shared score-wide fermata hold map across all staves/voices per expanded occurrence
   const occHolds: FermataHold[][] = [];
   const occStartSec: number[] = [];
@@ -353,6 +453,7 @@ export function buildPlaybackTimeline(
 
   for (let occIdx = 0; occIdx < steps.length; occIdx++) {
     const mIdx = steps[occIdx]!.mIdx;
+    const segs = occTempoSegments[occIdx]!;
     const holdByRelease = new Map<string, FermataHold>();
 
     for (const staff of ir.staves) {
@@ -363,14 +464,15 @@ export function buildPlaybackTimeline(
           if (ev.kind !== 'notes' && ev.kind !== 'rest') continue;
           if (!ev.articulations?.some((a) => a.kind === 'fermata')) continue;
 
-          const writtenDurSec = toNumber(ev.duration) * secPerWhole;
+          const evStart = toNumber(ev.beatStart);
+          const evEnd = evStart + toNumber(ev.duration);
+          const writtenDurSec =
+            integrateBeatsFromZero(segs, evEnd) - integrateBeatsFromZero(segs, evStart);
           const holdSec = 0.5 * writtenDurSec;
           if (holdSec <= 0) continue;
 
           const releaseRat = tryAdd(ev.beatStart, ev.duration);
-          const approx = releaseRat
-            ? toNumber(releaseRat)
-            : toNumber(ev.beatStart) + toNumber(ev.duration);
+          const approx = releaseRat ? toNumber(releaseRat) : evEnd;
           const relKey = releaseRat
             ? `${releaseRat.num}/${releaseRat.den}`
             : `approx:${approx.toFixed(12)}`;
@@ -393,11 +495,12 @@ export function buildPlaybackTimeline(
     for (const h of sortedHolds) {
       occHoldTotal += h.holdSec;
     }
-    tCursor += measureDurationsWhole[mIdx]! * secPerWhole + occHoldTotal;
+    tCursor += integrateBeatsFromZero(segs, measureDurationsWhole[mIdx]!) + occHoldTotal;
   }
 
   const mapTimeSec = (occIdx: number, beatRat: Rational | null, approxBeat: number): number => {
-    const base = occStartSec[occIdx]! + (beatRat ? toNumber(beatRat) : approxBeat) * secPerWhole;
+    const b = beatRat ? toNumber(beatRat) : approxBeat;
+    const base = occStartSec[occIdx]! + integrateBeatsFromZero(occTempoSegments[occIdx]!, b);
     let holdSum = 0;
     for (const h of occHolds[occIdx]!) {
       const reached =

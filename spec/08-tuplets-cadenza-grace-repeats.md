@@ -63,20 +63,26 @@
     - 倚音**绝不参与 Gourlay 基准 `d_min` 统计**与弹簧分配（否则 32 分倚音会把全曲常规音符撑得过宽！）；
     - 倚音群挂接在紧随其后的宿主音符/和弦事件的 `gracePrefix` 字段上，**归属宿主所在小节的 `barState`**（故小节首倚音先使用复位后的 `barState` 并更新之，如 `cis'1 \grace { cis'32 } cis'2` 中倚音出升号而宿主省略升号）；若后面紧跟休止符、小节线或 EOF 而无宿主音，报 `IR_ORPHAN_GRACE` 警告并直接跳过（不污染后续 `barState`）。
 
-### `GRC-02` 倚音缩放几何与紧凑间距 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
-- **出处**：Gould *Behind Bars* p. 127–131。
+### `GRC-02` 倚音缩放几何、手动分杠与紧凑间距 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 127–131、本仓库 `DOT-01` / `BEAM-01` 规范。
 - **定义**：
   - 缩放系数 `graceScale = 0.65` `[VERIFY-BOOK]`：
-    - 符头、临时记号、符尾、加线伸出量均按 `0.65` 等比缩放（`GlyphBox.scale = 0.65`，`bbox` 同步缩放）；
-    - 符干默认**统一朝上**（`up`），缩放后符干长度 `3.5 * 0.65 = 2.275 sp`（极端低音拉向中线缩减比例同步适配），符干粗细 `stemThickness * 0.75 = 0.09 sp` `[VERIFY-BOOK]`；
-    - 多音倚音自动全部连成一个符杠组（`beamThickness * 0.65 = 0.325 sp`, `beamSpacing * 0.65 = 0.1625 sp`, 最小干长 `minStemSpan * 0.65`）。
-  - **水平紧凑排布（并入宿主刚性 Rod）**：倚音组自身采用紧凑间距（内部步进 `graceColGap = 0.45 sp` `[VERIFY-BOOK]`），整体作为宿主列前缀置放在宿主最左墨迹（**包含宿主临时记号与加线**）左侧，留出 `graceToHostGap = 0.45 sp` `[VERIFY-BOOK]`，并将全部倚音墨迹并入宿主列的 `leftExtent`，防止撞上小节线或前一音符。
+    - 符头、临时记号、附点（`augmentationDot`）、符尾、加线伸出量均按 `0.65` 等比缩放（`GlyphBox.scale = 0.65`，`bbox` 同步缩放）；
+    - **缩放附点排布（`DOT-01`）**：完整支持 `GraceEventIR.dots`（`0 | 1 | 2`），沿用 `DOT-01` 避线规则（谱线偶数 `staffStep` 上移 `+1` 且和弦附点去重递增步位），置于最右符头 `maxX` 右侧（若为未成杠带符尾单音且符尾水平/垂直覆盖附点步位，须追加避让 `flag.bbox.maxX`），并将全部附点 `bbox` 纳入列 `rightExt`；
+    - 符干默认**统一朝上**（`up`），未成杠二分/四分/8/16/32 分倚音符干长度 `3.5 * 0.65 = 2.275 sp`（最低达到 `y >= 0`），符干粗细动态按 `metrics.engravingDefaults.stemThickness * 0.75` 计算（Bravura 默认 `0.12 * 0.75 = 0.09 sp`）`[VERIFY-BOOK]`；全音符倚音（`baseDen === 1`）无符干但保留缩放附点。
+  - **手动 `[` `]` 分杠与成杠资格隔离**：
+    - 仅 `baseDen ∈ {8, 16, 32}`（`beamCount >= 1`）具备成杠资格；IR 层优先划定手动 `[` `]` 边界，再将剩余相邻且同块内的连续可成杠音符（长度 `>= 2`）赋予同一 `graceBeamGroup`；
+    - 全音符（`baseDen = 1`）、二分/四分（`baseDen ∈ {2, 4}`）及孤立单音 8/16/32 分倚音（`graceBeamGroup === undefined`）**绝不自动连杠**，分别按无干全音符、光杆二分/四分音符与带缩放 SMuFL 独立符尾（`flag8thUp`/`flag16thUp`/`flag32ndUp`）单独渲染（若未提供新分组字段的既有手写 IR，自动按连续 `beamCount >= 1` 回退成杠）；
+    - 每个连续 `len >= 2` 且共享同一 `graceBeamGroup` 的成杠段独立构建倾斜符杠（`|slope| <= 0.35`，`minSpan = (2.5 + max(0, maxBeams - 1) * 0.5) * 0.65 sp`，符干裁切至主符杠中线 `topY - bThick / 2`），并调用 `beaming.ts` 共享函数 `buildBeamSegmentsFromCounts(runBeamCounts, runStemXs, BEAM_CONSTANTS.idealBeamletLength * 0.65)` 绘制主杠、次级符杠与断杠小符杠（`beamlet`，`role: 'beam'` 平行四边形）。
+  - **全墨迹水平紧凑排布（并入宿主刚性 Rod）**：倚音组自身采用紧凑间距（内部净空 `graceColGap = 0.45 sp` `[VERIFY-BOOK]`），在平推对齐宿主之前，必须将 `stemThickness / 2`、`slashThickness / 2`、全部附点、符尾、断杠小符杠及成杠斜线的真实左右墨迹边界计入 `groupLeft` / `groupRight`；随后整体以 `shiftToHost = hostLeftInkX - 0.45 - groupRight` 锚定于宿主最左墨迹（**包含宿主临时记号与加线**）左侧，严格保证 `graceToHostGap = 0.45 sp` `[VERIFY-BOOK]` 净空，并返回覆盖全部平移后图元的真实 `leftExtent`。
 
 ### `GRC-03` 短倚音（Acciaccatura）斜线几何 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
 - **出处**：`spec/smufl-mvp-metrics.json`（`flag8thUp.graceNoteSlashSW = [-0.644, -2.456]`, `graceNoteSlashNE = [1.284, -0.796]`）。
 - **定义**：
-  - 单音 8 分短倚音（`baseDen === 8`）：在放置缩放后的 `flag8thUp` 字形后，直接读取 `flag8thUp` 的 `graceNoteSlashSW` 与 `graceNoteSlashNE` 锚点（乘以 `graceScale` 叠加至 `flagGlyph` 原点），绘制线宽 `0.10 sp` 的斜线 `graceSlash`。
-  - **单音 16/32 分或四分、以及多音成杠短倚音回退规则**：由于 Bravura `flag16thUp`/`flag32ndUp` 无 `graceNoteSlash` 锚点，统一以首音符干中上部 `(stemX, stemEndY - 0.55 * graceScale)` 为中心，绘制从 `(-0.65, -0.55)` 到 `(+0.75, +0.55)`（单位 `sp`，随 `graceScale` 缩放）穿过符干的固定对角斜线 `graceSlash` `[VERIFY-BOOK]`。
+  - **单块单斜线原则**：按 `graceBlockId` 分组，每个 `acciaccatura === true` 的 `\acciaccatura { ... }` 块仅输出**一条**线宽 `slashThickness = 0.10 sp` 的 `graceSlash`，挂接在该块内**第一个带符干（`baseDen !== 1`）的单音或成杠段**上：
+    1. **单音未成杠 8 分短倚音（`baseDen === 8`）**：放置缩放后的 `flag8thUp` 后，直接读取 `flag8thUp` 的 `graceNoteSlashSW` 与 `graceNoteSlashNE` 锚点（乘以 `graceScale` 叠加至 `flagGlyph` 原点），输出携带 `sourceId: ev.id` 的 `graceSlash`。
+    2. **单音未成杠二分/四分/16/32 分短倚音**：由于二分/四分无符尾且 `flag16thUp`/`flag32ndUp` 无 `graceNoteSlash` 锚点，以该音符符干中上部 `(stemX, stemEndY - 0.55 * graceScale)` 为中心，绘制从 `(-0.65, -0.55)` 到 `(+0.75, +0.55)`（单位 `sp`，乘以 `graceScale`）穿过符干的固定对角斜线（携带 `sourceId: ev.id`）。
+    3. **成杠短倚音段（`len >= 2`）**：在首音符干与主符杠交点处绘制固定对角斜线（从 `(x0 - 0.5 * sc, topY0 - 1.1 * sc)` 至 `(x0 + 0.9 * sc, topY0 + 0.35 * sc)`，`[VERIFY-BOOK]`），不附带单一 `sourceId`。
 
 ---
 

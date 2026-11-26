@@ -143,3 +143,28 @@
   - `task-2094` (`0 P0 / 5 P1 / 3 P2`) -> `task-2199` (`0 P0 / 2 P1 / 2 P2`) -> `task-2268` (`0 P0 / 1 P1 / 3 P2`) -> `task-2326` (`0 P0 / 1 P1 / 4 P2`) -> `task-2368` (`0 P0 / 0 P1 / 3 P2`) -> `task-2397` (`0 P0 / 0 P1 / 5 P2`) -> `task-2448` (`0 P0 / 0 P1 / 3 P2`) -> `task-2492` (`0 P0 / 0 P1 / 2 P2`) -> `task-2517` (`0 P0 / 0 P1 / 1 P2`) -> 终审 **`task-2535`（`0 P0 · 0 P1 · 0 P2 — Verdict PASS`）**。
 - **硬门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测增至 **21 文件 152 tests（152/152 passing）**；`dist-lib/index-DLWn_GI8.js` `226.51 kB`（`69.74 kB` gzip）、`dist-lib/analyze-Dg_-pcNi.js` `88.47 kB`（`21.12 kB` gzip）、`dist-lib/audio.js` `24.91 kB`（`7.71 kB` gzip）、`dist-lib/integrations.js` `0.23 kB`，零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，Presets 14 & 15，`15b2db50`）**：Preset 14 三行系统（`652.8 × 802.9 px`，Font `63` `<text>` vs Standalone `73` `<path>`）清晰渲染 C 大调还原组与跨家族升降号取消；Preset 15（`.notula-hairpin` 常宽 `16` 条 / `wrap=36` 折行 `20` 条，零 `data-event-id`，`\sfz` 净空与跨系统开口接缝齐整，Play 中 `.notula-playing` = `5` 且 Stop 后归 `0`，0 console errors）。
+
+---
+
+## Cycle 6 — 倚音群精确排版（`GRC-02`/`GRC-03`）与离散速度记号 / 分段常值试听时钟（`TEMPO-01..03` + `AUD-06`）闭环
+
+- **时间**：`2026-11-27 04:11 – 05:03 CST`
+- **基线版本**：`3a72553`（Cycle 5，21 文件 / 152 tests 全绿）
+- **本地提交**：`feat(cycle-6): true grace-group engraving and discrete tempo markings with piecewise audio clock`
+
+### 1. Phase A 实证体检 & Phase B 双 AI 辩论定案
+- **Codex 辩论定案（Strict Clean-Room + Zero New Glyphs + Zero Runtime Deps）**：
+  - **Deliverable 1 — 倚音群精确排版还债（`GRC-02` / `GRC-03`）**：IR 新增按块隔离的 `graceBlockId` 与 `graceBeamGroup`（兼容 `[` / `]` 手动分杠与 `\hl` 时值/括号继承），修复二分/四分/全音符与孤立 8/16/32 分倚音误连符杠问题；排版层按 `graceScale = 0.65` 缩放附点 `augmentationDot` 并沿用 `DOT-01` 避线，复用 `beaming.ts` 共享 `buildBeamSegmentsFromCounts` 绘制次级符杠与断杠小符杠，采用度量推导符干线宽（`metrics.engravingDefaults.stemThickness * 0.75`，Bravura 默认 `0.09 sp`）、`3.5 * 0.65 = 2.275 sp` 未成杠干高与主杠中心线裁剪；每个 `acciaccatura` 块仅输出 1 条斜线 `graceSlash` 并将全墨迹包围盒纳入宿主左缘 `0.45 sp` 净空。
+  - **Deliverable 2 — 离散速度与节拍器记号（`TEMPO-01`–`TEMPO-03` + `AUD-06`）**：复用 `spec/smufl-mvp-metrics.json` 已提取的 7 个 SMuFL 节拍器字形（`metNoteWhole`..`metNote32ndUp`、`metAugmentationDot`）；DSL 新增 `\tempo` 三种形态及严格错误恢复（含引号未闭合换行/续行转义与非法字符拦截）；IR 限定顶行顺次声部且保留前置 `\grace`、跨声部同步扫描防大谱表误报并保持显式 `|` 小节线；排版层仅在 `Display Block` 顶行按 `timeSigMinX` / `closeBar.leftX` / `sliceX` 锚定，执行精确三次贝塞尔圆滑线极值与全障碍碰撞清障（下缘 `>= max(3.2, overlapMaxY + 0.85) sp`）及尾随闭合小节线外延速度对 `naturalWidth`、DP 折行、`finalWidth`、齐平与 `overflowed` 的完整计量；音频层实现 `AUD-06` 分段常值 `TempoSegment[]` 时钟（反复入口存/取档、纯文本保持、`fermata` 分段积分、`options.bpm` 强覆盖、Playground 与 Obsidian 默认 `Auto` 谱面速度）。
+
+### 2. Phase C 落地与 Swarm 并行协作（Coordinator + 2 个互斥 Worker + AST Helper 瘦身）
+- **Coordinator**：`src/dsl/{ast,lexer,parser}.ts`（含 `diag()` helper 消除冗余并保留 `Integrations` 包体裕量）、`src/ir/{types,analyze}.ts`、`src/layout/{types,beaming}.ts`、`tests/tempo-grace.test.ts`（新建）。
+- **`engraving-grace-tempo`**：`src/layout/{grace,annotations,systems}.ts`。
+- **`audio-ui-specs`**：`src/audio/timeline.ts`、`index.html`、`playground/main.ts`（Preset 16 + Auto Tempo 默认）、`examples/obsidian-plugin/main.ts`、`spec/{08,09,13,REVIEW_CHECKLIST}.md`。
+
+### 3. Phase D 对抗审查、全门禁与真机实拍闭环
+- **Codex 对抗审查与收敛链（共 4 轮严格闭环）**：
+  - **Review #1 (`task-2757`)**：`0 P0 / 3 P1 / 5 P2` -> **Review #2 (`task-2881`)**：`0 P0 / 2 P1 / 3 P2`（`parser.ts` 词法非法字符直检、`systems.ts` 尾随自由拍闭合小节线速度宽度与溢出判定、`analyze.ts` `\grace` 跨 `\tempo` 保留、单测与 `TEMPO-02`/`REVIEW_CHECKLIST` 同步）-> **Review #3 (`task-2942`)**：`0 P0 / 0 P1 / 2 P2`（字面量 `2.275 sp` 断言及 `TEMPO-03` / Section 13 文案齐平）-> 终审 **`task-2968`（`0 P0 · 0 P1 · 0 P2 — Verdict PASS`）**。
+- **硬门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测增至 **22 文件 156 tests（156/156 passing）**；`dist-lib` 体积汇总与上限均通过：`Main` `352,495 B`（`104,563 B` gzip）、`Audio` `117,571 B`（`31,209 B` gzip）、`Integrations` `324,283 B`（`95,677 B` gzip）、`All JS` `352,726 B`（`104,755 B` gzip），零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，Preset 16，`25897ade`）**：Font 模式（`849.72 × 148.49 px`，`.notula-tempoText` `5` 个、`.notula-tempoGlyph` `3` 个、`.notula-graceSlash` `2` 条、`.notula-beam` `8` 条、`.notula-dot` `1` 个）、Standalone Paths 模式（`34` `<path class="notula-glyph">`、`3` `.notula-tempoGlyph` 路径、`0` `<text class="notula-glyph">`）、Wrap 42 三行折行（`532.80 × 435.85 px`，零溢出）、Auto-Tempo 试听（`BPM (Auto: 120…)`，Play 中 `.notula-playing` = `2`，Stop 后归 `0`）及 Compact 省略（`0` 速度图元），0 console errors。
+- **主动错峰休眠**：已完成 Cycle 5 & Cycle 6 两轮闭环，提交并清理 Worker 后进入 45 分钟（`2700s`）零消耗防撞墙休眠。

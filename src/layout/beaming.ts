@@ -31,38 +31,40 @@ export function chooseGroupStemDirection(
   return chooseStemDirection(allSteps);
 }
 
-interface BeamSegment {
+export interface BeamSegment {
   readonly level: number; // 0 = primary, 1 = 16th, 2 = 32nd
   readonly xStart: number;
   readonly xEnd: number;
 }
 
-function buildBeamSegments(
-  cols: readonly ColumnLayout[],
-  stemXs: readonly number[]
+export function buildBeamSegmentsFromCounts(
+  beamCounts: readonly number[],
+  stemXs: readonly number[],
+  idealBeamletLength: number = BEAM_CONSTANTS.idealBeamletLength
 ): BeamSegment[] {
-  const n = cols.length;
+  const n = beamCounts.length;
+  if (n < 2) return [];
   const segments: BeamSegment[] = [];
 
   // Level 0: primary beam spans all notes
   segments.push({ level: 0, xStart: stemXs[0]!, xEnd: stemXs[n - 1]! });
 
   let maxLevel = 1;
-  for (const c of cols) {
-    maxLevel = Math.max(maxLevel, c.event.beamCount);
+  for (const bc of beamCounts) {
+    maxLevel = Math.max(maxLevel, bc);
   }
 
   for (let level = 1; level < maxLevel; level++) {
     const reqBeams = level + 1;
     let i = 0;
     while (i < n) {
-      if (cols[i]!.event.beamCount < reqBeams) {
+      if (beamCounts[i]! < reqBeams) {
         i += 1;
         continue;
       }
       // Find contiguous run of beamCount >= reqBeams
       let j = i;
-      while (j + 1 < n && cols[j + 1]!.event.beamCount >= reqBeams) {
+      while (j + 1 < n && beamCounts[j + 1]! >= reqBeams) {
         j += 1;
       }
 
@@ -72,22 +74,10 @@ function buildBeamSegments(
         // Single note needs a beamlet (BEAM-02)
         const hasLeft = i > 0;
         const hasRight = i < n - 1;
-        let goRight = false;
-        if (i === 0) {
-          goRight = true;
-        } else if (i === n - 1) {
-          goRight = false;
-        } else {
-          // Prefer pointing toward shorter gap or left deterministically when both valid
-          goRight = false;
-        }
-
+        const goRight = i === 0;
         const neighborX = goRight ? stemXs[i + 1]! : stemXs[i - 1]!;
         const gap = Math.abs(neighborX - stemXs[i]!);
-        const len = Math.min(
-          BEAM_CONSTANTS.idealBeamletLength,
-          gap * BEAM_CONSTANTS.beamletGapRatio
-        );
+        const len = Math.min(idealBeamletLength, gap * BEAM_CONSTANTS.beamletGapRatio);
         if (len >= BEAM_CONSTANTS.minBeamletLength && (hasLeft || hasRight)) {
           const xStart = goRight ? stemXs[i]! : stemXs[i]! - len;
           const xEnd = goRight ? stemXs[i]! + len : stemXs[i]!;
@@ -99,6 +89,16 @@ function buildBeamSegments(
   }
 
   return segments;
+}
+
+function buildBeamSegments(
+  cols: readonly ColumnLayout[],
+  stemXs: readonly number[]
+): BeamSegment[] {
+  return buildBeamSegmentsFromCounts(
+    cols.map((c) => c.event.beamCount),
+    stemXs
+  );
 }
 
 function segmentHasWedge(

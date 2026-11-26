@@ -120,7 +120,6 @@ export default class NotulaObsidianPlugin {
         playBtn.textContent = 'Stop';
         this.activeBlock = { playBtn, highlight, lastActiveIds: [] };
         this.player.play(res.ir, {
-          bpm: 100,
           onActiveEvents: (ids, elapsedSec) => {
             if (this.activeBlock?.playBtn === playBtn) {
               this.activeBlock.lastActiveIds = ids;

@@ -47,12 +47,15 @@ import type {
   SlurLinkIR,
   StaffGroupKind,
   StaffIR,
+  TempoMarkIR,
   TieLinkIR,
   TimeSignatureIR,
   TupletIR,
   VoiceIR,
   VoiceStemRole,
 } from './types.js';
+
+function pushDiag(list: Diagnostic[], severity: 'error' | 'warning', code: string, message: string, span: Span): void { list.push({ severity, code, message, span }); }
 
 export const MAX_MEASURES = 256;
 export const MAX_EVENTS_PER_STAFF = 4096;
@@ -126,12 +129,7 @@ function normalizeArticulations(
       continue;
     }
     if (existing.placement !== 'auto' && item.placement !== 'auto' && existing.placement !== item.placement) {
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_CONFLICTING_ARTICULATION',
-        message: `Conflicting placement for articulation "${item.kind}"; keeping first occurrence (${existing.placement})`,
-        span: item.span,
-      });
+      pushDiag(diagnostics, 'warning', 'IR_CONFLICTING_ARTICULATION', `Conflicting placement for articulation "${item.kind}"; keeping first occurrence (${existing.placement})`, item.span);
     } else if (existing.placement === 'auto' && item.placement !== 'auto') {
       byKind.set(item.kind, { kind: item.kind, placement: item.placement });
     }
@@ -151,21 +149,11 @@ function normalizeDynamics(
   for (let i = 1; i < raw.length; i++) {
     const item = raw[i]!;
     if (item.kind !== chosen.kind) {
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_CONFLICTING_DYNAMIC',
-        message: `Multiple conflicting dynamics ("\\${chosen.kind}" vs "\\${item.kind}") on the same event; keeping "\\${chosen.kind}"`,
-        span: item.span,
-      });
+      pushDiag(diagnostics, 'warning', 'IR_CONFLICTING_DYNAMIC', `Multiple conflicting dynamics ("\\${chosen.kind}" vs "\\${item.kind}") on the same event; keeping "\\${chosen.kind}"`, item.span);
       continue;
     }
     if (chosen.placement !== 'auto' && item.placement !== 'auto' && chosen.placement !== item.placement) {
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_CONFLICTING_DYNAMIC',
-        message: `Conflicting placement for dynamic "\\${item.kind}"; keeping first occurrence (${chosen.placement})`,
-        span: item.span,
-      });
+      pushDiag(diagnostics, 'warning', 'IR_CONFLICTING_DYNAMIC', `Conflicting placement for dynamic "\\${item.kind}"; keeping first occurrence (${chosen.placement})`, item.span);
     } else if (chosen.placement === 'auto' && item.placement !== 'auto') {
       chosen = { kind: chosen.kind, placement: item.placement };
     }
@@ -329,12 +317,7 @@ function resolveStaffHairpins(
     if (active) {
       const crossesRepeat = doesSpanCrossRepeat(measures, active.startMeasure, slot.measureIndex);
       if (crossesRepeat) {
-        diagnostics.push({
-          severity: 'warning',
-          code: 'IR_HAIRPIN_CROSSES_REPEAT',
-          message: 'Hairpin crossing a repeat barline boundary is unsupported and was ignored',
-          span: slotStops[0]?.mark.span ?? active.span,
-        });
+        pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_CROSSES_REPEAT', 'Hairpin crossing a repeat barline boundary is unsupported and was ignored', slotStops[0]?.mark.span ?? active.span);
         active = null;
         if (slotStops.length > 0) consumedStop = true;
       } else if (beatDyn?.kind === 'fp') {
@@ -364,12 +347,7 @@ function resolveStaffHairpins(
           steadyVel = fallbackEndVel;
           active = null;
         } else {
-          diagnostics.push({
-            severity: 'warning',
-            code: 'IR_HAIRPIN_FP_CONFLICT',
-            message: '\\fp cannot appear inside an active hairpin without explicit "\\!" stop first; hairpin ignored',
-            span: dynIndexed!.event.span,
-          });
+          pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_FP_CONFLICT', '\\fp cannot appear inside an active hairpin without explicit "\\!" stop first; hairpin ignored', dynIndexed!.event.span);
           active = null;
         }
       } else if (slotStops.length > 0 || (beatDyn && HAIRPIN_STEADY_DYNAMICS.has(beatDyn.kind))) {
@@ -384,12 +362,7 @@ function resolveStaffHairpins(
           endPlacement !== 'auto' &&
           active.placement !== endPlacement
         ) {
-          diagnostics.push({
-            severity: 'warning',
-            code: 'IR_HAIRPIN_SIDE_CONFLICT',
-            message: `Hairpin start (${active.placement}) conflicts with closing dynamic placement (${endPlacement}); hairpin ignored`,
-            span: hasStop ? slotStops[0]!.mark.span : dynIndexed!.event.span,
-          });
+          pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_SIDE_CONFLICT', `Hairpin start (${active.placement}) conflicts with closing dynamic placement (${endPlacement}); hairpin ignored`, hasStop ? slotStops[0]!.mark.span : dynIndexed!.event.span);
           active = null;
         } else if (isSteadyEnd) {
           const targetVel = HAIRPIN_STEADY_VELOCITIES[beatDyn!.kind];
@@ -398,12 +371,7 @@ function resolveStaffHairpins(
               ? targetVel < active.startVel - 1e-9
               : targetVel > active.startVel + 1e-9;
           if (contradicts) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_HAIRPIN_CONTRADICTORY_DYNAMIC',
-              message: `Hairpin "\\${active.kind === 'cresc' ? '<' : '>'}" contradicts target dynamic "\\${beatDyn!.kind}"`,
-              span: dynIndexed!.event.span,
-            });
+            pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_CONTRADICTORY_DYNAMIC', `Hairpin "\\${active.kind === 'cresc' ? '<' : '>'}" contradicts target dynamic "\\${beatDyn!.kind}"`, dynIndexed!.event.span);
             active = null;
           } else {
             const resolvedSide: 'above' | 'below' =
@@ -456,12 +424,7 @@ function resolveStaffHairpins(
         }
       }
     } else if (slotStops.length > 0 && slotStarts.length === 0) {
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_HAIRPIN_UNMATCHED_STOP',
-        message: 'Hairpin stop "\\!" without an active hairpin was ignored',
-        span: slotStops[0]!.mark.span,
-      });
+      pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_UNMATCHED_STOP', 'Hairpin stop "\\!" without an active hairpin was ignored', slotStops[0]!.mark.span);
       consumedStop = true;
     }
 
@@ -488,20 +451,10 @@ function resolveStaffHairpins(
             other.mark.placement !== 'auto' &&
             winner.mark.placement !== other.mark.placement
           ) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_HAIRPIN_SIDE_CONFLICT',
-              message: `Simultaneous conflicting hairpin placements across voices; keeping voice 1 (${winner.mark.placement})`,
-              span: other.mark.span,
-            });
+            pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_SIDE_CONFLICT', `Simultaneous conflicting hairpin placements across voices; keeping voice 1 (${winner.mark.placement})`, other.mark.span);
           }
         } else {
-          diagnostics.push({
-            severity: 'warning',
-            code: 'IR_HAIRPIN_OVERLAP',
-            message: 'Overlapping hairpin start on the same onset ignored',
-            span: other.mark.span,
-          });
+          pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_OVERLAP', 'Overlapping hairpin start on the same onset ignored', other.mark.span);
         }
       }
       const inheritedCrossVoiceSide: MarkPlacement =
@@ -516,26 +469,11 @@ function resolveStaffHairpins(
             )?.mark.placement ?? 'auto';
 
       if (active !== null) {
-        diagnostics.push({
-          severity: 'warning',
-          code: 'IR_HAIRPIN_OVERLAP',
-          message: 'Cannot start a new hairpin while an earlier hairpin is still open',
-          span: winner.mark.span,
-        });
+        pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_OVERLAP', 'Cannot start a new hairpin while an earlier hairpin is still open', winner.mark.span);
       } else if (beatDyn?.kind === 'fp') {
-        diagnostics.push({
-          severity: 'warning',
-          code: 'IR_HAIRPIN_FP_CONFLICT',
-          message: 'Hairpin cannot start on an \\fp onset; hairpin ignored',
-          span: winner.mark.span,
-        });
+        pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_FP_CONFLICT', 'Hairpin cannot start on an \\fp onset; hairpin ignored', winner.mark.span);
       } else if (slotStops.length > 0 && !consumedStop) {
-        diagnostics.push({
-          severity: 'warning',
-          code: 'IR_HAIRPIN_ZERO_DURATION',
-          message: 'Zero-duration hairpin ending on its start onset was ignored',
-          span: winner.mark.span,
-        });
+        pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_ZERO_DURATION', 'Zero-duration hairpin ending on its start onset was ignored', winner.mark.span);
       } else {
         const startDyn =
           beatDyn && HAIRPIN_STEADY_DYNAMICS.has(beatDyn.kind) ? beatDyn.kind : undefined;
@@ -545,12 +483,7 @@ function resolveStaffHairpins(
           dynSide !== 'auto' &&
           inheritedCrossVoiceSide !== dynSide
         ) {
-          diagnostics.push({
-            severity: 'warning',
-            code: 'IR_HAIRPIN_SIDE_CONFLICT',
-            message: `Hairpin start (${inheritedCrossVoiceSide}) conflicts with dynamic placement (${dynSide}); hairpin ignored`,
-            span: winner.mark.span,
-          });
+          pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_SIDE_CONFLICT', `Hairpin start (${inheritedCrossVoiceSide}) conflicts with dynamic placement (${dynSide}); hairpin ignored`, winner.mark.span);
         } else {
           const effSide: MarkPlacement =
             inheritedCrossVoiceSide !== 'auto' ? inheritedCrossVoiceSide : dynSide;
@@ -571,12 +504,7 @@ function resolveStaffHairpins(
   }
 
   if (active !== null) {
-    diagnostics.push({
-      severity: 'warning',
-      code: 'IR_HAIRPIN_UNCLOSED',
-      message: 'Unclosed hairpin was ignored',
-      span: active.span,
-    });
+    pushDiag(diagnostics, 'warning', 'IR_HAIRPIN_UNCLOSED', 'Unclosed hairpin was ignored', active.span);
   }
 
   return out;
@@ -823,7 +751,10 @@ function resolveNearestOctave(letterIdx: number, explicitDelta: number, prevDiat
 interface IdCounters {
   event: number;
   grace: number;
+  graceBlock: number;
+  graceBeamGroup: number;
   tuplet: number;
+  tempo: number;
 }
 
 interface StaffBudget {
@@ -835,6 +766,8 @@ interface StaffBudget {
 
 interface StreamContextConfig {
   readonly staffId: string;
+  readonly staffIndex?: number;
+  readonly inPolyphony?: boolean;
   readonly voiceId: string;
   readonly voiceIndex: number;
   readonly initialStemRole: VoiceStemRole;
@@ -872,6 +805,7 @@ interface VoiceStreamResult {
   readonly slurs: SlurLinkIR[];
   readonly tuplets: TupletIR[];
   readonly rawHairpins: RawHairpinDraft[];
+  readonly tempos: TempoMarkIR[];
   readonly diagnostics: Diagnostic[];
   readonly minEventDuration: Rational | null;
   readonly endClef: ClefName;
@@ -896,11 +830,14 @@ function analyzeVoiceStream(
   cfg: StreamContextConfig
 ): VoiceStreamResult {
   const diagnostics: Diagnostic[] = [];
+  const diag = (severity: 'error' | 'warning', code: string, message: string, span: Span): void => pushDiag(diagnostics, severity, code, message, span);
   const measures: MeasureIR[] = [];
   const ties: TieLinkIR[] = [];
   const slurs: SlurLinkIR[] = [];
   const tuplets: TupletIR[] = [];
   const rawHairpins: RawHairpinDraft[] = [];
+  const tempos: TempoMarkIR[] = [];
+  const seenTempoKeys = new Set<string>();
   let hairpinSourceCounter = 0;
 
   let lastCommittedClef: ClefName = cfg.startLastCommittedClef ?? cfg.startClef;
@@ -943,6 +880,8 @@ function analyzeVoiceStream(
 
   interface PendingGraceDraft {
     readonly acciaccatura: boolean;
+    readonly graceBlockId: number;
+    graceBeamGroup?: number;
     readonly rawPitches: readonly AstPitch[];
     readonly baseDen: BaseDurationDen;
     readonly dots: 0 | 1 | 2;
@@ -978,12 +917,7 @@ function analyzeVoiceStream(
     const { capacity, span } = pendingPartial;
     pendingPartial = null;
     if (cmp(capacity, ZERO) <= 0 || cmp(capacity, measureTime.measureCapacity) >= 0) {
-      diagnostics.push({
-        severity: 'error',
-        code: 'IR_INVALID_PARTIAL',
-        message: `Pickup duration (${capacity.num}/${capacity.den}) must be strictly less than time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
-        span,
-      });
+      diag('error', 'IR_INVALID_PARTIAL', `Pickup duration (${capacity.num}/${capacity.den}) must be strictly less than time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`, span);
       activePartialCap = null;
       activePartialSpan = null;
     } else {
@@ -1052,15 +986,12 @@ function analyzeVoiceStream(
     if (currentMeasureGlobalIndex() >= MAX_MEASURES) {
       if (!cfg.staffBudget.measureWarned) {
         cfg.staffBudget.measureWarned = true;
-        diagnostics.push({
-          severity: 'error',
-          code: 'IR_BUDGET_EXCEEDED',
-          message: `Measure count exceeds maximum (${MAX_MEASURES}); remaining measures skipped`,
-          span: triggerSpan ?? events[0]?.span ?? {
+        diag('error', 'IR_BUDGET_EXCEEDED', `Measure count exceeds maximum (${MAX_MEASURES}); remaining measures skipped`,
+          triggerSpan ?? events[0]?.span ?? {
             start: { line: 1, column: 1, offset: 0 },
             end: { line: 1, column: 1, offset: 0 },
-          },
-        });
+          }
+        );
       }
       measureStopped = true;
       lastCommittedClef = measureClef;
@@ -1070,12 +1001,7 @@ function analyzeVoiceStream(
     }
 
     if (openBeamStartIdx !== null && openBeamSpan !== null) {
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_UNCLOSED_BEAM',
-        message: 'Unclosed manual beam "[" auto-closed at measure boundary',
-        span: openBeamSpan,
-      });
+      diag('warning', 'IR_UNCLOSED_BEAM', 'Unclosed manual beam "[" auto-closed at measure boundary', openBeamSpan);
       if (events.length - 1 > openBeamStartIdx) {
         manualBeamRanges.push({ startIdx: openBeamStartIdx, endIdx: events.length - 1 });
       }
@@ -1135,12 +1061,7 @@ function analyzeVoiceStream(
 
   const discardOrphanGrace = (): void => {
     if (pendingGrace.length > 0) {
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_ORPHAN_GRACE',
-        message: 'Grace note group without following host note/chord was skipped',
-        span: pendingGrace[0]!.span,
-      });
+      diag('warning', 'IR_ORPHAN_GRACE', 'Grace note group without following host note/chord was skipped', pendingGrace[0]!.span);
       pendingGrace = [];
       graceOverflowWarned = false;
     }
@@ -1153,12 +1074,7 @@ function analyzeVoiceStream(
         const clampedOct = Math.max(MIN_RELATIVE_OCTAVE, Math.min(MAX_RELATIVE_OCTAVE, p.octave));
         if (!extremePitchWarned) {
           extremePitchWarned = true;
-          diagnostics.push({
-            severity: 'warning',
-            code: 'IR_EXTREME_PITCH_CLAMPED',
-            message: `Pitch octave (${p.octave}) clamped to [${MIN_RELATIVE_OCTAVE}, ${MAX_RELATIVE_OCTAVE}]`,
-            span: p.span,
-          });
+          diag('warning', 'IR_EXTREME_PITCH_CLAMPED', `Pitch octave (${p.octave}) clamped to [${MIN_RELATIVE_OCTAVE}, ${MAX_RELATIVE_OCTAVE}]`, p.span);
         }
         return { ...p, octave: clampedOct };
       }
@@ -1170,12 +1086,7 @@ function analyzeVoiceStream(
     const oct = Math.max(MIN_RELATIVE_OCTAVE, Math.min(MAX_RELATIVE_OCTAVE, rawOct));
     if (oct !== rawOct && !extremePitchWarned) {
       extremePitchWarned = true;
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_EXTREME_PITCH_CLAMPED',
-        message: `Relative pitch octave (${rawOct}) clamped to [${MIN_RELATIVE_OCTAVE}, ${MAX_RELATIVE_OCTAVE}]`,
-        span: p.span,
-      });
+      diag('warning', 'IR_EXTREME_PITCH_CLAMPED', `Relative pitch octave (${rawOct}) clamped to [${MIN_RELATIVE_OCTAVE}, ${MAX_RELATIVE_OCTAVE}]`, p.span);
     }
     const resolvedDiatonic = oct * 7 + LETTER_INDEX[p.letter];
     if (updateRel) {
@@ -1187,12 +1098,7 @@ function analyzeVoiceStream(
   const dedupChordPitches = (rawPitches: readonly AstPitch[]): AstPitch[] => {
     let boundedRaw = rawPitches;
     if (rawPitches.length > MAX_NOTES_PER_CHORD) {
-      diagnostics.push({
-        severity: 'error',
-        code: 'IR_BUDGET_EXCEEDED',
-        message: `Chord note count (${rawPitches.length}) exceeds maximum (${MAX_NOTES_PER_CHORD}); extra notes skipped`,
-        span: rawPitches[MAX_NOTES_PER_CHORD]!.span,
-      });
+      diag('error', 'IR_BUDGET_EXCEEDED', `Chord note count (${rawPitches.length}) exceeds maximum (${MAX_NOTES_PER_CHORD}); extra notes skipped`, rawPitches[MAX_NOTES_PER_CHORD]!.span);
       boundedRaw = rawPitches.slice(0, MAX_NOTES_PER_CHORD);
     }
 
@@ -1216,19 +1122,9 @@ function analyzeVoiceStream(
       const existingAlter = seenDiatonic.get(dp);
       if (existingAlter !== undefined) {
         if (existingAlter === p.alter) {
-          diagnostics.push({
-            severity: 'warning',
-            code: 'IR_DUPLICATE_CHORD_NOTE',
-            message: 'Duplicate pitch in chord collapsed to single notehead',
-            span: p.span,
-          });
+          diag('warning', 'IR_DUPLICATE_CHORD_NOTE', 'Duplicate pitch in chord collapsed to single notehead', p.span);
         } else {
-          diagnostics.push({
-            severity: 'error',
-            code: 'IR_CONFLICTING_CHORD_ALTER',
-            message: 'Conflicting alterations on same diatonic pitch inside single-voice chord',
-            span: p.span,
-          });
+          diag('error', 'IR_CONFLICTING_CHORD_ALTER', 'Conflicting alterations on same diatonic pitch inside single-voice chord', p.span);
         }
         continue;
       }
@@ -1271,9 +1167,21 @@ function analyzeVoiceStream(
     };
   };
 
-  const processGraceBlock = (acciaccatura: boolean, body: readonly AstStatement[]): void => {
-    let gDen: BaseDurationDen = 8;
-    let gDots: 0 | 1 | 2 = 0;
+  interface GraceBlockState {
+    readonly blockId: number;
+    readonly blockStartIdx: number;
+    gDen: BaseDurationDen;
+    gDots: 0 | 1 | 2;
+    openStartIdx: number | null;
+    openSpan: Span | null;
+    readonly manualRanges: Array<{ startIdx: number; endIdx: number }>;
+  }
+
+  const processGraceBlock = (
+    acciaccatura: boolean,
+    body: readonly AstStatement[],
+    state: GraceBlockState
+  ): void => {
     const activeHl = highlightStack[highlightStack.length - 1];
 
     for (const st of body) {
@@ -1283,35 +1191,26 @@ function analyzeVoiceStream(
           (st.dynamics && st.dynamics.length > 0) ||
           (st.hairpins && st.hairpins.length > 0)
         ) {
-          diagnostics.push({
-            severity: 'warning',
-            code: 'IR_UNSUPPORTED_GRACE_MARK',
-            message: 'Articulations, dynamics, and hairpins on grace notes are not supported in MVP and were ignored',
-            span: st.span,
-          });
+          diag('warning', 'IR_UNSUPPORTED_GRACE_MARK', 'Articulations, dynamics, and hairpins on grace notes are not supported in MVP and were ignored', st.span);
         }
         if (st.duration) {
-          gDen = st.duration.baseDen;
-          gDots = st.duration.dots;
+          state.gDen = st.duration.baseDen;
+          state.gDots = st.duration.dots;
         }
         if (pendingGrace.length >= MAX_GRACE_PER_HOST) {
           if (!graceOverflowWarned) {
             graceOverflowWarned = true;
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_BUDGET_EXCEEDED',
-              message: `Grace note count per host exceeds maximum (${MAX_GRACE_PER_HOST}); extra grace notes skipped`,
-              span: st.span,
-            });
+            diag('error', 'IR_BUDGET_EXCEEDED', `Grace note count per host exceeds maximum (${MAX_GRACE_PER_HOST}); extra grace notes skipped`, st.span);
           }
           continue;
         }
         const resolved = resolveAstPitch(st.pitch, true);
         pendingGrace.push({
           acciaccatura,
+          graceBlockId: state.blockId,
           rawPitches: [resolved],
-          baseDen: gDen,
-          dots: gDots,
+          baseDen: state.gDen,
+          dots: state.gDots,
           highlight: st.highlight ?? activeHl,
           span: st.span,
         });
@@ -1321,26 +1220,16 @@ function analyzeVoiceStream(
           (st.dynamics && st.dynamics.length > 0) ||
           (st.hairpins && st.hairpins.length > 0)
         ) {
-          diagnostics.push({
-            severity: 'warning',
-            code: 'IR_UNSUPPORTED_GRACE_MARK',
-            message: 'Articulations, dynamics, and hairpins on grace chords are not supported in MVP and were ignored',
-            span: st.span,
-          });
+          diag('warning', 'IR_UNSUPPORTED_GRACE_MARK', 'Articulations, dynamics, and hairpins on grace chords are not supported in MVP and were ignored', st.span);
         }
         if (st.duration) {
-          gDen = st.duration.baseDen;
-          gDots = st.duration.dots;
+          state.gDen = st.duration.baseDen;
+          state.gDots = st.duration.dots;
         }
         if (pendingGrace.length >= MAX_GRACE_PER_HOST) {
           if (!graceOverflowWarned) {
             graceOverflowWarned = true;
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_BUDGET_EXCEEDED',
-              message: `Grace note count per host exceeds maximum (${MAX_GRACE_PER_HOST}); extra grace notes skipped`,
-              span: st.span,
-            });
+            diag('error', 'IR_BUDGET_EXCEEDED', `Grace note count per host exceeds maximum (${MAX_GRACE_PER_HOST}); extra grace notes skipped`, st.span);
           }
           continue;
         }
@@ -1348,28 +1237,96 @@ function analyzeVoiceStream(
         if (deduped.length > 0) {
           pendingGrace.push({
             acciaccatura,
+            graceBlockId: state.blockId,
             rawPitches: deduped,
-            baseDen: gDen,
-            dots: gDots,
+            baseDen: state.gDen,
+            dots: state.gDots,
             highlight: st.highlight ?? activeHl,
             span: st.span,
           });
         }
       } else if (st.kind === 'highlight') {
         highlightStack.push(st.colorOrRole);
-        processGraceBlock(acciaccatura, st.body);
+        processGraceBlock(acciaccatura, st.body, state);
         highlightStack.pop();
-      } else if (st.kind === 'beamOpen' || st.kind === 'beamClose') {
-        // Grace notes auto-beam cleanly
+      } else if (st.kind === 'beamOpen') {
+        if (pendingGrace.length <= state.blockStartIdx) {
+          diag('error', 'IR_BEAM_OPEN_WITHOUT_NOTE', 'Manual beam "[" inside grace block must follow the first grace note', st.span);
+        } else if (state.openStartIdx !== null) {
+          diag('error', 'IR_NESTED_BEAM', 'Nested manual beam "[" inside grace block is not supported', st.span);
+        } else {
+          const anchor = pendingGrace[pendingGrace.length - 1]!;
+          if (beamCountForBaseDen(anchor.baseDen) === 0) {
+            diag('error', 'IR_BEAM_INVALID_START', 'Manual beam "[" inside grace block can only start on an 8th, 16th, or 32nd grace note', st.span);
+          } else {
+            state.openStartIdx = pendingGrace.length - 1;
+            state.openSpan = st.span;
+          }
+        }
+      } else if (st.kind === 'beamClose') {
+        if (state.openStartIdx === null) {
+          diag('error', 'IR_UNMATCHED_BEAM_CLOSE', 'Unmatched manual beam "]" inside grace block', st.span);
+        } else {
+          const endIdx = pendingGrace.length - 1;
+          if (endIdx <= state.openStartIdx) {
+            diag('warning', 'IR_SINGLE_NOTE_BEAM', 'Single-note manual beam group inside grace block ignored', st.span);
+          } else {
+            state.manualRanges.push({ startIdx: state.openStartIdx, endIdx });
+          }
+          state.openStartIdx = null;
+          state.openSpan = null;
+        }
+      } else if (st.kind === 'tempo') {
+        diag('warning', 'IR_TEMPO_INVALID_CONTEXT', '\\tempo cannot be placed inside \\grace or \\acciaccatura; ignored', st.span);
       } else {
-        diagnostics.push({
-          severity: 'warning',
-          code: 'IR_INVALID_GRACE_CONTENT',
-          message: 'Only notes and chords are allowed inside \\grace / \\acciaccatura',
-          span: st.span,
-        });
+        diag('warning', 'IR_INVALID_GRACE_CONTENT', 'Only notes and chords are allowed inside \\grace / \\acciaccatura', st.span);
       }
     }
+  };
+
+  const finalizeGraceBlockBeams = (state: GraceBlockState, fallbackSpan: Span): void => {
+    if (state.openStartIdx !== null) {
+      diag('error', 'IR_UNCLOSED_BEAM', 'Unclosed manual beam "[" inside grace block', state.openSpan ?? fallbackSpan);
+    }
+    const blockEnd = pendingGrace.length - 1;
+    if (blockEnd < state.blockStartIdx) return;
+
+    const manualClaimed = new Set<number>();
+    const assignEligibleRuns = (lo: number, hi: number, skipClaimed: boolean): void => {
+      let i = lo;
+      while (i <= hi) {
+        if (
+          (skipClaimed && manualClaimed.has(i)) ||
+          beamCountForBaseDen(pendingGrace[i]!.baseDen) === 0
+        ) {
+          i += 1;
+          continue;
+        }
+        let j = i;
+        while (
+          j + 1 <= hi &&
+          !(skipClaimed && manualClaimed.has(j + 1)) &&
+          beamCountForBaseDen(pendingGrace[j + 1]!.baseDen) >= 1
+        ) {
+          j += 1;
+        }
+        if (j > i) {
+          const groupId = ++cfg.counters.graceBeamGroup;
+          for (let k = i; k <= j; k++) {
+            pendingGrace[k]!.graceBeamGroup = groupId;
+          }
+        }
+        i = j + 1;
+      }
+    };
+
+    for (const r of state.manualRanges) {
+      for (let k = r.startIdx; k <= r.endIdx; k++) {
+        manualClaimed.add(k);
+      }
+      assignEligibleRuns(r.startIdx, r.endIdx, false);
+    }
+    assignEligibleRuns(state.blockStartIdx, blockEnd, true);
   };
 
   const handlePolyphony = (stmt: Extract<AstStatement, { kind: 'polyphony' }>): void => {
@@ -1386,12 +1343,7 @@ function analyzeVoiceStream(
 
     const branches = stmt.voices.slice(0, 2);
     if (stmt.voices.length > 2) {
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_MAX_VOICES_EXCEEDED',
-        message: `At most 2 simultaneous voices per staff are supported in Phase 3 (got ${stmt.voices.length})`,
-        span: stmt.span,
-      });
+      diag('warning', 'IR_MAX_VOICES_EXCEEDED', `At most 2 simultaneous voices per staff are supported in Phase 3 (got ${stmt.voices.length})`, stmt.span);
     }
 
     const v1Branch = branches[0] ?? [];
@@ -1403,6 +1355,8 @@ function analyzeVoiceStream(
 
     const sub1 = analyzeVoiceStream(v1Branch, {
       staffId: cfg.staffId,
+      staffIndex: cfg.staffIndex,
+      inPolyphony: true,
       voiceId: 'v1',
       voiceIndex: 0,
       initialStemRole: 'up',
@@ -1448,6 +1402,8 @@ function analyzeVoiceStream(
           : undefined;
     const sub2 = analyzeVoiceStream(v2Branch, {
       staffId: cfg.staffId,
+      staffIndex: cfg.staffIndex,
+      inPolyphony: true,
       voiceId: 'v2',
       voiceIndex: 1,
       initialStemRole: 'down',
@@ -1513,12 +1469,7 @@ function analyzeVoiceStream(
     }
 
     if (sub1.measures.length !== sub2.measures.length && branches.length === 2) {
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_POLYPHONY_MEASURE_MISMATCH',
-        message: `Polyphonic voices have different measure counts (${sub1.measures.length} vs ${sub2.measures.length})`,
-        span: stmt.span,
-      });
+      diag('warning', 'IR_POLYPHONY_MEASURE_MISMATCH', `Polyphonic voices have different measure counts (${sub1.measures.length} vs ${sub2.measures.length})`, stmt.span);
     }
 
     const partialRejectedInBranch =
@@ -1537,12 +1488,7 @@ function analyzeVoiceStream(
       if (currentMeasureGlobalIndex() >= MAX_MEASURES) {
         if (!cfg.staffBudget.measureWarned) {
           cfg.staffBudget.measureWarned = true;
-          diagnostics.push({
-            severity: 'error',
-            code: 'IR_BUDGET_EXCEEDED',
-            message: `Measure count exceeds maximum (${MAX_MEASURES}); remaining measures skipped`,
-            span: stmt.span,
-          });
+          diag('error', 'IR_BUDGET_EXCEEDED', `Measure count exceeds maximum (${MAX_MEASURES}); remaining measures skipped`, stmt.span);
         }
         measureStopped = true;
         break;
@@ -1578,23 +1524,13 @@ function analyzeVoiceStream(
           const v1Dyn = v1Ev.dynamic!;
           const v2Dyn = ev.dynamic;
           if (v1Dyn.kind !== v2Dyn.kind) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_CONFLICTING_DYNAMIC',
-              message: `Simultaneous conflicting dynamics ("\\${v1Dyn.kind}" vs "\\${v2Dyn.kind}") on the same staff; keeping "\\${v1Dyn.kind}"`,
-              span: ev.span,
-            });
+            diag('warning', 'IR_CONFLICTING_DYNAMIC', `Simultaneous conflicting dynamics ("\\${v1Dyn.kind}" vs "\\${v2Dyn.kind}") on the same staff; keeping "\\${v1Dyn.kind}"`, ev.span);
           } else if (
             v1Dyn.placement !== 'auto' &&
             v2Dyn.placement !== 'auto' &&
             v1Dyn.placement !== v2Dyn.placement
           ) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_CONFLICTING_DYNAMIC',
-              message: `Simultaneous conflicting dynamic placements for "\\${v1Dyn.kind}" on the same staff; keeping ${v1Dyn.placement}`,
-              span: ev.span,
-            });
+            diag('warning', 'IR_CONFLICTING_DYNAMIC', `Simultaneous conflicting dynamic placements for "\\${v1Dyn.kind}" on the same staff; keeping ${v1Dyn.placement}`, ev.span);
           } else if (v1Dyn.placement === 'auto' && v2Dyn.placement !== 'auto') {
             nextV1[v1Idx] = { ...v1Ev, dynamic: v2Dyn };
           }
@@ -1765,12 +1701,7 @@ function analyzeVoiceStream(
           if (isCurrentBarEmpty()) {
             const ov = getOverrideSignature(measures.length);
             if (ov && ov.clef !== stmt.clef) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_POLYPHONY_SIGNATURE_CONFLICT',
-                message: `Voice 2 \\clef "${stmt.clef}" conflicts with Voice 1 ("${ov.clef}"); keeping "${ov.clef}"`,
-                span: stmt.span,
-              });
+              diag('warning', 'IR_POLYPHONY_SIGNATURE_CONFLICT', `Voice 2 \\clef "${stmt.clef}" conflicts with Voice 1 ("${ov.clef}"); keeping "${ov.clef}"`, stmt.span);
             } else {
               measureClef = stmt.clef;
               currentClef = stmt.clef;
@@ -1778,20 +1709,10 @@ function analyzeVoiceStream(
               showClef = true;
             }
           } else {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_MID_MEASURE_CLEF',
-              message: 'Mid-measure \\clef change takes effect on the next measure in MVP',
-              span: stmt.span,
-            });
+            diag('warning', 'IR_MID_MEASURE_CLEF', 'Mid-measure \\clef change takes effect on the next measure in MVP', stmt.span);
             const nextOv = getOverrideSignature(measures.length + 1);
             if (nextOv && nextOv.clef !== stmt.clef) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_POLYPHONY_SIGNATURE_CONFLICT',
-                message: `Voice 2 deferred \\clef "${stmt.clef}" conflicts with Voice 1 ("${nextOv.clef}"); keeping "${nextOv.clef}"`,
-                span: stmt.span,
-              });
+              diag('warning', 'IR_POLYPHONY_SIGNATURE_CONFLICT', `Voice 2 deferred \\clef "${stmt.clef}" conflicts with Voice 1 ("${nextOv.clef}"); keeping "${nextOv.clef}"`, stmt.span);
             } else {
               pendingNextClef = stmt.clef;
             }
@@ -1805,24 +1726,14 @@ function analyzeVoiceStream(
           const majorFifths = MAJOR_BASE_FIFTHS[stmt.tonicLetter] + stmt.tonicAlter * 7;
           let fifths = stmt.mode === 'minor' ? majorFifths - 3 : majorFifths;
           if (fifths < -7 || fifths > 7) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_KEY_OUT_OF_RANGE',
-              message: `Key signature fifths (${fifths}) exceeds standard [-7, +7] range; clamped`,
-              span: stmt.span,
-            });
+            diag('error', 'IR_KEY_OUT_OF_RANGE', `Key signature fifths (${fifths}) exceeds standard [-7, +7] range; clamped`, stmt.span);
             fifths = Math.max(-7, Math.min(7, fifths));
           }
           const nextKey: KeySignatureIR = { fifths, mode: stmt.mode };
           if (isCurrentBarEmpty()) {
             const ov = getOverrideSignature(measures.length);
             if (ov && (ov.key.fifths !== nextKey.fifths || ov.key.mode !== nextKey.mode)) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_POLYPHONY_SIGNATURE_CONFLICT',
-                message: `Voice 2 \\key change conflicts with Voice 1 signature; keeping Voice 1 key`,
-                span: stmt.span,
-              });
+              diag('warning', 'IR_POLYPHONY_SIGNATURE_CONFLICT', `Voice 2 \\key change conflicts with Voice 1 signature; keeping Voice 1 key`, stmt.span);
             } else {
               measureKey = nextKey;
               measureKeyMap = computeKeyMap(fifths);
@@ -1834,20 +1745,10 @@ function analyzeVoiceStream(
                   : fifths !== 0 || fifths !== lastCommittedKey.fifths;
             }
           } else {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_MID_MEASURE_KEY',
-              message: 'Mid-measure \\key change takes effect on the next measure in MVP',
-              span: stmt.span,
-            });
+            diag('warning', 'IR_MID_MEASURE_KEY', 'Mid-measure \\key change takes effect on the next measure in MVP', stmt.span);
             const nextOv = getOverrideSignature(measures.length + 1);
             if (nextOv && (nextOv.key.fifths !== nextKey.fifths || nextOv.key.mode !== nextKey.mode)) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_POLYPHONY_SIGNATURE_CONFLICT',
-                message: `Voice 2 deferred \\key change conflicts with Voice 1 signature; keeping Voice 1 key`,
-                span: stmt.span,
-              });
+              diag('warning', 'IR_POLYPHONY_SIGNATURE_CONFLICT', `Voice 2 deferred \\key change conflicts with Voice 1 signature; keeping Voice 1 key`, stmt.span);
             } else {
               pendingNextKey = nextKey;
             }
@@ -1860,12 +1761,7 @@ function analyzeVoiceStream(
           if (pendingAutoClose) {
             commitMeasure('|', true);
           } else if (events.length > 0) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_MID_MEASURE_TIME',
-              message: 'Time signature change inside non-empty measure closed the partial measure',
-              span: stmt.span,
-            });
+            diag('warning', 'IR_MID_MEASURE_TIME', 'Time signature change inside non-empty measure closed the partial measure', stmt.span);
             commitMeasure('|', false);
           }
           currentTime = makeTimeSig(stmt.numerator, stmt.denominator, stmt.symbol ?? 'numeric');
@@ -1874,12 +1770,7 @@ function analyzeVoiceStream(
           explicitTimeSeen = true;
           if (activePartialCap !== null && events.length === 0) {
             if (cmp(activePartialCap, ZERO) <= 0 || cmp(activePartialCap, measureTime.measureCapacity) >= 0) {
-              diagnostics.push({
-                severity: 'error',
-                code: 'IR_INVALID_PARTIAL',
-                message: `Pickup duration (${activePartialCap.num}/${activePartialCap.den}) must be strictly less than time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
-                span: activePartialSpan ?? stmt.span,
-              });
+              diag('error', 'IR_INVALID_PARTIAL', `Pickup duration (${activePartialCap.num}/${activePartialCap.den}) must be strictly less than time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`, activePartialSpan ?? stmt.span);
               activePartialCap = null;
               activePartialSpan = null;
             }
@@ -1891,39 +1782,19 @@ function analyzeVoiceStream(
           discardOrphanGrace();
           flushPendingIfAny();
           if (cfg.allowPartialDeclaration === false) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_PARTIAL_IN_POLYPHONY',
-              message: '\\partial must be declared on the staff before polyphonic << ... >> voices',
-              span: stmt.span,
-            });
+            diag('error', 'IR_PARTIAL_IN_POLYPHONY', '\\partial must be declared on the staff before polyphonic << ... >> voices', stmt.span);
             break;
           }
           if (cadenzaActive) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_PARTIAL_IN_CADENZA',
-              message: '\\partial cannot be used inside \\cadenzaOn',
-              span: stmt.span,
-            });
+            diag('error', 'IR_PARTIAL_IN_CADENZA', '\\partial cannot be used inside \\cadenzaOn', stmt.span);
             break;
           }
           if (currentMeasureGlobalIndex() > 0 || events.length > 0) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_PARTIAL_NOT_AT_START',
-              message: '\\partial is only allowed at measure 0 before the first rhythmic event',
-              span: stmt.span,
-            });
+            diag('error', 'IR_PARTIAL_NOT_AT_START', '\\partial is only allowed at measure 0 before the first rhythmic event', stmt.span);
             break;
           }
           if (pendingPartial !== null || activePartialCap !== null) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_DUPLICATE_PARTIAL',
-              message: 'Only a single \\partial is allowed at the beginning of the score',
-              span: stmt.span,
-            });
+            diag('error', 'IR_DUPLICATE_PARTIAL', 'Only a single \\partial is allowed at the beginning of the score', stmt.span);
             break;
           }
           pendingPartial = {
@@ -1937,12 +1808,7 @@ function analyzeVoiceStream(
           discardOrphanGrace();
           if (stmt.on) {
             if (pendingPartial !== null || (events.length === 0 && activePartialCap !== null)) {
-              diagnostics.push({
-                severity: 'error',
-                code: 'IR_PARTIAL_IN_CADENZA',
-                message: '\\partial cannot be used with \\cadenzaOn',
-                span: pendingPartial?.span ?? activePartialSpan ?? stmt.span,
-              });
+              diag('error', 'IR_PARTIAL_IN_CADENZA', '\\partial cannot be used with \\cadenzaOn', pendingPartial?.span ?? activePartialSpan ?? stmt.span);
               pendingPartial = null;
               activePartialCap = null;
               activePartialSpan = null;
@@ -1986,12 +1852,7 @@ function analyzeVoiceStream(
             const cap = effectiveCapacity();
             const capCmp = cmp(barPos, cap);
             if (capCmp < 0 && !cadenzaActive) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_INCOMPLETE_MEASURE',
-                message: `Bar check "${stmt.barline}" closed an incomplete measure (${barPos.num}/${barPos.den} < ${cap.num}/${cap.den})`,
-                span: stmt.span,
-              });
+              diag('warning', 'IR_INCOMPLETE_MEASURE', `Bar check "${stmt.barline}" closed an incomplete measure (${barPos.num}/${barPos.den} < ${cap.num}/${cap.den})`, stmt.span);
             }
             commitMeasure(stmt.barline, cadenzaActive || capCmp === 0, true);
           } else if (stmt.barline === '|:') {
@@ -2001,12 +1862,7 @@ function analyzeVoiceStream(
               const prev = measures[measures.length - 1]!;
               measures[measures.length - 1] = { ...prev, barline: stmt.barline, explicitBarline: true };
             } else {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_STRAY_BARLINE',
-                message: `Ignored stray barline "${stmt.barline}" on empty measure`,
-                span: stmt.span,
-              });
+              diag('warning', 'IR_STRAY_BARLINE', `Ignored stray barline "${stmt.barline}" on empty measure`, stmt.span);
             }
           }
           break;
@@ -2025,7 +1881,56 @@ function analyzeVoiceStream(
         }
 
         case 'grace': {
-          processGraceBlock(stmt.acciaccatura, stmt.body);
+          const graceState: GraceBlockState = {
+            blockId: ++cfg.counters.graceBlock,
+            blockStartIdx: pendingGrace.length,
+            gDen: 8,
+            gDots: 0,
+            openStartIdx: null,
+            openSpan: null,
+            manualRanges: [],
+          };
+          processGraceBlock(stmt.acciaccatura, stmt.body, graceState);
+          finalizeGraceBlockBeams(graceState, stmt.span);
+          break;
+        }
+
+        case 'tempo': {
+          if ((cfg.staffIndex ?? 0) > 0) {
+            diag('warning', 'IR_TEMPO_NON_TOP_STAFF', '\\tempo is only allowed on the top staff and was ignored', stmt.span);
+            break;
+          }
+          if (cfg.inPolyphony || activeTuplets.length > 0) {
+            diag('warning', 'IR_TEMPO_INVALID_CONTEXT', '\\tempo cannot appear inside simultaneous voices or tuplets; ignored', stmt.span);
+            break;
+          }
+          const mIdx = currentMeasureGlobalIndex() + (pendingAutoClose ? 1 : 0);
+          const beatStart = pendingAutoClose ? ZERO : barPos;
+          const beatKey = `${mIdx}:${beatStart.num}/${beatStart.den}`;
+          if (seenTempoKeys.has(beatKey)) {
+            diag('warning', 'IR_TEMPO_CONFLICT', `Conflicting \\tempo marking at measure ${mIdx + 1}, beat ${beatStart.num}/${beatStart.den}; keeping the first`, stmt.span);
+            break;
+          }
+          seenTempoKeys.add(beatKey);
+          const quarterBpm =
+            stmt.bpm !== undefined && stmt.beatUnit !== undefined
+              ? stmt.bpm * (4 / stmt.beatUnit) * (stmt.beatDots === 1 ? 1.5 : 1)
+              : undefined;
+          tempos.push({
+            id: `tmp-${++cfg.counters.tempo}`,
+            measureIndex: mIdx,
+            beatStart,
+            ...(stmt.text !== undefined ? { text: stmt.text } : {}),
+            ...(stmt.beatUnit !== undefined
+              ? {
+                  beatUnit: stmt.beatUnit,
+                  beatDots: stmt.beatDots,
+                  bpm: stmt.bpm,
+                  quarterBpm,
+                }
+              : {}),
+            span: stmt.span,
+          });
           break;
         }
 
@@ -2041,32 +1946,17 @@ function analyzeVoiceStream(
 
         case 'tuplet': {
           if (stmt.body.length === 0) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_EMPTY_TUPLET',
-              message: 'Empty \\tuplet block ignored',
-              span: stmt.span,
-            });
+            diag('warning', 'IR_EMPTY_TUPLET', 'Empty \\tuplet block ignored', stmt.span);
             break;
           }
           const ratio = tryRational(stmt.den, stmt.num);
           const nextMult = ratio ? tryMul(ratioMult, ratio) : null;
           if (!nextMult) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_RATIONAL_OVERFLOW',
-              message: `Tuplet ratio ${stmt.num}/${stmt.den} caused rational precision overflow`,
-              span: stmt.span,
-            });
+            diag('error', 'IR_RATIONAL_OVERFLOW', `Tuplet ratio ${stmt.num}/${stmt.den} caused rational precision overflow`, stmt.span);
             break;
           }
           if (activeTuplets.length > 0) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_NESTED_TUPLET',
-              message: 'Nested tuplet ratios multiply in IR; outer bracket is displayed',
-              span: stmt.span,
-            });
+            diag('warning', 'IR_NESTED_TUPLET', 'Nested tuplet ratios multiply in IR; outer bracket is displayed', stmt.span);
           }
           const tup = {
             id: `tup-${++cfg.counters.tuplet}`,
@@ -2092,12 +1982,7 @@ function analyzeVoiceStream(
           if (cfg.staffBudget.events >= MAX_EVENTS_PER_STAFF) {
             if (!cfg.staffBudget.eventWarned) {
               cfg.staffBudget.eventWarned = true;
-              diagnostics.push({
-                severity: 'error',
-                code: 'IR_BUDGET_EXCEEDED',
-                message: `Event count per staff exceeds maximum (${MAX_EVENTS_PER_STAFF}); remaining events skipped`,
-                span: stmt.span,
-              });
+              diag('error', 'IR_BUDGET_EXCEEDED', `Event count per staff exceeds maximum (${MAX_EVENTS_PER_STAFF}); remaining events skipped`, stmt.span);
             }
             cfg.staffBudget.eventsStopped = true;
             pendingGrace = [];
@@ -2112,12 +1997,7 @@ function analyzeVoiceStream(
           const dur = tryMul(durationToRational(currentDurationDen, currentDots), ratioMult);
           const nextBarPos = dur ? tryAdd(barPos, dur) : null;
           if (!dur || !nextBarPos) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_RATIONAL_OVERFLOW',
-              message: 'Event duration or measure position exceeded rational safe integer precision',
-              span: stmt.span,
-            });
+            diag('error', 'IR_RATIONAL_OVERFLOW', 'Event duration or measure position exceeded rational safe integer precision', stmt.span);
             pendingGrace = [];
             graceOverflowWarned = false;
             break;
@@ -2134,6 +2014,8 @@ function analyzeVoiceStream(
               baseDen: gd.baseDen,
               dots: gd.dots,
               beamCount: beamCountForBaseDen(gd.baseDen),
+              graceBlockId: gd.graceBlockId,
+              ...(gd.graceBeamGroup !== undefined ? { graceBeamGroup: gd.graceBeamGroup } : {}),
               highlight: gd.highlight,
               span: gd.span,
             }));
@@ -2167,12 +2049,7 @@ function analyzeVoiceStream(
               }
             }
             if (!matchedAny) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_UNMATCHED_TIE',
-                message: 'Tie "~" target note does not match source pitch/alteration',
-                span: pendingTie.span,
-              });
+              diag('warning', 'IR_UNMATCHED_TIE', 'Tie "~" target note does not match source pitch/alteration', pendingTie.span);
             }
             pendingTie = null;
           }
@@ -2243,12 +2120,7 @@ function analyzeVoiceStream(
 
           if (stmt.slurStart) {
             if (activeSlurStartId !== null) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_NESTED_SLUR',
-                message: 'Nested slur "(" ignored in MVP',
-                span: stmt.span,
-              });
+              diag('warning', 'IR_NESTED_SLUR', 'Nested slur "(" ignored in MVP', stmt.span);
               ignoredNestedSlurDepth += 1;
             } else {
               activeSlurStartId = evId;
@@ -2259,19 +2131,9 @@ function analyzeVoiceStream(
             if (ignoredNestedSlurDepth > 0) {
               ignoredNestedSlurDepth -= 1;
             } else if (activeSlurStartId === null) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_UNMATCHED_SLUR_END',
-                message: 'Unmatched closing slur ")" ignored',
-                span: stmt.span,
-              });
+              diag('warning', 'IR_UNMATCHED_SLUR_END', 'Unmatched closing slur ")" ignored', stmt.span);
             } else if (activeSlurStartId === evId) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_SINGLE_NOTE_SLUR',
-                message: 'Single-note slur "()" ignored',
-                span: stmt.span,
-              });
+              diag('warning', 'IR_SINGLE_NOTE_SLUR', 'Single-note slur "()" ignored', stmt.span);
               activeSlurStartId = null;
               activeSlurStartSpan = null;
             } else {
@@ -2296,12 +2158,7 @@ function analyzeVoiceStream(
             if (capCmp === 0) {
               pendingAutoClose = true;
             } else if (capCmp > 0) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_MEASURE_OVERFLOW',
-                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${cap.num}/${cap.den})`,
-                span: stmt.span,
-              });
+              diag('warning', 'IR_MEASURE_OVERFLOW', `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${cap.num}/${cap.den})`, stmt.span);
               commitMeasure('|', false);
             }
           }
@@ -2311,12 +2168,7 @@ function analyzeVoiceStream(
         case 'rest': {
           discardOrphanGrace();
           if (pendingTie) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_UNMATCHED_TIE',
-              message: 'Tie "~" cannot connect into a rest',
-              span: pendingTie.span,
-            });
+            diag('warning', 'IR_UNMATCHED_TIE', 'Tie "~" cannot connect into a rest', pendingTie.span);
             pendingTie = null;
           }
           flushPendingIfAny();
@@ -2326,12 +2178,7 @@ function analyzeVoiceStream(
           if (cfg.staffBudget.events >= MAX_EVENTS_PER_STAFF) {
             if (!cfg.staffBudget.eventWarned) {
               cfg.staffBudget.eventWarned = true;
-              diagnostics.push({
-                severity: 'error',
-                code: 'IR_BUDGET_EXCEEDED',
-                message: `Event count per staff exceeds maximum (${MAX_EVENTS_PER_STAFF}); remaining events skipped`,
-                span: stmt.span,
-              });
+              diag('error', 'IR_BUDGET_EXCEEDED', `Event count per staff exceeds maximum (${MAX_EVENTS_PER_STAFF}); remaining events skipped`, stmt.span);
             }
             cfg.staffBudget.eventsStopped = true;
             break;
@@ -2344,12 +2191,7 @@ function analyzeVoiceStream(
           const dur = tryMul(durationToRational(currentDurationDen, currentDots), ratioMult);
           const nextBarPos = dur ? tryAdd(barPos, dur) : null;
           if (!dur || !nextBarPos) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_RATIONAL_OVERFLOW',
-              message: 'Rest duration or measure position exceeded rational safe integer precision',
-              span: stmt.span,
-            });
+            diag('error', 'IR_RATIONAL_OVERFLOW', 'Rest duration or measure position exceeded rational safe integer precision', stmt.span);
             break;
           }
           minEventDuration = minEventDuration ? minR(minEventDuration, dur) : dur;
@@ -2409,12 +2251,7 @@ function analyzeVoiceStream(
             if (capCmp === 0) {
               pendingAutoClose = true;
             } else if (capCmp > 0) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_MEASURE_OVERFLOW',
-                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${cap.num}/${cap.den})`,
-                span: stmt.span,
-              });
+              diag('warning', 'IR_MEASURE_OVERFLOW', `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${cap.num}/${cap.den})`, stmt.span);
               commitMeasure('|', false, false, stmt.span);
             }
           }
@@ -2424,12 +2261,7 @@ function analyzeVoiceStream(
         case 'spacer': {
           discardOrphanGrace();
           if (pendingTie) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_UNMATCHED_TIE',
-              message: 'Tie "~" cannot connect into a spacer rest',
-              span: pendingTie.span,
-            });
+            diag('warning', 'IR_UNMATCHED_TIE', 'Tie "~" cannot connect into a spacer rest', pendingTie.span);
             pendingTie = null;
           }
           flushPendingIfAny();
@@ -2439,12 +2271,7 @@ function analyzeVoiceStream(
           if (cfg.staffBudget.events >= MAX_EVENTS_PER_STAFF) {
             if (!cfg.staffBudget.eventWarned) {
               cfg.staffBudget.eventWarned = true;
-              diagnostics.push({
-                severity: 'error',
-                code: 'IR_BUDGET_EXCEEDED',
-                message: `Event count per staff exceeds maximum (${MAX_EVENTS_PER_STAFF}); remaining events skipped`,
-                span: stmt.span,
-              });
+              diag('error', 'IR_BUDGET_EXCEEDED', `Event count per staff exceeds maximum (${MAX_EVENTS_PER_STAFF}); remaining events skipped`, stmt.span);
             }
             cfg.staffBudget.eventsStopped = true;
             break;
@@ -2457,12 +2284,7 @@ function analyzeVoiceStream(
           const dur = tryMul(durationToRational(currentDurationDen, currentDots), ratioMult);
           const nextBarPos = dur ? tryAdd(barPos, dur) : null;
           if (!dur || !nextBarPos) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_RATIONAL_OVERFLOW',
-              message: 'Spacer duration or measure position exceeded rational safe integer precision',
-              span: stmt.span,
-            });
+            diag('error', 'IR_RATIONAL_OVERFLOW', 'Spacer duration or measure position exceeded rational safe integer precision', stmt.span);
             break;
           }
           const evId = `ev-${++cfg.counters.event}`;
@@ -2505,12 +2327,7 @@ function analyzeVoiceStream(
             if (capCmp === 0) {
               pendingAutoClose = true;
             } else if (capCmp > 0) {
-              diagnostics.push({
-                severity: 'warning',
-                code: 'IR_MEASURE_OVERFLOW',
-                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${cap.num}/${cap.den})`,
-                span: stmt.span,
-              });
+              diag('warning', 'IR_MEASURE_OVERFLOW', `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${cap.num}/${cap.den})`, stmt.span);
               commitMeasure('|', false, false, stmt.span);
             }
           }
@@ -2519,32 +2336,17 @@ function analyzeVoiceStream(
 
         case 'beamOpen': {
           if (events.length === 0) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_BEAM_OPEN_WITHOUT_NOTE',
-              message: 'Manual beam "[" must follow the first note or chord of the group',
-              span: stmt.span,
-            });
+            diag('error', 'IR_BEAM_OPEN_WITHOUT_NOTE', 'Manual beam "[" must follow the first note or chord of the group', stmt.span);
             break;
           }
           if (openBeamStartIdx !== null) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_NESTED_BEAM',
-              message: 'Nested manual beam "[" is not supported',
-              span: stmt.span,
-            });
+            diag('error', 'IR_NESTED_BEAM', 'Nested manual beam "[" is not supported', stmt.span);
             break;
           }
           const anchorIdx = events.length - 1;
           const anchorEv = events[anchorIdx]!;
           if (anchorEv.kind !== 'notes' || anchorEv.beamCount === 0) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_BEAM_INVALID_START',
-              message: 'Manual beam "[" can only start on an 8th, 16th, or 32nd note/chord',
-              span: stmt.span,
-            });
+            diag('error', 'IR_BEAM_INVALID_START', 'Manual beam "[" can only start on an 8th, 16th, or 32nd note/chord', stmt.span);
             break;
           }
           openBeamStartIdx = anchorIdx;
@@ -2554,22 +2356,12 @@ function analyzeVoiceStream(
 
         case 'beamClose': {
           if (openBeamStartIdx === null) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'IR_UNMATCHED_BEAM_CLOSE',
-              message: 'Unmatched manual beam "]"',
-              span: stmt.span,
-            });
+            diag('error', 'IR_UNMATCHED_BEAM_CLOSE', 'Unmatched manual beam "]"', stmt.span);
             break;
           }
           const endIdx = events.length - 1;
           if (endIdx === openBeamStartIdx) {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_SINGLE_NOTE_BEAM',
-              message: 'Single-note manual beam group ignored',
-              span: stmt.span,
-            });
+            diag('warning', 'IR_SINGLE_NOTE_BEAM', 'Single-note manual beam group ignored', stmt.span);
           } else {
             manualBeamRanges.push({ startIdx: openBeamStartIdx, endIdx });
           }
@@ -2580,12 +2372,7 @@ function analyzeVoiceStream(
 
         case 'staff':
         case 'grandStaff': {
-          diagnostics.push({
-            severity: 'error',
-            code: 'IR_NESTED_STAFF_BLOCK',
-            message: `\\${stmt.kind} cannot be nested inside a voice stream`,
-            span: stmt.span,
-          });
+          diag('error', 'IR_NESTED_STAFF_BLOCK', `\\${stmt.kind} cannot be nested inside a voice stream`, stmt.span);
           break;
         }
       }
@@ -2597,20 +2384,10 @@ function analyzeVoiceStream(
   discardOrphanGrace();
   const trailingTie = pendingTie as PendingTie | null;
   if (trailingTie) {
-    diagnostics.push({
-      severity: 'warning',
-      code: 'IR_UNMATCHED_TIE',
-      message: 'Trailing tie "~" at end of score has no target note',
-      span: trailingTie.span,
-    });
+    diag('warning', 'IR_UNMATCHED_TIE', 'Trailing tie "~" at end of score has no target note', trailingTie.span);
   }
   if (activeSlurStartId !== null && activeSlurStartSpan !== null) {
-    diagnostics.push({
-      severity: 'warning',
-      code: 'IR_UNCLOSED_SLUR',
-      message: 'Unclosed slur "(" auto-closed at end of score',
-      span: activeSlurStartSpan,
-    });
+    diag('warning', 'IR_UNCLOSED_SLUR', 'Unclosed slur "(" auto-closed at end of score', activeSlurStartSpan);
     if (lastNoteEventId && lastNoteEventId !== activeSlurStartId) {
       slurs.push({ fromEventId: activeSlurStartId, toEventId: lastNoteEventId });
     }
@@ -2654,6 +2431,7 @@ function analyzeVoiceStream(
     slurs,
     tuplets,
     rawHairpins,
+    tempos,
     diagnostics,
     minEventDuration,
     endClef: currentClef,
@@ -2682,6 +2460,7 @@ function analyzeSingleStaffStatements(
 ): {
   staff: StaffIR;
   rawHairpins: readonly RawHairpinDraft[];
+  tempos: readonly TempoMarkIR[];
   diagnostics: Diagnostic[];
   minEventDuration: Rational | null;
 } {
@@ -2693,6 +2472,7 @@ function analyzeSingleStaffStatements(
   };
   const res = analyzeVoiceStream(stmts, {
     staffId,
+    staffIndex,
     voiceId: 'v1',
     voiceIndex: 0,
     initialStemRole: 'neutral',
@@ -2724,6 +2504,7 @@ function analyzeSingleStaffStatements(
       tuplets: res.tuplets,
     },
     rawHairpins: res.rawHairpins,
+    tempos: res.tempos,
     diagnostics: res.diagnostics,
     minEventDuration: res.minEventDuration,
   };
@@ -2731,7 +2512,14 @@ function analyzeSingleStaffStatements(
 
 export function analyze(ast: AstDocument): ScoreIR {
   const diagnostics: Diagnostic[] = [...ast.diagnostics];
-  const counters: IdCounters = { event: 0, grace: 0, tuplet: 0 };
+  const counters: IdCounters = {
+    event: 0,
+    grace: 0,
+    graceBlock: 0,
+    graceBeamGroup: 0,
+    tuplet: 0,
+    tempo: 0,
+  };
 
   const grandNode = ast.statements.find(
     (s): s is Extract<AstStatement, { kind: 'grandStaff' }> => s.kind === 'grandStaff'
@@ -2752,17 +2540,13 @@ export function analyze(ast: AstDocument): ScoreIR {
   }
 
   if (staffNodes.length > MAX_STAVES) {
-    diagnostics.push({
-      severity: 'error',
-      code: 'IR_BUDGET_EXCEEDED',
-      message: `Staff count (${staffNodes.length}) exceeds maximum (${MAX_STAVES}); extra staves skipped`,
-      span: staffNodes[MAX_STAVES]!.span,
-    });
+    pushDiag(diagnostics, 'error', 'IR_BUDGET_EXCEEDED', `Staff count (${staffNodes.length}) exceeds maximum (${MAX_STAVES}); extra staves skipped`, staffNodes[MAX_STAVES]!.span);
     staffNodes = staffNodes.slice(0, MAX_STAVES);
   }
 
   let staves: StaffIR[];
   let staffRawHairpins: Array<readonly RawHairpinDraft[]>;
+  let rawScoreTempos: readonly TempoMarkIR[];
   let globalMinDuration: Rational | null = null;
 
   if (staffNodes.length > 0) {
@@ -2779,6 +2563,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     });
     staves = analyzed.map((a) => a.staff);
     staffRawHairpins = analyzed.map((a) => a.rawHairpins);
+    rawScoreTempos = analyzed[0]?.tempos ?? [];
 
     // Synchronize measure count, breakAfter, openingBarline, and barline strength across staves
     if (staves.length > 1) {
@@ -2797,25 +2582,14 @@ export function analyze(ast: AstDocument): ScoreIR {
           return !eq(cap, firstCap) || Boolean(m0.isPartial) !== firstIsPartial;
         });
       if (partialMismatch) {
-        diagnostics.push({
-          severity: 'warning',
-          code: 'IR_STAFF_PARTIAL_MISMATCH',
-          message:
-            'Staves have mismatched measure-0 \\partial pickup capacities across multi-staff score',
-          span: staffNodes[0]!.span,
-        });
+        pushDiag(diagnostics, 'warning', 'IR_STAFF_PARTIAL_MISMATCH', 'Staves have mismatched measure-0 \\partial pickup capacities across multi-staff score', staffNodes[0]!.span);
       }
     }
 
     const maxMeasures = Math.min(MAX_MEASURES, Math.max(...staves.map((s) => s.measures.length)));
     const hasMismatch = staves.some((s) => s.measures.length !== maxMeasures);
     if (hasMismatch) {
-      diagnostics.push({
-        severity: 'warning',
-        code: 'IR_STAFF_MEASURE_MISMATCH',
-        message: `Staves have unequal measure counts (${staves.map((s) => s.measures.length).join(' vs ')}); shorter staves padded`,
-        span: staffNodes[0]!.span,
-      });
+      pushDiag(diagnostics, 'warning', 'IR_STAFF_MEASURE_MISMATCH', `Staves have unequal measure counts (${staves.map((s) => s.measures.length).join(' vs ')}); shorter staves padded`, staffNodes[0]!.span);
     }
 
     const paddedStaves: StaffIR[] = staves.map((s) => {
@@ -2875,7 +2649,34 @@ export function analyze(ast: AstDocument): ScoreIR {
     globalMinDuration = res.minEventDuration;
     staves = [res.staff];
     staffRawHairpins = [res.rawHairpins];
+    rawScoreTempos = res.tempos;
   }
+
+  const hasTimedPosAtOrAfter = (mIndex: number, beat: Rational): boolean => {
+    for (const st of staves) {
+      for (let mi = mIndex; mi < st.measures.length; mi++) {
+        const m = st.measures[mi];
+        if (!m) continue;
+        if (mi > mIndex) {
+          if (m.events.length > 0) return true;
+        } else {
+          for (const ev of m.events) {
+            if (cmp(ev.beatStart, beat) >= 0) return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  const scoreTempos: TempoMarkIR[] = [];
+  for (const t of rawScoreTempos) {
+    if (!hasTimedPosAtOrAfter(t.measureIndex, t.beatStart)) {
+      pushDiag(diagnostics, 'warning', 'IR_STRAY_TEMPO', '\\tempo has no following timed event and was ignored', t.span);
+    } else {
+      scoreTempos.push(t);
+    }
+  }
+  scoreTempos.sort((a, b) => a.measureIndex - b.measureIndex || cmp(a.beatStart, b.beatStart));
 
   const hairpinCounter = { next: 1 };
   staves = staves.map((s, idx) => {
@@ -2891,14 +2692,15 @@ export function analyze(ast: AstDocument): ScoreIR {
     };
   });
 
-  const primary = staves[0]!;
+  const outPrimary = staves[0]!;
   return {
     groupKind,
     staves,
-    measures: primary.measures,
-    ties: primary.ties,
-    slurs: primary.slurs,
-    tuplets: primary.tuplets,
+    measures: outPrimary.measures,
+    ties: outPrimary.ties,
+    slurs: outPrimary.slurs,
+    tuplets: outPrimary.tuplets,
+    ...(scoreTempos.length > 0 ? { tempos: scoreTempos } : {}),
     minEventDuration: globalMinDuration ?? rational(1, 8),
     diagnostics,
   };

@@ -36,10 +36,12 @@
 | `SLUR-03` | `spec/07-ties-slurs.md` | 端点偏置 `0.45 / 0.70 sp`，基础拱高 `0.85..2.8 sp`，碰撞裕量 `0.28 sp` | 大跨度跳进（跨 2 八度）连线端头抬升与防“蘑菇头”曲线权重 | Gould p. 112–118 |
 | `TUP-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `tupletNumToBeamGap = 0.45 sp`，`tupletClearance = 0.55 sp`，钩长 `0.65 sp` | 连音括号何时省略（如含断杠或跨越休止符）及多位数字缺口宽度 | Gould p. 196–200 |
 | `CAD-01` | `spec/08-tuplets-cadenza-grace-repeats.md` | `\cadenzaOn` 下未加 `[` `]` 的连续音符默认按每 4 音分组 | 华彩长音阶按 4 音、6 音或节拍习惯分组的排版审美 | Gould p. 566 |
-| `GRC-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `graceScale = 0.65`，符干宽 `0.09 sp`，内部/宿主间距 `0.45 sp` | 倚音在双拍子拥挤小节内与小节线/前音符的间隙压缩极限 | Gould p. 127–131 |
+| `GRC-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `graceScale = 0.65`，符干宽 `metrics.engravingDefaults.stemThickness * 0.75`（Bravura 默认 `0.09 sp`），内部/宿主间距 `0.45 sp` | 倚音在双拍子拥挤小节内与小节线/前音符的间隙压缩极限 | Gould p. 127–131 |
 | `GRC-03` | `spec/08-tuplets-cadenza-grace-repeats.md` | 多音成杠短倚音对角斜线（长度 `1.4 sp`，斜率 `+0.8`） | 单音（使用 SMuFL 锚点）vs 多音成杠倚音的斜线角度与穿透位置 | Gould p. 129–130 |
 | `PED-03` | `spec/09-pedagogy-annotations.md` | `fingeringGap = 0.55 sp`，和弦指法堆叠间隙 `fingeringStackGap = 0.25 sp` | 密集和弦多指法与高音加线/圆滑线并存时的紧凑度 | Gould p. 308–312 |
 | `PED-04` | `spec/09-pedagogy-annotations.md` | 上方标签 `1.35 sp`（间隙 `0.65` / 错层 `0.25`），下方和声 `1.45 sp`（基线低于 `-2.2` 再降 `0.65 sp`，横距 `0.45 sp`）；`figStackMinGap = 0.18 sp`、`rootToFigGap = 0.08 sp`、1 层 `0.35` / 2+ 层 `-0.05 sp` 锚定；罗马光学宽表（`I=0.36, i=0.30, V=0.72, v=0.52, X=0.70, x=0.52, ♭=0.44, ♯=0.50, °=0.40, ø=0.56, /=0.38, +=0.56`，`safetyBoost = 1.04`） | 数字栈垂直净空过紧或罗马字母与系统默认衬线字体实宽偏差 | 教学排版视觉校验 |
+| `TEMPO-02` | `spec/09-pedagogy-annotations.md` | 粗体 `fontSizeSp = 1.45 sp`（`safetyBoost = 1.06`），节拍器音符 `metNote*` + `metAugmentationDot` 缩放 `0.55`，系统首拍号左缘 `timeSigMinX` 对齐 | 粗体衬线实宽偏差及不同出版流派对节拍器音符高度比（`0.50`–`0.65`）的偏好 | Gould p. 180–183 |
+| `TEMPO-03` | `spec/09-pedagogy-annotations.md` | `tempoGap = 0.85 sp`，下缘最低地板 `3.2 sp`，同系统水平重叠垂向错层、DP 横向预留，仅 `Display` 模式绘制 | 高加线/高圆滑线/上方标注叠加时速度记号抬升高度与极短小节撑宽感 | Gould p. 180–184 |
 | `EMB-02` | `spec/10-embedding-modes.md` | `Compact-Inline` 紧凑留白：`clefLeftPad = 0.40`, `preambleToFirstNoteGap = 0.70`, `preBarlineGap = 0.45`, `emPerSp = 0.22 em` | 压缩前导后首音带低音升降号时的贴紧感 | 正文混排视觉校验 |
 | `EMB-03` | `spec/10-embedding-modes.md` | `Micro-Inline` 高度 `1.45 em`（夹紧 `[1.2, 1.6]`），音名配变音 `scale = 0.65`，共享 `figStackMinGap = 0.18 sp` | 不同中文字号/英文字号混排时基线垂直对齐（`vertical-align: -0.25em`） | 网页正文混排实拍 |
 | `POLY-03` | `spec/11-polyphony-grandstaff.md` | 同度合并条件；二度 `v2` 右移 `headW - stemThickness`；交叉/逆向二度 `v1` 右移 `v2HeadMaxX + 0.15`；未合并同度右移 `v1HeadMaxX + 0.10` | 全/二分/四分混用与附点兼容时二度或同度位移视觉平衡 | Gould p. 46–52 / Ross p. 142–147 |
@@ -231,3 +233,19 @@ Cycle 5 聚焦调号转调取消还原（`STAFF-07`）、渐强/渐弱连线排�
 3. **试听连续力度轮廓与单串联 `contourGain` 调制（`AUD-05`）**：
    - `buildPlaybackTimeline` 基于共用延长音时钟为每张谱表维护分段线性动态轮廓（兼顾 `expandRepeats: true/false`、反复入口恢复、裸 `\!` `±0.18` 夹紧 `[0.24, 1.00]` 与持久化、`rest`/`spacer`/`fermata` 连续推进、`\sfz` 瞬态保持与 `\fp` 独立性、及实际时间倚音采样）。
    - 延音线合并与末段门控后生成以 `steadyAtAttack` 归一化的 `gainContour`，由 `NotulaPlayer` 在共享 `env` 后串联单个 `contourGain`（`setValueAtTime` + `linearRampToValueAtTime`，下限 `0.01`）实现单起音多段渐强/渐弱调制；`dist-lib/audio.js` 保持零排版/路径/集成静态闭包隔离。
+
+---
+
+## 13. Codex Audit Pass #9 (Cycle 6 Debate) 已收敛设计不变量
+
+Cycle 6 聚焦倚音群精确排版（`GRC-02`/`GRC-03`）、速度与节拍器记号排版（`TEMPO-01`–`TEMPO-03`）及试听分段常值速度时钟（`AUD-06`），核心闭环不变量如下：
+
+1. **倚音群附点、手动分杠与全墨迹偏移（`GRC-02` / `GRC-03`）**：
+   - 依据 `GraceEventIR.dots`（`0 | 1 | 2`）按 `0.65` 缩放绘制 `augmentationDot` 并沿用 `DOT-01` 避线与未成杠符尾避让；二分/四分/全音符与孤立 8/16/32 分倚音不再误连符杠，仅 `baseDen ∈ {8, 16, 32}` 且经 `[` `]` 与同块连续运行判定后 `len >= 2` 的 `graceBeamGroup` 成杠，并复用 `beaming.ts` 共享 `buildBeamSegmentsFromCounts` 绘制次级符杠与断杠小符杠。
+   - 每个 `acciaccatura === true` 块仅在首带干音或首成杠段输出单条 `graceSlash`；平推计算前纳入 `stemT/2`、`slashThickness/2`、附点、符尾、断杠与斜线全墨迹边界，确保与宿主最左墨迹严格留足 `0.45 sp`。
+2. **速度记号排版与 DP 横向预留（`TEMPO-01`–`TEMPO-03`）**：
+   - 支持文字+节拍器、纯节拍器与纯文字 `\tempo`（限定顶行、禁止嵌入复调/连音/倚音），采用粗体 `1.45 sp` 文本与缩放 `0.55` 的 Bravura `metNote*` / `metAugmentationDot` 字形；系统首拍有拍号时对齐 `timeSigMinX`；`beatStart` 严格晚于小节全部节奏切片时（如自由拍末尾）锚定闭合小节线 `closeBar.leftX`；其余对齐断行后 `sliceX`。
+   - 仅在 `Display Block` 模式渲染（`Compact`/`Micro` 完全省略）；DP 前预留连续速度间距与行尾伸出（尾随小节线锚定速度的 `closeBar.leftX + width` 纳入 `naturalWidth`、DP 断行宽度、对齐拉伸上限、`finalWidth` 与 `overflowed`，同时谱表横线仍止于闭合小节线），放置后确保下缘 `>= max(3.2, overlapMaxY + 0.85) sp` 并入顶行及全局包围盒参与 `SYS-05` 净空。
+3. **分段常值速度试听时钟与自动速度默认（`AUD-06`）**：
+   - 无显式 `options.bpm` 覆盖时，由 `ScoreIR.tempos` 驱动每播放出现 `occIdx` 的分段常值 `TempoSegment[]`（反复前先 `restoreOnEntry`/`saveOnEntry` 再应用拍位 `0` 记号，纯文字记号保持原速，`fermata` 时长按所在速度段积分）；`PlaybackTimeline.bpm` 报告 `overrideBpm ?? initialOcc0Beat0QuarterBpm ?? 100`。
+   - Playground 与 Obsidian 插件默认走谱面自动速度（`bpm: undefined`），同时保持 `dist-lib/audio.js` 零排版/路径/集成静态闭包隔离与压缩体积上限（`<= 120 KiB` / `<= 35 KiB gz`）。

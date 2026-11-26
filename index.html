@@ -48,8 +48,8 @@
         </label>
         <label class="control">
           <button id="playBtn" type="button" class="btn btn-play">▶ Play</button>
-          <input id="bpmInput" type="number" min="40" max="240" step="5" value="100" />
-          <span>BPM</span>
+          <input id="bpmInput" type="number" min="10" max="600" step="5" value="" placeholder="Auto" title="Leave empty for score tempo (\\tempo), or enter a fixed BPM override (10–600)" />
+          <span id="bpmHint" class="mono">BPM (Auto)</span>
         </label>
         <button id="copySvgBtn" type="button" class="btn">Copy SVG</button>
         <button id="downloadSvgBtn" type="button" class="btn">Download .svg</button>

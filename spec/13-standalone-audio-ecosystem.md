@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络与实时跟随高亮（`AUD-01`–`AUD-05`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮与分段速度时钟（`AUD-01`–`AUD-06`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -151,6 +151,28 @@
   - `c'2\p\< ~ c'4 d'4\f` 仅产生 1 个 `c'` 振荡器起音事件并在单串联 `contourGain` 上完成连续斜坡；跨 `\p\< ... \f\> ... \pp` 的延音链产出包含中间拐点的多段 `gainContour`。
   - 大谱表共用 `fermata` 保持或休止符延长期间，另一谱表的 hairpin 按实际流逝播放秒连续推进；裸 `\!` 产生活性 `±0.18`（夹紧 `[0.24, 1.00]`）并持久影响后续音符及后续 hairpin。
   - 反复第 2 遍恢复入口稳态力度与轮廓；`expandRepeats: false` 仅生成单遍轮廓；`\sfz` 在 hairpin 内保留瞬态强音同时连续缩放；`\fp` 独立重置为 `0.46`；在含 hairpin 的谱表上，倚音于落入活跃 hairpin 轮廓段或跨越反复回归边界预置前滚区（`entry.restoreOnEntry && gStart < occStartSec`）时按真实前置播放时间 `gStart` 采样，无 hairpin 的谱表及其他情形回退至 `AUD-03` 主音稳态基值规则，且起首倚音平移下 `gainContour.offsetSec` 保持不变。
+
+---
+
+## AUD-06：分段常值速度时钟（Piecewise-Constant Tempo Clock）
+- **置信度**：`[STANDARD]`
+- **规则出处**：`TEMPO-01` (`ScoreIR.tempos`)、`AUD-03` 共用延长音时钟与分段常值有理拍-秒积分模型。
+- **数学定义**：
+  1. **显式固定覆盖 vs 谱面速度驱动**：
+     - 当 `options.bpm !== undefined && Number.isFinite(options.bpm)` 时，将其夹紧至 `[10, 600]` 作为唯一固定速度 `overrideBpm`，整首乐谱全程以固定 `secPerWhole = (60 / overrideBpm) * 4` 播放；
+     - 否则由 `ScoreIR.tempos` 驱动分段常值速度时钟：默认初始速度 `activeQuarterBpm = 100`、`savedQuarterBpm = 100`，任何有限 `t.quarterBpm` 夹紧至 `[10, 600]`；纯文字速度记号（如 `\tempo "a tempo"`，`quarterBpm === undefined`）保持 `activeQuarterBpm` 不变。
+  2. **反复保存/恢复顺序与拍段切分**：
+     - 对 `steps = buildMeasureOrder(primaryMeasures, expandRepeats)` 展开的每个播放出现 `occIdx`，先于 `fermata` 积分与 `occStartSec` 累算构建 `[0, measureDurationsWhole[mIdx]]` 的 `TempoSegment[]`：
+       1. 在进入 `occIdx` 时，**先执行反复保存/恢复**（`if (step.restoreOnEntry) activeQuarterBpm = savedQuarterBpm; if (step.saveOnEntry) savedQuarterBpm = activeQuarterBpm;`），**随后**再应用 `steps[occIdx].mIdx` 拍位 `0` 的速度记号，确保第一遍后半段变速不泄漏至第二遍无标记开头，同时若反复首拍自带 `\tempo` 则在恢复后正常生效；
+       2. 按升序 `TempoMarkIR` 将 `[0, measureDurationsWhole[mIdx]]` 切分为 `(b0, b1, secPerWhole)` 片段（`secPerWhole = (60 / clamp(quarterBpm, 10, 600)) * 4`），小节末尾 `activeQuarterBpm` 延续至下一播放出现。
+  3. **延长音积分、统一时钟映射与 `PlaybackTimeline.bpm` 契约**：
+     - 每个 `fermata` 事件的记谱跨度 `[ev.beatStart, ev.beatEnd]` 经当前 `occIdx` 的分段常值速度段积分求得 `writtenDurSec`，再按 `holdSec = 0.5 * writtenDurSec` 计算保持时长（同点释放仍取 `max(holdSec)`、异点累加）；
+     - `mapTimeSec(occIdx, beatRat, approxBeat)` 在 `[0, beat]` 上对 `occTempoSegments[occIdx]` 积分并叠加 `occStartSec[occIdx]` 与已到达 `occHolds[occIdx]`；所有音符起止、延音线跨度、hairpin 节点（`t = mapTimeSec`）、倚音前置与 `visualSpans` 统一由该映射导出，同时保持 `hasStaffHairpins` 的 `O(n)` 快速旁路；
+     - `PlaybackTimeline.bpm` 固定报告初始有效四分音符速度：`overrideBpm ?? initialOcc0Beat0QuarterBpm ?? 100`（夹紧 `[10, 600]`）。
+  4. **默认自动速度集成**：Playground 与 `examples/obsidian-plugin/main.ts` 默认不传入硬编码 `bpm`（传 `bpm: undefined`），直接遵循谱面 `\tempo` 分段速度并在无 `\tempo` 时回退 `100 BPM`；Playground 另提供可选手动 BPM 覆盖输入框。
+- **可测不变量（Invariants）**：
+  - `\tempo "Allegro" 4 = 120 c'2 \tempo "Meno mosso" 4. = 66 d'2 | \tempo "a tempo" e'1` 在无覆盖时产出 `tl.bpm === 120`、`c'2` 占 `1.0 s`、`d'2`（`quarterBpm = 99`）占 `120 / 99` 秒、`e'1` 保持 `quarterBpm = 99`（纯文字不复位）。
+  - 跨变速区间或带有 `fermata` 的音符严格按分段速度积分计算 `writtenDurSec` 与 `holdSec = 0.5 * writtenDurSec`；反复回跳恢复入口保存的 `savedQuarterBpm`；传入 `{ bpm: 80 }` 覆盖整曲为 `80 BPM` 且 `tl.bpm === 80`。
 
 ---
 

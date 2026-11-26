@@ -29,6 +29,7 @@ export type GlyphRole =
   | 'dynamic'
   | 'fingering'
   | 'figbass'
+  | 'tempoGlyph'
   | 'microNote'
   | 'microRest';
 
@@ -103,7 +104,7 @@ export interface TextBox {
   readonly y: number; // sp (Y-up baseline Y)
   readonly fontSizeSp: number;
   readonly align: 'start' | 'center' | 'end';
-  readonly role: 'analysisAbove' | 'analysisBelow' | 'romanRoot' | 'romanFigure' | 'microText';
+  readonly role: 'analysisAbove' | 'analysisBelow' | 'romanRoot' | 'romanFigure' | 'tempoText' | 'microText';
   readonly italic?: boolean;
   readonly bold?: boolean;
   readonly color?: string;

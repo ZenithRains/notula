@@ -2,7 +2,7 @@ import type { Alteration, BarlineKind, Diagnostic, PitchLetter, Position, Span }
 
 export type Token =
   | { readonly type: 'command'; readonly name: string; readonly span: Span }
-  | { readonly type: 'string'; readonly value: string; readonly span: Span }
+  | { readonly type: 'string'; readonly value: string; readonly unclosed?: boolean; readonly span: Span }
   | {
       readonly type: 'pitch';
       readonly letter: PitchLetter;
@@ -38,6 +38,7 @@ export type Token =
   | { readonly type: 'underscore'; readonly span: Span }
   | { readonly type: 'minus'; readonly span: Span }
   | { readonly type: 'slash'; readonly span: Span }
+  | { readonly type: 'equals'; readonly span: Span }
   | { readonly type: 'eof'; readonly span: Span };
 
 export const MAX_INPUT_LENGTH = 65536;
@@ -151,9 +152,16 @@ export function tokenize(source: string): {
           closed = true;
           break;
         }
+        if (cur === '\n' || cur === '\r') {
+          break;
+        }
         if (cur === '\\' && offset + 1 < input.length) {
+          const escNext = input[offset + 1]!;
           advance();
-          value += input[offset]!;
+          if (escNext === '\n' || escNext === '\r') {
+            break;
+          }
+          value += escNext;
           advance();
           continue;
         }
@@ -169,7 +177,7 @@ export function tokenize(source: string): {
           span,
         });
       }
-      tokens.push({ type: 'string', value, span });
+      tokens.push({ type: 'string', value, ...(closed ? {} : { unclosed: true }), span });
       continue;
     }
 
@@ -237,6 +245,7 @@ export function tokenize(source: string): {
       '_': 'underscore',
       '-': 'minus',
       '/': 'slash',
+      '=': 'equals',
     };
     const singleType = singleMap[ch];
     if (singleType) {

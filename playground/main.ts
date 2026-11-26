@@ -202,6 +202,18 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 }
 `,
   },
+  {
+    label: '16. Tempo & Grace Engraving (AUD-06 + GRC-02)',
+    code: `% Tempo markings (metronome, dotted unit, text-only) & GRC-02/GRC-03 grace engraving
+\\clef treble \\key c \\major \\time 4/4
+\\tempo "Allegro" 4 = 120
+\\acciaccatura { g'8 } fis'4 \\grace { d'8. e'16 } c'4 \\grace { c'8 d'16 e'16 } g'2 |
+\\tempo "Meno mosso" 4. = 66
+\\grace { c'4 d'8 } e'4 \\grace { e'16[ f'16] g'16 } a'4 g'2 |
+\\tempo "a tempo"
+\\acciaccatura { b'16 c''16 } d''4 c''4 b'4 c''4 |.
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
@@ -218,6 +230,7 @@ const maxWidthInput = document.getElementById('maxWidthInput') as HTMLInputEleme
 const standaloneToggle = document.getElementById('standaloneToggle') as HTMLInputElement;
 const playBtn = document.getElementById('playBtn') as HTMLButtonElement;
 const bpmInput = document.getElementById('bpmInput') as HTMLInputElement;
+const bpmHint = document.getElementById('bpmHint') as HTMLSpanElement;
 const copySvgBtn = document.getElementById('copySvgBtn') as HTMLButtonElement;
 const downloadSvgBtn = document.getElementById('downloadSvgBtn') as HTMLButtonElement;
 const previewStage = document.getElementById('previewStage') as HTMLDivElement;
@@ -241,6 +254,23 @@ function stopPlaybackUi(): void {
   activeHighlight?.clear();
   playBtn.textContent = '▶ Play';
   playBtn.classList.remove('playing');
+}
+
+function updateBpmUi(): void {
+  const raw = bpmInput.value.trim();
+  const parsed = raw === '' ? NaN : Number(raw);
+  if (raw !== '' && Number.isFinite(parsed)) {
+    const clamped = Math.max(10, Math.min(600, parsed));
+    bpmHint.textContent = `BPM (Fixed: ${clamped})`;
+    return;
+  }
+  const metTempos = (lastCompiledRes.ir.tempos ?? []).filter(
+    (t) => t.quarterBpm !== undefined && Number.isFinite(t.quarterBpm)
+  );
+  const beat0Bpm = metTempos.find((t) => t.measureIndex === 0 && t.beatStart.num === 0)?.quarterBpm;
+  const initBpm = Math.max(10, Math.min(600, beat0Bpm ?? 100));
+  const hasMidChanges = metTempos.some((t) => t.measureIndex > 0 || t.beatStart.num !== 0);
+  bpmHint.textContent = hasMidChanges ? `BPM (Auto: ${initBpm}…)` : `BPM (Auto: ${initBpm})`;
 }
 
 function renderProseShowcase(): void {
@@ -297,6 +327,7 @@ function renderPresets(): void {
         wrapToggle.checked = false;
         maxWidthInput.disabled = true;
       }
+      bpmInput.value = '';
       renderPresets();
       updateScore();
     });
@@ -329,6 +360,7 @@ function updateScore(): void {
     maxWidth,
   });
   lastCompiledRes = res;
+  updateBpmUi();
 
   if (mode === 'micro') {
     const micro = compileMicro(dslInput.value, { standalone });
@@ -408,12 +440,16 @@ standaloneToggle.addEventListener('change', () => {
   updateScore();
 });
 
+bpmInput.addEventListener('input', updateBpmUi);
+
 playBtn.addEventListener('click', () => {
   if (player.isPlaying()) {
     stopPlaybackUi();
     return;
   }
-  const bpm = Number(bpmInput.value) || 100;
+  const rawBpm = bpmInput.value.trim();
+  const parsedBpm = rawBpm === '' ? undefined : Number(rawBpm);
+  const bpm = parsedBpm !== undefined && Number.isFinite(parsedBpm) ? parsedBpm : undefined;
   playBtn.textContent = '■ Stop';
   playBtn.classList.add('playing');
   player.play(lastCompiledRes.ir, {
