@@ -2,6 +2,7 @@ import type { BaseDurationDen, ClefName } from '../dsl/ast.js';
 import type { NoteOrChordEventIR, PitchIR, RestEventIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { layoutChordAccidentals } from './accidentals.js';
+import { buildBelowAnnotationLocalItems, resolveHighlightColor } from './annotations.js';
 import { buildLedgerLines, diatonicToStaffStep } from './staff.js';
 import {
   makeGlyphBox,
@@ -126,6 +127,12 @@ export function layoutRestColumn(
     rightExtent = Math.max(rightExtent, d.bbox.maxX);
   }
 
+  const restCenterX = (restGlyph.bbox.minX + restGlyph.bbox.maxX) / 2;
+  const belowLabelLocal =
+    event.annotations && event.annotations.below.length > 0
+      ? buildBelowAnnotationLocalItems(event.annotations.below, restCenterX, undefined, undefined, metrics)
+      : null;
+
   return {
     event,
     measureIndex,
@@ -140,6 +147,7 @@ export function layoutRestColumn(
     unBeamedStem: null,
     unBeamedFlag: null,
     graceItems: [],
+    belowLabelLocal,
     leftExtent,
     rightExtent,
     anchors: [],
@@ -152,7 +160,8 @@ export function layoutNoteColumn(
   clef: ClefName,
   metrics: SmuflMetrics,
   isBeamed: boolean,
-  forcedStemDir?: 'up' | 'down'
+  forcedStemDir?: 'up' | 'down',
+  palette?: Readonly<Record<string, string>>
 ): ColumnLayout {
   const noteheadName = noteheadGlyphForBaseDen(event.baseDen);
   const headMetric = metrics.glyphs[noteheadName];
@@ -204,15 +213,33 @@ export function layoutNoteColumn(
   const heads: PositionedHead[] = sortedNotes.map((n, idx) => {
     const dx = dxs[idx]!;
     const y = n.step * 0.5;
-    const glyph = makeGlyphBox(noteheadName, dx, y, 'notehead', metrics, 1, event.id);
+    const hlTag = n.pitch.highlight;
+    const hlColor = resolveHighlightColor(hlTag, palette);
+    const glyph = makeGlyphBox(noteheadName, dx, y, 'notehead', metrics, 1, event.id, hlColor, hlTag);
     return { staffStep: n.step, dx, y, glyph };
   });
 
+  // Shared event color iff all notes share identical non-empty highlight tag (PED-01)
+  const firstTag = sortedNotes[0]?.pitch.highlight;
+  const sharedTag =
+    firstTag !== undefined && sortedNotes.every((n) => n.pitch.highlight === firstTag)
+      ? firstTag
+      : undefined;
+  const sharedColor = resolveHighlightColor(sharedTag, palette);
+
   // STAFF-06: Ledger lines after displacement
-  const ledgerLines = buildLedgerLines(heads, metrics);
+  const ledgerLines = buildLedgerLines(heads, metrics, sharedColor, sharedTag);
 
   // ACC-01..03: Accidentals clearing noteheads AND ledger lines
-  const accidentals = layoutChordAccidentals(sortedNotes, heads, ledgerLines, metrics, event.id);
+  const accidentals = layoutChordAccidentals(
+    sortedNotes,
+    heads,
+    ledgerLines,
+    metrics,
+    event.id,
+    1,
+    palette
+  );
 
   // Stem & Flag (un-beamed)
   let stemCenterXRel: number | null = null;
@@ -257,7 +284,17 @@ export function layoutNoteColumn(
           const stemLeftX = stemCenterXRel - stemThickness / 2;
           const flagX = stemLeftX - flagAnchor[0];
           const flagY = nominalEndY - flagAnchor[1];
-          unBeamedFlag = makeGlyphBox(flagName, flagX, flagY, 'flag', metrics, 1, event.id);
+          unBeamedFlag = makeGlyphBox(
+            flagName,
+            flagX,
+            flagY,
+            'flag',
+            metrics,
+            1,
+            event.id,
+            sharedColor,
+            sharedTag
+          );
           // Clamp stem end strictly within flag outer ink edge so stem never pokes out
           if (stemDir === 'up') {
             actualEndY = Math.min(nominalEndY, unBeamedFlag.bbox.maxY);
@@ -280,11 +317,13 @@ export function layoutNoteColumn(
         y2: actualEndY,
         thickness: stemThickness,
         role: 'stem',
+        color: sharedColor,
+        highlightTag: sharedTag,
       };
     }
   }
 
-  // DOT-01: Augmentation dots
+  // DOT-01: Augmentation dots (inherit pitch color when matched)
   const dots: GlyphBox[] = [];
   if (event.dots > 0) {
     let maxRightInk = -Infinity;
@@ -295,15 +334,20 @@ export function layoutNoteColumn(
       maxRightInk = Math.max(maxRightInk, unBeamedFlag.bbox.maxX);
     }
 
-    const sortedDesc = [...steps].sort((a, b) => b - a);
-    const dotSteps = allocateChordDotSteps(sortedDesc);
+    const sortedDescNotes = [...sortedNotes].sort((a, b) => b.step - a.step);
+    const dotSteps = allocateChordDotSteps(sortedDescNotes.map((n) => n.step));
     const dotWidth = metrics.glyphs.augmentationDot.width;
     const dotStartX = maxRightInk + 0.45;
 
-    for (const dStep of dotSteps) {
+    for (let idx = 0; idx < dotSteps.length; idx++) {
+      const dStep = dotSteps[idx]!;
+      const nTag = sortedDescNotes[idx]?.pitch.highlight;
+      const nColor = resolveHighlightColor(nTag, palette);
       let dotX = dotStartX;
       for (let i = 0; i < event.dots; i++) {
-        dots.push(makeGlyphBox('augmentationDot', dotX, dStep * 0.5, 'dot', metrics, 1, event.id));
+        dots.push(
+          makeGlyphBox('augmentationDot', dotX, dStep * 0.5, 'dot', metrics, 1, event.id, nColor, nTag)
+        );
         dotX += dotWidth + 0.35;
       }
     }
@@ -337,6 +381,20 @@ export function layoutNoteColumn(
     rightExtent = Math.max(rightExtent, unBeamedStem.x1 + unBeamedStem.thickness / 2);
   }
 
+  const headCenterX =
+    heads.length > 0 ? (heads[0]!.glyph.bbox.minX + heads[0]!.glyph.bbox.maxX) / 2 : 0.59;
+  const evColor = resolveHighlightColor(event.highlight, palette);
+  const belowLabelLocal =
+    event.annotations && event.annotations.below.length > 0
+      ? buildBelowAnnotationLocalItems(
+          event.annotations.below,
+          headCenterX,
+          evColor,
+          event.highlight,
+          metrics
+        )
+      : null;
+
   return {
     event,
     measureIndex,
@@ -351,6 +409,7 @@ export function layoutNoteColumn(
     unBeamedStem,
     unBeamedFlag,
     graceItems: [],
+    belowLabelLocal,
     leftExtent,
     rightExtent,
     anchors,

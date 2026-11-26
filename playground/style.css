@@ -225,6 +225,59 @@ body {
   box-shadow: 0 6px 24px rgba(28, 25, 23, 0.06);
 }
 
+.control select {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  background: #ffffff;
+  color: var(--text);
+}
+
+.prose-showcase {
+  border-top: 1px solid var(--border);
+  background: #faf8f5;
+  padding: 12px 24px 16px;
+}
+
+.prose-showcase-header {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+
+.prose-body {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 18px;
+  font-size: 16px;
+  line-height: 1.75;
+  color: var(--text);
+}
+
+.prose-body p {
+  margin: 0 0 8px;
+}
+
+.prose-body p:last-child {
+  margin-bottom: 0;
+}
+
+.notula-micro {
+  display: inline-block;
+  margin: 0 0.12em;
+}
+
+.notula-compact {
+  display: inline-block;
+  vertical-align: middle;
+  margin: 0 0.25em;
+}
+
 @media (max-width: 900px) {
   .workspace {
     grid-template-columns: 1fr;

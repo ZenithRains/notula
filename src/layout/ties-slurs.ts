@@ -1,5 +1,6 @@
 import type { SlurLinkIR, TieLinkIR } from '../ir/types.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
+import { resolveHighlightColor } from './annotations.js';
 import type {
   BezierCurveShape,
   BBox,
@@ -81,7 +82,8 @@ export function buildVariableBezier(
 export function layoutTies(
   ties: readonly TieLinkIR[],
   columnsById: ReadonlyMap<string, { col: ColumnLayout; x: number }>,
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  palette?: Readonly<Record<string, string>>
 ): BezierCurveShape[] {
   if (ties.length === 0) return [];
   const endT = metrics.engravingDefaults.tieEndpointThickness;
@@ -192,9 +194,17 @@ export function layoutTies(
       const p1: Point = { x: x0 + spanX * 0.25, y: y0 + (y3 - y0) * 0.25 + dir * controlLift };
       const p2: Point = { x: x0 + spanX * 0.75, y: y0 + (y3 - y0) * 0.75 + dir * controlLift };
 
+      const fromPitch = fromNotes.find((n) => n.diatonicPitch === link.diatonicPitch);
+      const toPitch = toNotes.find((n) => n.diatonicPitch === link.diatonicPitch);
+      const tieTag =
+        fromPitch?.highlight && fromPitch.highlight === toPitch?.highlight
+          ? fromPitch.highlight
+          : undefined;
+      const tieColor = resolveHighlightColor(tieTag, palette);
+
       const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
       if (bezier) {
-        shapes.push({ ...bezier, role: 'tie' });
+        shapes.push({ ...bezier, role: 'tie', color: tieColor, highlightTag: tieTag });
       }
     }
   }
@@ -246,6 +256,24 @@ export function layoutSlurs(
         maxY: ll.y2 + ll.thickness / 2,
         eventId: id,
       });
+    }
+    for (const gi of entry.col.graceItems) {
+      if (gi.kind === 'glyph') {
+        allObstacles.push({
+          minX: gi.bbox.minX + entry.x,
+          maxX: gi.bbox.maxX + entry.x,
+          minY: gi.bbox.minY,
+          maxY: gi.bbox.maxY,
+        });
+      } else if (gi.kind === 'line') {
+        const ht = gi.thickness / 2;
+        allObstacles.push({
+          minX: Math.min(gi.x1, gi.x2) + entry.x,
+          maxX: Math.max(gi.x1, gi.x2) + entry.x,
+          minY: Math.min(gi.y1, gi.y2) - ht,
+          maxY: Math.max(gi.y1, gi.y2) + ht,
+        });
+      }
     }
     if (entry.col.unBeamedStem) {
       const s = entry.col.unBeamedStem;

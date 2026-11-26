@@ -80,6 +80,35 @@ const MVP_GLYPHS = [
   'articStaccatoAbove',
   'articAccentAbove',
   'articTenutoAbove',
+  // Phase 2A Micro-Inline metronome notes (7)
+  'metNoteWhole',
+  'metNoteHalfUp',
+  'metNoteQuarterUp',
+  'metNote8thUp',
+  'metNote16thUp',
+  'metNote32ndUp',
+  'metAugmentationDot',
+  // Phase 2A Fingerings (6)
+  'fingering0',
+  'fingering1',
+  'fingering2',
+  'fingering3',
+  'fingering4',
+  'fingering5',
+  // Phase 2A Figured bass (13)
+  'figbass0',
+  'figbass1',
+  'figbass2',
+  'figbass3',
+  'figbass4',
+  'figbass5',
+  'figbass6',
+  'figbass7',
+  'figbass8',
+  'figbass9',
+  'figbassSharp',
+  'figbassFlat',
+  'figbassNatural',
 ];
 
 async function fetchJson(url) {
@@ -198,8 +227,8 @@ export const BRAVURA_METRICS: SmuflMetrics = ${JSON.stringify(
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 53) {
-    throw new Error(`Expected 53 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 79) {
+    throw new Error(`Expected 79 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

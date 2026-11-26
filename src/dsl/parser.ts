@@ -7,6 +7,8 @@ import type {
   BaseDurationDen,
   ClefName,
   Diagnostic,
+  FingeringAst,
+  FingeringDigit,
   Span,
 } from './ast.js';
 import { tokenize, type Token } from './lexer.js';
@@ -32,8 +34,36 @@ export function parse(source: string): AstDocument {
     return t;
   };
 
-  const parsePitchFromToken = (pt: Extract<Token, { type: 'pitch' }>, allowForced = true): AstPitch => {
+  const parseRoleOrColor = (ctxSpan: Span): { value: string; span: Span } | null => {
+    const t = peek();
+    if (t.type === 'ident' || t.type === 'string') {
+      next();
+      return { value: t.value, span: t.span };
+    }
+    if (t.type === 'pitch' && !t.hasOctaveMarks) {
+      next();
+      return { value: t.raw, span: t.span };
+    }
+    if (t.type === 'rest') {
+      next();
+      return { value: 'r', span: t.span };
+    }
+    diagnostics.push({
+      severity: 'error',
+      code: 'PARSE_EXPECTED_HIGHLIGHT_ROLE',
+      message: 'Expected highlight role identifier or hex color string',
+      span: ctxSpan,
+    });
+    return null;
+  };
+
+  const parsePitchFromToken = (
+    pt: Extract<Token, { type: 'pitch' }>,
+    allowForced = true,
+    allowPitchHighlight = false
+  ): AstPitch => {
     let forcedAccidental: '!' | '?' | undefined;
+    let highlight: string | undefined;
     let endSpan = pt.span;
 
     if (allowForced && (peek().type === 'bang' || peek().type === 'question')) {
@@ -52,11 +82,21 @@ export function parse(source: string): AstDocument {
       }
     }
 
+    if (allowPitchHighlight && peek().type === 'at') {
+      const atTok = next();
+      const role = parseRoleOrColor(atTok.span);
+      if (role) {
+        highlight = role.value;
+        endSpan = role.span;
+      }
+    }
+
     return {
       letter: pt.letter,
       alter: pt.alter,
       octave: pt.octave,
       forcedAccidental,
+      highlight,
       span: mergeSpan(pt.span, endSpan),
     };
   };
@@ -116,15 +156,27 @@ export function parse(source: string): AstDocument {
   };
 
   const parsePostfixes = (
-    target: AstStatement[],
     isRest: boolean
-  ): { tie: boolean; slurStart: boolean; slurEnd: boolean; extraBeams: AstStatement[]; endSpan: Span | null } => {
+  ): {
+    tie: boolean;
+    slurStart: boolean;
+    slurEnd: boolean;
+    highlight?: string;
+    aboveLabels: string[];
+    belowLabels: string[];
+    fingerings: FingeringAst[];
+    extraBeams: AstStatement[];
+    endSpan: Span | null;
+  } => {
     let tie = false;
     let slurStart = false;
     let slurEnd = false;
+    let highlight: string | undefined;
+    const aboveLabels: string[] = [];
+    const belowLabels: string[] = [];
+    const fingerings: FingeringAst[] = [];
     const extraBeams: AstStatement[] = [];
     let endSpan: Span | null = null;
-    void target;
 
     while (true) {
       const t = peek();
@@ -203,10 +255,128 @@ export function parse(source: string): AstDocument {
         }
         continue;
       }
+      if (t.type === 'at') {
+        const tok = next();
+        endSpan = tok.span;
+        if (isRest) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'PARSE_REST_POSTFIX',
+            message: 'Highlight "@tag" cannot be attached to a rest',
+            span: tok.span,
+          });
+          if (peek().type === 'ident' || peek().type === 'string') next();
+        } else {
+          const role = parseRoleOrColor(tok.span);
+          if (role) {
+            if (highlight !== undefined) {
+              diagnostics.push({
+                severity: 'warning',
+                code: 'PARSE_DUPLICATE_HIGHLIGHT',
+                message: 'Duplicate @highlight postfix overwrote earlier tag',
+                span: role.span,
+              });
+            }
+            highlight = role.value;
+            endSpan = role.span;
+          }
+        }
+        continue;
+      }
+      if (t.type === 'caret' || t.type === 'underscore') {
+        const opTok = next();
+        const isAbove = opTok.type === 'caret';
+        const arg = peek();
+        if (arg.type === 'string') {
+          const strTok = next() as Extract<Token, { type: 'string' }>;
+          endSpan = strTok.span;
+          if (isAbove) aboveLabels.push(strTok.value);
+          else belowLabels.push(strTok.value);
+        } else if (arg.type === 'int') {
+          const intTok = next() as Extract<Token, { type: 'int' }>;
+          endSpan = intTok.span;
+          if (isRest) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'PARSE_REST_POSTFIX',
+              message: 'Fingering cannot be attached to a rest',
+              span: intTok.span,
+            });
+          } else if (intTok.value < 0 || intTok.value > 5) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'PARSE_INVALID_FINGERING',
+              message: `Invalid fingering "${intTok.raw}". Expected 0..5`,
+              span: intTok.span,
+            });
+          } else {
+            fingerings.push({
+              digit: intTok.value as FingeringDigit,
+              placement: isAbove ? 'above' : 'below',
+              span: mergeSpan(opTok.span, intTok.span),
+            });
+          }
+        } else {
+          diagnostics.push({
+            severity: 'error',
+            code: 'PARSE_EXPECTED_ANNOTATION',
+            message: `Expected string label "..." or fingering 0..5 after "${isAbove ? '^' : '_'}"`,
+            span: opTok.span,
+          });
+        }
+        continue;
+      }
+      if (t.type === 'minus') {
+        const opTok = next();
+        const arg = peek();
+        if (arg.type !== 'int') {
+          diagnostics.push({
+            severity: 'error',
+            code: 'PARSE_INVALID_FINGERING',
+            message: 'Expected fingering digit 0..5 after "-"',
+            span: opTok.span,
+          });
+        } else {
+          const intTok = next() as Extract<Token, { type: 'int' }>;
+          endSpan = intTok.span;
+          if (isRest) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'PARSE_REST_POSTFIX',
+              message: 'Fingering cannot be attached to a rest',
+              span: intTok.span,
+            });
+          } else if (intTok.value < 0 || intTok.value > 5) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'PARSE_INVALID_FINGERING',
+              message: `Invalid fingering "-${intTok.raw}". Expected 0..5`,
+              span: intTok.span,
+            });
+          } else {
+            fingerings.push({
+              digit: intTok.value as FingeringDigit,
+              placement: 'above',
+              span: mergeSpan(opTok.span, intTok.span),
+            });
+          }
+        }
+        continue;
+      }
       break;
     }
 
-    return { tie, slurStart, slurEnd, extraBeams, endSpan };
+    return {
+      tie,
+      slurStart,
+      slurEnd,
+      highlight,
+      aboveLabels,
+      belowLabels,
+      fingerings,
+      extraBeams,
+      endSpan,
+    };
   };
 
   const parseBlock = (openContextSpan: Span): { body: AstStatement[]; endSpan: Span } => {
@@ -446,7 +616,7 @@ export function parse(source: string): AstDocument {
         let refPitch: AstPitch | null = null;
         if (peek().type === 'pitch') {
           const pt = next() as Extract<Token, { type: 'pitch' }>;
-          refPitch = parsePitchFromToken(pt, false);
+          refPitch = parsePitchFromToken(pt, false, false);
         }
         const { body, endSpan } = parseBlock(cmd.span);
         out.push({
@@ -480,6 +650,22 @@ export function parse(source: string): AstDocument {
         break;
       }
 
+      case 'hl': {
+        const role = parseRoleOrColor(cmd.span);
+        const { body, endSpan } = parseBlock(cmd.span);
+        if (role) {
+          out.push({
+            kind: 'highlight',
+            colorOrRole: role.value,
+            body,
+            span: mergeSpan(cmd.span, endSpan),
+          });
+        } else {
+          out.push(...body);
+        }
+        break;
+      }
+
       default: {
         diagnostics.push({
           severity: 'error',
@@ -506,7 +692,7 @@ export function parse(source: string): AstDocument {
       }
       if (t.type === 'pitch') {
         const pt = next() as Extract<Token, { type: 'pitch' }>;
-        pitches.push(parsePitchFromToken(pt, true));
+        pitches.push(parsePitchFromToken(pt, true, true));
         continue;
       }
       if (t.type === 'barline' || t.type === 'command' || t.type === 'rbrace') {
@@ -516,7 +702,7 @@ export function parse(source: string): AstDocument {
       diagnostics.push({
         severity: 'error',
         code: 'PARSE_INVALID_CHORD_TOKEN',
-        message: 'Only pitch names (with optional !/?) are allowed inside <...>',
+        message: 'Only pitch names (with optional !/?/@tag) are allowed inside <...>',
         span: bad.span,
       });
     }
@@ -533,7 +719,7 @@ export function parse(source: string): AstDocument {
     const duration = parseOptionalDuration();
     if (duration) endSpan = duration.span;
 
-    const post = parsePostfixes(out, false);
+    const post = parsePostfixes(false);
     if (post.endSpan) endSpan = post.endSpan;
 
     if (pitches.length === 0) {
@@ -553,6 +739,10 @@ export function parse(source: string): AstDocument {
       tie: post.tie || undefined,
       slurStart: post.slurStart || undefined,
       slurEnd: post.slurEnd || undefined,
+      highlight: post.highlight,
+      aboveLabels: post.aboveLabels.length > 0 ? post.aboveLabels : undefined,
+      belowLabels: post.belowLabels.length > 0 ? post.belowLabels : undefined,
+      fingerings: post.fingerings.length > 0 ? post.fingerings : undefined,
       span: mergeSpan(open.span, endSpan),
     });
     out.push(...post.extraBeams);
@@ -576,9 +766,9 @@ export function parse(source: string): AstDocument {
         }
         case 'pitch': {
           const pt = next() as Extract<Token, { type: 'pitch' }>;
-          const pitch = parsePitchFromToken(pt, true);
+          const pitch = parsePitchFromToken(pt, true, false);
           const duration = parseOptionalDuration();
-          const post = parsePostfixes(out, false);
+          const post = parsePostfixes(false);
           const endSpan = post.endSpan ?? duration?.span ?? pitch.span;
           out.push({
             kind: 'note',
@@ -587,6 +777,10 @@ export function parse(source: string): AstDocument {
             tie: post.tie || undefined,
             slurStart: post.slurStart || undefined,
             slurEnd: post.slurEnd || undefined,
+            highlight: post.highlight,
+            aboveLabels: post.aboveLabels.length > 0 ? post.aboveLabels : undefined,
+            belowLabels: post.belowLabels.length > 0 ? post.belowLabels : undefined,
+            fingerings: post.fingerings.length > 0 ? post.fingerings : undefined,
             span: mergeSpan(pt.span, endSpan),
           });
           out.push(...post.extraBeams);
@@ -595,11 +789,13 @@ export function parse(source: string): AstDocument {
         case 'rest': {
           const rt = next() as Extract<Token, { type: 'rest' }>;
           const duration = parseOptionalDuration();
-          const post = parsePostfixes(out, true);
+          const post = parsePostfixes(true);
           const endSpan = post.endSpan ?? duration?.span ?? rt.span;
           out.push({
             kind: 'rest',
             duration,
+            aboveLabels: post.aboveLabels.length > 0 ? post.aboveLabels : undefined,
+            belowLabels: post.belowLabels.length > 0 ? post.belowLabels : undefined,
             span: mergeSpan(rt.span, endSpan),
           });
           break;

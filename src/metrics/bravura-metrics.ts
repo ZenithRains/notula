@@ -53,7 +53,33 @@ export type SmuflGlyphName =
   | 'graceNoteSlashStemDown'
   | 'articStaccatoAbove'
   | 'articAccentAbove'
-  | 'articTenutoAbove';
+  | 'articTenutoAbove'
+  | 'metNoteWhole'
+  | 'metNoteHalfUp'
+  | 'metNoteQuarterUp'
+  | 'metNote8thUp'
+  | 'metNote16thUp'
+  | 'metNote32ndUp'
+  | 'metAugmentationDot'
+  | 'fingering0'
+  | 'fingering1'
+  | 'fingering2'
+  | 'fingering3'
+  | 'fingering4'
+  | 'fingering5'
+  | 'figbass0'
+  | 'figbass1'
+  | 'figbass2'
+  | 'figbass3'
+  | 'figbass4'
+  | 'figbass5'
+  | 'figbass6'
+  | 'figbass7'
+  | 'figbass8'
+  | 'figbass9'
+  | 'figbassSharp'
+  | 'figbassFlat'
+  | 'figbassNatural';
 
 export interface GlyphMetric {
   readonly codepoint: string;
@@ -112,7 +138,7 @@ export const BRAVURA_METRICS: SmuflMetrics = {
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 53,
+  "glyphCount": 79,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -1162,6 +1188,422 @@ export const BRAVURA_METRICS: SmuflMetrics = {
       "width": 1.356,
       "height": 0.192,
       "advanceWidth": 1.352,
+      "anchors": null
+    },
+    "metNoteWhole": {
+      "codepoint": "U+ECA2",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.5
+      ],
+      "bBoxNE": [
+        1.836,
+        0.592
+      ],
+      "width": 1.836,
+      "height": 1.092,
+      "advanceWidth": 1.836,
+      "anchors": null
+    },
+    "metNoteHalfUp": {
+      "codepoint": "U+ECA3",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.564
+      ],
+      "bBoxNE": [
+        1.364,
+        2.752
+      ],
+      "width": 1.364,
+      "height": 3.316,
+      "advanceWidth": 1.364,
+      "anchors": null
+    },
+    "metNoteQuarterUp": {
+      "codepoint": "U+ECA5",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.564
+      ],
+      "bBoxNE": [
+        1.328,
+        2.752
+      ],
+      "width": 1.328,
+      "height": 3.316,
+      "advanceWidth": 1.328,
+      "anchors": null
+    },
+    "metNote8thUp": {
+      "codepoint": "U+ECA7",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.564
+      ],
+      "bBoxNE": [
+        2.132,
+        2.784
+      ],
+      "width": 2.132,
+      "height": 3.348,
+      "advanceWidth": 2.136,
+      "anchors": null
+    },
+    "metNote16thUp": {
+      "codepoint": "U+ECA9",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.564
+      ],
+      "bBoxNE": [
+        2.084,
+        2.8
+      ],
+      "width": 2.084,
+      "height": 3.364,
+      "advanceWidth": 2.088,
+      "anchors": null
+    },
+    "metNote32ndUp": {
+      "codepoint": "U+ECAB",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.564
+      ],
+      "bBoxNE": [
+        2.152,
+        3.692
+      ],
+      "width": 2.152,
+      "height": 4.256,
+      "advanceWidth": 2.152,
+      "anchors": null
+    },
+    "metAugmentationDot": {
+      "codepoint": "U+ECB7",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.2
+      ],
+      "bBoxNE": [
+        0.4,
+        0.2
+      ],
+      "width": 0.4,
+      "height": 0.4,
+      "advanceWidth": 0.4,
+      "anchors": null
+    },
+    "fingering0": {
+      "codepoint": "U+ED10",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        -0.004
+      ],
+      "bBoxNE": [
+        0.94,
+        1.004
+      ],
+      "width": 0.86,
+      "height": 1.008,
+      "advanceWidth": 1.02,
+      "anchors": null
+    },
+    "fingering1": {
+      "codepoint": "U+ED11",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.548,
+        1.016
+      ],
+      "width": 0.468,
+      "height": 1.016,
+      "advanceWidth": 0.628,
+      "anchors": null
+    },
+    "fingering2": {
+      "codepoint": "U+ED12",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        -0.012
+      ],
+      "bBoxNE": [
+        0.888,
+        1.012
+      ],
+      "width": 0.808,
+      "height": 1.024,
+      "advanceWidth": 0.968,
+      "anchors": null
+    },
+    "fingering3": {
+      "codepoint": "U+ED13",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.82,
+        1.008
+      ],
+      "width": 0.74,
+      "height": 1.008,
+      "advanceWidth": 0.9,
+      "anchors": null
+    },
+    "fingering4": {
+      "codepoint": "U+ED14",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0.004
+      ],
+      "bBoxNE": [
+        0.864,
+        1.012
+      ],
+      "width": 0.784,
+      "height": 1.008,
+      "advanceWidth": 0.944,
+      "anchors": null
+    },
+    "fingering5": {
+      "codepoint": "U+ED15",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.82,
+        1.032
+      ],
+      "width": 0.74,
+      "height": 1.032,
+      "advanceWidth": 0.9,
+      "anchors": null
+    },
+    "figbass0": {
+      "codepoint": "U+EA50",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        -0.004
+      ],
+      "bBoxNE": [
+        0.94,
+        1.004
+      ],
+      "width": 0.86,
+      "height": 1.008,
+      "advanceWidth": 1.02,
+      "anchors": null
+    },
+    "figbass1": {
+      "codepoint": "U+EA51",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.548,
+        1.016
+      ],
+      "width": 0.468,
+      "height": 1.016,
+      "advanceWidth": 0.628,
+      "anchors": null
+    },
+    "figbass2": {
+      "codepoint": "U+EA52",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        -0.012
+      ],
+      "bBoxNE": [
+        0.888,
+        1.012
+      ],
+      "width": 0.808,
+      "height": 1.024,
+      "advanceWidth": 0.968,
+      "anchors": null
+    },
+    "figbass3": {
+      "codepoint": "U+EA54",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.82,
+        1.008
+      ],
+      "width": 0.74,
+      "height": 1.008,
+      "advanceWidth": 0.9,
+      "anchors": null
+    },
+    "figbass4": {
+      "codepoint": "U+EA55",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0.004
+      ],
+      "bBoxNE": [
+        0.864,
+        1.012
+      ],
+      "width": 0.784,
+      "height": 1.008,
+      "advanceWidth": 0.944,
+      "anchors": null
+    },
+    "figbass5": {
+      "codepoint": "U+EA57",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.82,
+        1.032
+      ],
+      "width": 0.74,
+      "height": 1.032,
+      "advanceWidth": 0.9,
+      "anchors": null
+    },
+    "figbass6": {
+      "codepoint": "U+EA5B",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.864,
+        1
+      ],
+      "width": 0.784,
+      "height": 1,
+      "advanceWidth": 0.944,
+      "anchors": null
+    },
+    "figbass7": {
+      "codepoint": "U+EA5D",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.868,
+        0.98
+      ],
+      "width": 0.788,
+      "height": 0.98,
+      "advanceWidth": 0.948,
+      "anchors": null
+    },
+    "figbass8": {
+      "codepoint": "U+EA60",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.848,
+        1.004
+      ],
+      "width": 0.768,
+      "height": 1.004,
+      "advanceWidth": 0.928,
+      "anchors": null
+    },
+    "figbass9": {
+      "codepoint": "U+EA61",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        0
+      ],
+      "bBoxNE": [
+        0.864,
+        1
+      ],
+      "width": 0.784,
+      "height": 1,
+      "advanceWidth": 0.944,
+      "anchors": null
+    },
+    "figbassSharp": {
+      "codepoint": "U+EA66",
+      "unicode": "",
+      "bBoxSW": [
+        0.076,
+        -0.22
+      ],
+      "bBoxNE": [
+        0.676,
+        1.22
+      ],
+      "width": 0.6,
+      "height": 1.44,
+      "advanceWidth": 0.764,
+      "anchors": null
+    },
+    "figbassFlat": {
+      "codepoint": "U+EA64",
+      "unicode": "",
+      "bBoxSW": [
+        0.084,
+        -0.001443
+      ],
+      "bBoxNE": [
+        0.632,
+        1.236
+      ],
+      "width": 0.548,
+      "height": 1.237443,
+      "advanceWidth": 0.708,
+      "anchors": null
+    },
+    "figbassNatural": {
+      "codepoint": "U+EA65",
+      "unicode": "",
+      "bBoxSW": [
+        0.08,
+        -0.2
+      ],
+      "bBoxNE": [
+        0.452,
+        1.052
+      ],
+      "width": 0.372,
+      "height": 1.252,
+      "advanceWidth": 0.536,
       "anchors": null
     }
   }

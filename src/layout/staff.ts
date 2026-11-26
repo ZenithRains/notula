@@ -33,11 +33,13 @@ export const KEY_FLAT_STEPS: Readonly<Record<ClefName, readonly number[]>> = {
 
 export const PREAMBLE_CONSTANTS = {
   clefLeftPad: 0.75,
+  compactClefLeftPad: 0.4,
   clefToKeyGap: 0.75,
   toTimeSigGap: 0.85,
   keyAccidentalGap: 0.25,
   timeDigitGap: 0.08,
   preambleToFirstNoteGap: 1.25,
+  compactPreambleToFirstNoteGap: 0.7,
   inlineBarToChangeGap: 0.6,
   inlineChangeToNoteGap: 1.0,
 } as const;
@@ -86,10 +88,12 @@ export function buildPreamble(
   showTime: boolean,
   startX: number,
   isInitial: boolean,
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  compact = false
 ): { items: GlyphBox[]; rightEdgeX: number } {
   const items: GlyphBox[] = [];
-  let cursorX = startX + (isInitial ? PREAMBLE_CONSTANTS.clefLeftPad : PREAMBLE_CONSTANTS.inlineBarToChangeGap);
+  const leftPad = compact ? PREAMBLE_CONSTANTS.compactClefLeftPad : PREAMBLE_CONSTANTS.clefLeftPad;
+  let cursorX = startX + (isInitial ? leftPad : PREAMBLE_CONSTANTS.inlineBarToChangeGap);
   let hasPlacedAny = false;
   let rightEdgeX = startX;
 
@@ -156,7 +160,9 @@ export function buildPreamble(
 
 export function buildLedgerLines(
   heads: readonly PositionedHead[],
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  color?: string,
+  highlightTag?: string
 ): LineShape[] {
   if (heads.length === 0) return [];
   const ext = metrics.engravingDefaults.legerLineExtension;
@@ -190,6 +196,8 @@ export function buildLedgerLines(
           y2: s * 0.5,
           thickness,
           role: 'ledgerLine',
+          color,
+          highlightTag,
         });
       }
     }
@@ -215,6 +223,8 @@ export function buildLedgerLines(
           y2: s * 0.5,
           thickness,
           role: 'ledgerLine',
+          color,
+          highlightTag,
         });
       }
     }

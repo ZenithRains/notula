@@ -37,6 +37,10 @@
 | `CAD-01` | `spec/08-tuplets-cadenza-grace-repeats.md` | `\cadenzaOn` 下未加 `[` `]` 的连续音符默认按每 4 音分组 | 华彩长音阶按 4 音、6 音或节拍习惯分组的排版审美 | Gould p. 566 |
 | `GRC-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `graceScale = 0.65`，符干宽 `0.09 sp`，内部/宿主间距 `0.45 sp` | 倚音在双拍子拥挤小节内与小节线/前音符的间隙压缩极限 | Gould p. 127–131 |
 | `GRC-03` | `spec/08-tuplets-cadenza-grace-repeats.md` | 多音成杠短倚音对角斜线（长度 `1.4 sp`，斜率 `+0.8`） | 单音（使用 SMuFL 锚点）vs 多音成杠倚音的斜线角度与穿透位置 | Gould p. 129–130 |
+| `PED-03` | `spec/09-pedagogy-annotations.md` | `fingeringGap = 0.55 sp`，和弦指法堆叠间隙 `fingeringStackGap = 0.25 sp` | 密集和弦多指法与高音加线/圆滑线并存时的紧凑度 | Gould p. 308–312 |
+| `PED-04` | `spec/09-pedagogy-annotations.md` | 上方标签 `1.35 sp`（间隙 `0.65` / 错层 `1.45`），下方和声 `1.45 sp`（基线低于 `-2.2` 再降 `1.55 sp`，横距 `0.45 sp`） | 纯函数字体宽估算误差导致极宽罗马数字与相邻音符碰撞风险 | 教学排版视觉校验 |
+| `EMB-02` | `spec/10-embedding-modes.md` | `Compact-Inline` 紧凑留白：`clefLeftPad = 0.40`, `preambleToFirstNoteGap = 0.70`, `preBarlineGap = 0.45`, `emPerSp = 0.22 em` | 压缩前导后首音带低音升降号时的贴紧感 | 正文混排视觉校验 |
+| `EMB-03` | `spec/10-embedding-modes.md` | `Micro-Inline` 高度 `1.45 em`，音名配变音 `scale = 0.65` | 不同中文字号/英文字号混排时基线垂直对齐（`vertical-align: -0.25em`） | 网页正文混排实拍 |
 
 ---
 
@@ -99,3 +103,31 @@
 3. **`TIE-01 / IR-04 / IR-05 / GRC-01 / ACC-05` 确定性四步结算顺序**：锁定跨小节被延音线连接的音符跳过 `barState` 写回、`c'4 ~ \grace { d'8 } c'4` 延音保留、`cis'1 \grace { cis'32 } cis'2` 倚音先行写入小节 `barState`。
 4. **`TUP-01 / TUP-02` 括号省略精确条件**：先由 `BEAM-01` 完成主符杠分组，仅当连音符事件 ID 严格等于完整主符杠组时省略括号。
 5. **`REP-01 / REL-01 / GRC-03` 边界补全**：保存曲首 `|:` 为 `openingBarline`；明确 `repeatDot` 左中原点与整串 `tuplet` 数字墨迹居中；补全 16/32 分短倚音斜线回退与跨块 `\relative` 作用域。
+
+---
+
+## 6. Codex Audit Pass #3 对抗式审查提示词（针对 `spec/09` & `spec/10`）
+
+```text
+请严格遵循 AGENTS.md 中的净室红线（禁止查阅或引用 LilyPond/MuseScore/Verovio 源码），
+逐一审查 spec/09-pedagogy-annotations.md、spec/10-embedding-modes.md 以及更新后的 spec/smufl-mvp-metrics.json（79 个字形）：
+
+1. 数值与字形一致性检查：核对 metNote*、fingering0..5、figbass0..9 / Sharp / Flat / Natural 的名称、BBox 与高度是否与 spec/smufl-mvp-metrics.json 完全一致。
+2. DSL 词法/语法二义性检查：
+   - 检查 @tag、\hl <role> { ... }、^"..."、_"..."、-1..-5 / ^1..^5 / _1.._5 与现有 ~ ( ) [ ] ! ? 和数字时值（1,2,4,8,16,32）及绝对八度记法（' / ,）在后缀顺序与词法切分上是否存在冲突。
+   - 检查 Micro-Inline 的 F# / Bb / # / b / \note / \rest / \rn / \fig 表达式切分歧义。
+3. 几何与防碰撞边界检查：
+   - 检查 PED-04 全行统一下方和声基线 y_below 与 Rod 扩展（belowBox_i.maxX - belowBox_{i+1}.minX + 0.45）在既有和声标签又有延音线/圆滑线/倚音列时的冲突处理顺序。
+   - 检查纯函数文本宽度估算在罗马数字上下标（V^6_5/V）与汉字/ASCII 混排下的安全边界。
+   - 检查 Micro-Inline 在不同字高组合（如 \note 32ndUp 跨 [-0.564, 3.692] vs \rn "V^6_5/V"）下是否超出 1.2–1.6 em 行高或发生基线错位。
+
+请按 [严重 / 中等 / 建议] 分级输出精炼具体的修改建议及对应 Rule ID，不要修改任何文件。
+```
+
+---
+
+## 7. Codex Audit Pass #3 已修复闭环记录
+
+1. **`PED-04` 跨列/跨小节和声 Rod 与六步结算顺序**：改为按前驱带标签列追踪跨列、跨小节 Rod 冲突；固定先算柱位置、再建符杠/连线（含 `graceItems` 入圆滑线障碍）、再放指法、最后定全行统一和声基线 `y_below` 及全面重叠检查的上方标签。
+2. **`PED-01` / `PED-02` 统一后缀文法**：锁定音高内部 `@tag`（仅和弦内）与音符/和弦后置交错后缀，角色名在 `_`/`-`/`>` 等处截断，指法先取完整整数再校验 `0..5`。
+3. **`EMB-03` 基线锚定 `em` 预算与大小写切分**：以正文基线为 `y = 0`，采用 `ascentBudgetEm = 1.15` / `descentBudgetEm = 0.30` 约束 `\note 32` 等高字形不超 `1.45 em` 预算，严格区分 `Bb` 与 `b`/`bb` 并修正 `metNote*` / `fingering*` / `figbass*` 精确 BBox 数值。

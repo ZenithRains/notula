@@ -9,6 +9,7 @@ export type Token =
       readonly alter: Alteration;
       readonly octave: number;
       readonly hasOctaveMarks: boolean;
+      readonly raw: string;
       readonly span: Span;
     }
   | { readonly type: 'rest'; readonly span: Span }
@@ -27,6 +28,10 @@ export type Token =
   | { readonly type: 'tilde'; readonly span: Span }
   | { readonly type: 'bang'; readonly span: Span }
   | { readonly type: 'question'; readonly span: Span }
+  | { readonly type: 'at'; readonly span: Span }
+  | { readonly type: 'caret'; readonly span: Span }
+  | { readonly type: 'underscore'; readonly span: Span }
+  | { readonly type: 'minus'; readonly span: Span }
   | { readonly type: 'slash'; readonly span: Span }
   | { readonly type: 'eof'; readonly span: Span };
 
@@ -140,7 +145,6 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
-    // Longest-match repeat barlines starting with ':'
     if (ch === ':') {
       if (source.slice(offset, offset + 3) === ':|:') {
         advance(3);
@@ -160,7 +164,6 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
-    // Longest-match barline: |: -> |. -> || -> |
     if (ch === '|') {
       if (source.slice(offset, offset + 2) === '|:') {
         advance(2);
@@ -178,7 +181,6 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
-    // Single-char punctuation
     const singleMap: Record<string, Token['type']> = {
       '<': 'langle',
       '>': 'rangle',
@@ -191,6 +193,10 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       '~': 'tilde',
       '!': 'bang',
       '?': 'question',
+      '@': 'at',
+      '^': 'caret',
+      '_': 'underscore',
+      '-': 'minus',
       '/': 'slash',
     };
     const singleType = singleMap[ch];
@@ -272,6 +278,7 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
           alter,
           octave: 3 + upCount - downCount,
           hasOctaveMarks: upCount > 0 || downCount > 0,
+          raw: word,
           span,
         });
         continue;

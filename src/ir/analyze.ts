@@ -306,12 +306,14 @@ export function analyze(ast: AstDocument): ScoreIR {
   let cadenzaActive = false;
   const cadenzaEventIds = new Set<string>();
   const relativeStack: number[] = [];
+  const highlightStack: string[] = [];
 
   interface PendingGraceDraft {
     readonly acciaccatura: boolean;
     readonly rawPitches: readonly AstPitch[];
     readonly baseDen: BaseDurationDen;
     readonly dots: 0 | 1 | 2;
+    readonly highlight?: string;
     readonly span: Span;
   }
   let pendingGrace: PendingGraceDraft[] = [];
@@ -345,7 +347,11 @@ export function analyze(ast: AstDocument): ScoreIR {
     openingBarline = undefined;
   };
 
-  const commitMeasure = (barline: BarlineKind, capacityReached: boolean): void => {
+  const commitMeasure = (
+    barline: BarlineKind,
+    capacityReached: boolean,
+    explicitBarline = false
+  ): void => {
     if (openBeamStartIdx !== null && openBeamSpan !== null) {
       diagnostics.push({
         severity: 'warning',
@@ -373,6 +379,7 @@ export function analyze(ast: AstDocument): ScoreIR {
       events,
       beamGroups,
       barline,
+      explicitBarline,
       capacityReached,
     });
     resetForNextMeasure();
@@ -452,7 +459,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     return deduped;
   };
 
-  const buildPitchIR = (p: AstPitch, isCrossBarTied: boolean): PitchIR => {
+  const buildPitchIR = (p: AstPitch, isCrossBarTied: boolean, fallbackHighlight?: string): PitchIR => {
     const diatonicPitch = p.octave * 7 + LETTER_INDEX[p.letter];
     const midi = (p.octave + 1) * 12 + LETTER_SEMITONE[p.letter] + p.alter;
     const expectedAlter = barState.has(diatonicPitch)
@@ -482,12 +489,14 @@ export function analyze(ast: AstDocument): ScoreIR {
       midi,
       displayedAccidental,
       cautionary,
+      highlight: p.highlight ?? fallbackHighlight,
     };
   };
 
   const processGraceBlock = (acciaccatura: boolean, body: readonly AstStatement[]): void => {
     let gDen: BaseDurationDen = 8;
     let gDots: 0 | 1 | 2 = 0;
+    const activeHl = highlightStack[highlightStack.length - 1];
 
     for (const st of body) {
       if (st.kind === 'note') {
@@ -501,6 +510,7 @@ export function analyze(ast: AstDocument): ScoreIR {
           rawPitches: [resolved],
           baseDen: gDen,
           dots: gDots,
+          highlight: st.highlight ?? activeHl,
           span: st.span,
         });
       } else if (st.kind === 'chord') {
@@ -515,9 +525,14 @@ export function analyze(ast: AstDocument): ScoreIR {
             rawPitches: deduped,
             baseDen: gDen,
             dots: gDots,
+            highlight: st.highlight ?? activeHl,
             span: st.span,
           });
         }
+      } else if (st.kind === 'highlight') {
+        highlightStack.push(st.colorOrRole);
+        processGraceBlock(acciaccatura, st.body);
+        highlightStack.pop();
       } else if (st.kind === 'beamOpen' || st.kind === 'beamClose') {
         // Grace notes auto-beam cleanly
       } else {
@@ -625,7 +640,7 @@ export function analyze(ast: AstDocument): ScoreIR {
         case 'bar': {
           discardOrphanGrace();
           if (pendingAutoClose) {
-            commitMeasure(stmt.barline, true);
+            commitMeasure(stmt.barline, true, true);
           } else if (events.length > 0) {
             const capCmp = cmp(barPos, measureTime.measureCapacity);
             if (capCmp < 0 && !cadenzaActive) {
@@ -636,12 +651,12 @@ export function analyze(ast: AstDocument): ScoreIR {
                 span: stmt.span,
               });
             }
-            commitMeasure(stmt.barline, cadenzaActive || capCmp === 0);
+            commitMeasure(stmt.barline, cadenzaActive || capCmp === 0, true);
           } else if (stmt.barline === '|:') {
             openingBarline = '|:';
           } else if (measures.length > 0 && stmt.barline !== '|') {
             const prev = measures[measures.length - 1]!;
-            measures[measures.length - 1] = { ...prev, barline: stmt.barline };
+            measures[measures.length - 1] = { ...prev, barline: stmt.barline, explicitBarline: true };
           } else {
             diagnostics.push({
               severity: 'warning',
@@ -650,6 +665,13 @@ export function analyze(ast: AstDocument): ScoreIR {
               span: stmt.span,
             });
           }
+          break;
+        }
+
+        case 'highlight': {
+          highlightStack.push(stmt.colorOrRole);
+          processStatements(stmt.body, ratioMult, activeTuplets);
+          highlightStack.pop();
           break;
         }
 
@@ -722,16 +744,18 @@ export function analyze(ast: AstDocument): ScoreIR {
               kind: 'grace',
               id: `grc-${++graceCounter}`,
               acciaccatura: gd.acciaccatura,
-              notes: gd.rawPitches.map((gp) => buildPitchIR(gp, false)),
+              notes: gd.rawPitches.map((gp) => buildPitchIR(gp, false, gd.highlight)),
               baseDen: gd.baseDen,
               dots: gd.dots,
               beamCount: beamCountForBaseDen(gd.baseDen),
+              highlight: gd.highlight,
               span: gd.span,
             }));
             pendingGrace = [];
           }
 
           // 3. Resolve host pitches (REL-01 + dedup) and match pendingTie
+          const eventHl = stmt.highlight ?? highlightStack[highlightStack.length - 1];
           const rawPitches: readonly AstPitch[] =
             stmt.kind === 'note' ? [resolveAstPitch(stmt.pitch, true)] : dedupChordPitches(stmt.pitches);
           const evId = `ev-${++eventCounter}`;
@@ -771,11 +795,26 @@ export function analyze(ast: AstDocument): ScoreIR {
           const notes = rawPitches.map((hp) => {
             const hpDp = hp.octave * 7 + LETTER_INDEX[hp.letter];
             const isTied = matchedTieKeys.has(`${hpDp}:${hp.alter}`);
-            return buildPitchIR(hp, isCrossBarTie && isTied);
+            return buildPitchIR(hp, isCrossBarTie && isTied, eventHl);
           });
 
           const tupIds = activeTuplets.length > 0 ? activeTuplets.map((t) => t.id) : undefined;
           for (const t of activeTuplets) t.eventIds.push(evId);
+
+          const hasAnns =
+            (stmt.aboveLabels && stmt.aboveLabels.length > 0) ||
+            (stmt.belowLabels && stmt.belowLabels.length > 0) ||
+            (stmt.fingerings && stmt.fingerings.length > 0);
+          const annotations = hasAnns
+            ? {
+                above: stmt.aboveLabels ?? [],
+                below: stmt.belowLabels ?? [],
+                fingerings: (stmt.fingerings ?? []).map((f) => ({
+                  digit: f.digit,
+                  placement: f.placement,
+                })),
+              }
+            : undefined;
 
           const ev: NoteOrChordEventIR = {
             kind: 'notes',
@@ -786,6 +825,8 @@ export function analyze(ast: AstDocument): ScoreIR {
             duration: dur,
             beatStart: barPos,
             beamCount: beamCountForBaseDen(currentDurationDen),
+            highlight: eventHl,
+            annotations,
             gracePrefix,
             tupletIds: tupIds,
             voiceId: 'v1',
@@ -889,6 +930,17 @@ export function analyze(ast: AstDocument): ScoreIR {
           const tupIds = activeTuplets.length > 0 ? activeTuplets.map((t) => t.id) : undefined;
           for (const t of activeTuplets) t.eventIds.push(evId);
 
+          const restHasAnns =
+            (stmt.aboveLabels && stmt.aboveLabels.length > 0) ||
+            (stmt.belowLabels && stmt.belowLabels.length > 0);
+          const restAnnotations = restHasAnns
+            ? {
+                above: stmt.aboveLabels ?? [],
+                below: stmt.belowLabels ?? [],
+                fingerings: [],
+              }
+            : undefined;
+
           events.push({
             kind: 'rest',
             id: evId,
@@ -897,6 +949,7 @@ export function analyze(ast: AstDocument): ScoreIR {
             duration: dur,
             beatStart: barPos,
             beamCount: 0,
+            annotations: restAnnotations,
             tupletIds: tupIds,
             voiceId: 'v1',
             staffId: 's1',
@@ -1025,6 +1078,7 @@ export function analyze(ast: AstDocument): ScoreIR {
       events: [],
       beamGroups: [],
       barline: '|',
+      explicitBarline: false,
       capacityReached: false,
     });
   }

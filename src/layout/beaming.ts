@@ -1,5 +1,6 @@
 import type { BeamGroupIR, NoteOrChordEventIR } from '../ir/types.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
+import { resolveHighlightColor } from './annotations.js';
 import { chooseStemDirection } from './stems-chords.js';
 import type { ColumnLayout, LineShape, PolygonShape } from './types.js';
 
@@ -155,7 +156,8 @@ export interface BeamLayoutResult {
 export function layoutBeamGroup(
   group: BeamGroupIR,
   columnsById: ReadonlyMap<string, { col: ColumnLayout; x: number }>,
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  palette?: Readonly<Record<string, string>>
 ): BeamLayoutResult {
   const entries = group.eventIds
     .map((id) => columnsById.get(id))
@@ -369,6 +371,16 @@ export function layoutBeamGroup(
   }
 
   const finalSlope = bestDeltaY / xSpan;
+
+  // PED-01: Beam inherits color iff every note in group shares identical highlight tag
+  const allPitches = cols.flatMap((c) => (c.event.kind === 'notes' ? c.event.notes : []));
+  const firstBeamTag = allPitches[0]?.highlight;
+  const beamSharedTag =
+    firstBeamTag !== undefined && allPitches.every((p) => p.highlight === firstBeamTag)
+      ? firstBeamTag
+      : undefined;
+  const beamSharedColor = resolveHighlightColor(beamSharedTag, palette);
+
   const polygons: PolygonShape[] = segments.map((seg) => {
     const kShift = -dirSign * seg.level * beamStride;
     const o0 = bestOuterY0! + finalSlope * (seg.xStart - x0) + kShift;
@@ -385,6 +397,8 @@ export function layoutBeamGroup(
         { x: seg.xStart, y: i0 },
       ],
       role: 'beam',
+      color: beamSharedColor,
+      highlightTag: beamSharedTag,
     };
   });
 
@@ -399,6 +413,11 @@ export function layoutBeamGroup(
     const startY = headStartYs[idx]! + anchorYOffset;
     const outerAtX = bestOuterY0! + finalSlope * (sx - x0);
     const endY = outerAtX - dirSign * interiorClip;
+    const colNotes = c.event.kind === 'notes' ? c.event.notes : [];
+    const colFirst = colNotes[0]?.highlight;
+    const colTag =
+      colFirst !== undefined && colNotes.every((n) => n.highlight === colFirst) ? colFirst : undefined;
+    const colColor = resolveHighlightColor(colTag, palette);
     return {
       kind: 'line',
       x1: sx,
@@ -407,6 +426,8 @@ export function layoutBeamGroup(
       y2: endY,
       thickness: stemThickness,
       role: 'stem',
+      color: colColor,
+      highlightTag: colTag,
     };
   });
 

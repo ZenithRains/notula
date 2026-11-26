@@ -1,4 +1,4 @@
-import { BRAVURA_METRICS, compile } from '../src/index.js';
+import { BRAVURA_METRICS, compile, renderToString } from '../src/index.js';
 
 interface Preset {
   readonly label: string;
@@ -65,9 +65,20 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 \\acciaccatura { fis''8 } g''4( e''8 \\tuplet 5/4 { d''16 c'' b' a' g' } fis'4 ~ fis'8[ e'8] d'2) |.
 `,
   },
+  {
+    label: '9. Pedagogy (Highlights, Roman Numerals & Fingerings)',
+    code: `% Semantic highlights, Roman numerals, figured bass, above labels & fingerings
+\\clef treble \\key c \\major \\time 4/4
+<c' e' g' c''>4-1_"I" \\hl primary { <f' a' c''>4_"IV" } <g' b'@leading d'' f''>4^"Dom.7"_"V^7" <c' e' g' c''>4-5_"I" |
+\\hl secondary { d'8-2( e'8-3^"Passing" } f'8-4 \\hl leading { b'8-5) } c''4^"Cadence"_"V^6_5/V" c''4_"I" |.
+`,
+  },
 ];
 
+const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
+
 const dslInput = document.getElementById('dslInput') as HTMLTextAreaElement;
+const modeSelect = document.getElementById('modeSelect') as HTMLSelectElement;
 const debugToggle = document.getElementById('debugToggle') as HTMLInputElement;
 const zoomRange = document.getElementById('zoomRange') as HTMLInputElement;
 const zoomValue = document.getElementById('zoomValue') as HTMLSpanElement;
@@ -75,6 +86,7 @@ const justifyToggle = document.getElementById('justifyToggle') as HTMLInputEleme
 const targetWidthInput = document.getElementById('targetWidthInput') as HTMLInputElement;
 const copySvgBtn = document.getElementById('copySvgBtn') as HTMLButtonElement;
 const previewStage = document.getElementById('previewStage') as HTMLDivElement;
+const proseBody = document.getElementById('proseBody') as HTMLDivElement;
 const diagList = document.getElementById('diagList') as HTMLUListElement;
 const diagCount = document.getElementById('diagCount') as HTMLSpanElement;
 const layoutStats = document.getElementById('layoutStats') as HTMLSpanElement;
@@ -84,6 +96,34 @@ const presetsBar = document.getElementById('presetsBar') as HTMLElement;
 metricsBadge.textContent = `${BRAVURA_METRICS.fontName} ${BRAVURA_METRICS.fontVersion} (${BRAVURA_METRICS.glyphCount} glyphs)`;
 
 let activePresetIndex = 0;
+let lastStaffDsl = PRESETS[0]!.code;
+
+function renderProseShowcase(): void {
+  const fSharp = renderToString('F#', { mode: 'micro' });
+  const bFlat = renderToString('Bb', { mode: 'micro' });
+  const dottedQ = renderToString('\\note 4.', { mode: 'micro' });
+  const rnDom = renderToString('\\rn "V^6_5/V"', { mode: 'micro' });
+  const figBass = renderToString('\\fig "#6/4/3"', { mode: 'micro' });
+  const compactChord = renderToString('\\clef treble <c\' e\' g\' b\'>4', {
+    mode: 'compact',
+    sizeUnit: 'em',
+    emPerSp: 0.28,
+  });
+  const compactMotif = renderToString('\\clef treble c\'8( d\'8 e\'8 f\'8)', {
+    mode: 'compact',
+    sizeUnit: 'em',
+    emPerSp: 0.28,
+  });
+
+  proseBody.innerHTML = `
+    <p>
+      在 G 大调和声进行中，导音 <span class="notula-micro">${fSharp}</span> 倾向于上行解决到主音，而降七级音 <span class="notula-micro">${bFlat}</span> 常作为下属方向离调的标志；附点四分音符 <span class="notula-micro">${dottedQ}</span> 与重属七和弦第一转位 <span class="notula-micro">${rnDom}</span>（数字低音 <span class="notula-micro">${figBass}</span>）均可在行高不破裂的前提下直接嵌入正文。
+    </p>
+    <p>
+      In Harmonic Analysis, a compact Cmaj7 chord <span class="notula-compact">${compactChord}</span> or a 4-note turning motif <span class="notula-compact">${compactMotif}</span> embeds inline with automatic time-signature omission and tight margins.
+    </p>
+  `;
+}
 
 function renderPresets(): void {
   presetsBar.innerHTML = '';
@@ -94,7 +134,11 @@ function renderPresets(): void {
     btn.textContent = preset.label;
     btn.addEventListener('click', () => {
       activePresetIndex = idx;
+      if (modeSelect.value === 'micro') {
+        modeSelect.value = 'display';
+      }
       dslInput.value = preset.code;
+      lastStaffDsl = preset.code;
       renderPresets();
       updateScore();
     });
@@ -103,18 +147,26 @@ function renderPresets(): void {
 }
 
 function updateScore(): void {
+  const mode = modeSelect.value as 'display' | 'compact' | 'micro';
   const pxPerSp = Number(zoomRange.value) || 12;
   zoomValue.textContent = `${pxPerSp} px/sp`;
 
-  const targetWidth = justifyToggle.checked ? Number(targetWidthInput.value) : undefined;
+  const targetWidth =
+    mode === 'display' && justifyToggle.checked ? Number(targetWidthInput.value) : undefined;
   const res = compile(dslInput.value, {
+    mode,
     pxPerSp,
     debug: debugToggle.checked,
     targetWidth,
   });
 
-  previewStage.innerHTML = res.svg;
-  layoutStats.textContent = `width: ${res.layout.width.toFixed(2)} sp · y: [${res.layout.minY.toFixed(2)}, ${res.layout.maxY.toFixed(2)}] sp · measures: ${res.ir.measures.length}${res.layout.overflowed ? ' · OVERFLOW' : ''}`;
+  if (mode === 'micro') {
+    previewStage.innerHTML = `<div style="font-size: 32px; background: #fff; padding: 18px 24px; border: 1px solid var(--border); border-radius: 8px; line-height: 1.5;">Sample inline text ${res.svg} continues smoothly.</div>`;
+    layoutStats.textContent = `mode: micro · width: ${res.layout.width.toFixed(3)} em · y: [${res.layout.minY.toFixed(3)}, ${res.layout.maxY.toFixed(3)}] em`;
+  } else {
+    previewStage.innerHTML = res.svg;
+    layoutStats.textContent = `mode: ${mode} · width: ${res.layout.width.toFixed(2)} sp · y: [${res.layout.minY.toFixed(2)}, ${res.layout.maxY.toFixed(2)}] sp · measures: ${res.ir.measures.length}${res.layout.overflowed ? ' · OVERFLOW' : ''}`;
+  }
 
   diagList.innerHTML = '';
   if (res.diagnostics.length === 0) {
@@ -136,8 +188,21 @@ function updateScore(): void {
 
 dslInput.value = PRESETS[0]!.code;
 renderPresets();
+renderProseShowcase();
 updateScore();
 
+modeSelect.addEventListener('change', () => {
+  const mode = modeSelect.value;
+  if (mode === 'micro') {
+    if (/\\clef|\\time|\\key|\|/.test(dslInput.value)) {
+      lastStaffDsl = dslInput.value;
+      dslInput.value = MICRO_SAMPLE_EXPR;
+    }
+  } else if (dslInput.value.trim() === MICRO_SAMPLE_EXPR) {
+    dslInput.value = lastStaffDsl;
+  }
+  updateScore();
+});
 dslInput.addEventListener('input', () => {
   activePresetIndex = -1;
   renderPresets();

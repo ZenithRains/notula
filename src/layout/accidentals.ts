@@ -1,6 +1,7 @@
 import type { Alteration } from '../dsl/ast.js';
 import type { PitchIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+import { resolveHighlightColor } from './annotations.js';
 import { makeGlyphBox, type GlyphBox, type LineShape, type PositionedHead } from './types.js';
 
 export const ACCIDENTAL_CONSTANTS = {
@@ -42,6 +43,8 @@ interface PendingAccidental {
   readonly width: number;
   readonly bBoxNE0: number;
   readonly localTargetLeftX: number;
+  readonly color?: string;
+  readonly highlightTag?: string;
 }
 
 export function layoutChordAccidentals(
@@ -50,14 +53,15 @@ export function layoutChordAccidentals(
   ledgerLines: readonly LineShape[],
   metrics: SmuflMetrics,
   sourceId: string,
-  scale = 1
+  scale = 1,
+  palette?: Readonly<Record<string, string>>
 ): GlyphBox[] {
-  const rawItems: Array<{ glyphName: SmuflGlyphName; step: number }> = [];
+  const rawItems: Array<{ glyphName: SmuflGlyphName; step: number; highlight?: string }> = [];
   for (const n of sortedNotesAsc) {
     if (n.pitch.displayedAccidental !== null) {
       const gName = accidentalGlyphForAlter(n.pitch.displayedAccidental);
       if (gName) {
-        rawItems.push({ glyphName: gName, step: n.step });
+        rawItems.push({ glyphName: gName, step: n.step, highlight: n.pitch.highlight });
       }
     }
   }
@@ -112,6 +116,8 @@ export function layoutChordAccidentals(
         width: m.width * scale,
         bBoxNE0: m.bBoxNE[0] * scale,
         localTargetLeftX,
+        color: resolveHighlightColor(item.highlight, palette),
+        highlightTag: item.highlight,
       };
     });
 
@@ -162,7 +168,17 @@ export function layoutChordAccidentals(
     let colLeftX = Infinity;
     for (const item of col) {
       const originX = colRightX - item.bBoxNE0;
-      const g = makeGlyphBox(item.glyphName, originX, item.y, 'accidental', metrics, scale, sourceId);
+      const g = makeGlyphBox(
+        item.glyphName,
+        originX,
+        item.y,
+        'accidental',
+        metrics,
+        scale,
+        sourceId,
+        item.color,
+        item.highlightTag
+      );
       result.push(g);
       colLeftX = Math.min(colLeftX, g.bbox.minX);
     }

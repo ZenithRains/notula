@@ -14,6 +14,14 @@
       </div>
       <div class="controls">
         <label class="control">
+          <span>Mode</span>
+          <select id="modeSelect">
+            <option value="display" selected>Display Block</option>
+            <option value="compact">Compact-Inline</option>
+            <option value="micro">Micro-Inline</option>
+          </select>
+        </label>
+        <label class="control">
           <input id="debugToggle" type="checkbox" />
           <span>Debug Overlay (BBox / Anchors / sp)</span>
         </label>
@@ -56,6 +64,10 @@
           <span id="layoutStats" class="mono"></span>
         </div>
         <div id="previewStage" class="preview-stage"></div>
+        <section class="prose-showcase" id="proseShowcase">
+          <div class="prose-showcase-header">Inline Prose Showcase (Compact-Inline &amp; Micro-Inline)</div>
+          <div id="proseBody" class="prose-body"></div>
+        </section>
       </section>
     </main>
 

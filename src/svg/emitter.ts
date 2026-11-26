@@ -3,6 +3,8 @@ import type { LayoutTree, Point } from '../layout/types.js';
 
 export interface SvgEmitOptions {
   readonly pxPerSp?: number;
+  readonly sizeUnit?: 'px' | 'em';
+  readonly emPerSp?: number;
   readonly paddingX?: number; // in sp
   readonly paddingY?: number; // in sp
   readonly debug?: boolean;
@@ -25,9 +27,10 @@ function escapeXml(str: string): string {
 
 export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string {
   const metrics = options.metrics ?? BRAVURA_METRICS;
+  const isCompact = tree.mode === 'compact';
   const pxPerSp = options.pxPerSp ?? 10;
-  const padX = options.paddingX ?? 1.2;
-  const padY = options.paddingY ?? 1.5;
+  const padX = options.paddingX ?? (isCompact ? 0.45 : 1.2);
+  const padY = options.paddingY ?? (isCompact ? 0.55 : 1.5);
   const color = options.color ?? '#18181b';
 
   const totalSpW = tree.width + padX * 2;
@@ -42,13 +45,32 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
   const toSvgY = (ySp: number): number => (originY - ySp) * pxPerSp;
   const ptStr = (pt: Point): string => `${fmt(toSvgX(pt.x))},${fmt(toSvgY(pt.y))}`;
 
+  const useEm = options.sizeUnit === 'em';
+  const emPerSp = options.emPerSp ?? 0.22;
+  const stylePieces: string[] = [];
+  if (useEm) {
+    stylePieces.push(`width:${fmt(totalSpW * emPerSp)}em`, `height:${fmt(totalSpH * emPerSp)}em`);
+  }
+  if (options.inline || isCompact || useEm) {
+    stylePieces.push('display:inline-block', 'vertical-align:middle');
+  }
+  const styleAttr = stylePieces.length > 0 ? ` style="${stylePieces.join(';')};"` : '';
+  const widthAttr = useEm ? `${fmt(totalSpW * emPerSp)}em` : fmt(svgW);
+  const heightAttr = useEm ? `${fmt(totalSpH * emPerSp)}em` : fmt(svgH);
+
+  const hlAttrs = (c?: string, tag?: string, fillMode = true): string => {
+    let out = '';
+    if (c) out += fillMode ? ` fill="${escapeXml(c)}"` : ` stroke="${escapeXml(c)}"`;
+    if (tag) out += ` data-hl="${escapeXml(tag)}"`;
+    return out;
+  };
+
   const parts: string[] = [];
-  const styleAttr = options.inline ? ' style="vertical-align: middle;"' : '';
   parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" class="notula-score" width="${fmt(svgW)}" height="${fmt(svgH)}" viewBox="0 0 ${fmt(svgW)} ${fmt(svgH)}"${styleAttr}>`
+    `<svg xmlns="http://www.w3.org/2000/svg" class="notula-score${isCompact ? ' notula-compact' : ''}" width="${widthAttr}" height="${heightAttr}" viewBox="0 0 ${fmt(svgW)} ${fmt(svgH)}"${styleAttr}>`
   );
 
-  // Layer 1: Lines (staff lines, barlines, ledger lines, stems, tuplet brackets, grace slashes)
+  // Layer 1: Lines
   parts.push(`  <g class="notula-lines" fill="${escapeXml(color)}">`);
   for (const item of tree.items) {
     if (item.kind !== 'line') continue;
@@ -63,44 +85,48 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
       const rw = Math.abs(x2 - x1);
       const ry = y1 - tPx / 2;
       parts.push(
-        `    <rect class="notula-${item.role}" x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(rw)}" height="${fmt(tPx)}" />`
+        `    <rect class="notula-${item.role}" x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(rw)}" height="${fmt(tPx)}"${hlAttrs(item.color, item.highlightTag, true)} />`
       );
     } else if (Math.abs(x1 - x2) < 1e-6) {
       const rx = x1 - tPx / 2;
       const ry = Math.min(y1, y2);
       const rh = Math.abs(y2 - y1);
       parts.push(
-        `    <rect class="notula-${item.role}" x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(tPx)}" height="${fmt(rh)}" />`
+        `    <rect class="notula-${item.role}" x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(tPx)}" height="${fmt(rh)}"${hlAttrs(item.color, item.highlightTag, true)} />`
       );
     } else {
       parts.push(
-        `    <line class="notula-${item.role}" x1="${fmt(x1)}" y1="${fmt(y1)}" x2="${fmt(x2)}" y2="${fmt(y2)}" stroke="${escapeXml(color)}" stroke-width="${fmt(tPx)}" stroke-linecap="butt" />`
+        `    <line class="notula-${item.role}" x1="${fmt(x1)}" y1="${fmt(y1)}" x2="${fmt(x2)}" y2="${fmt(y2)}" stroke="${escapeXml(item.color ?? color)}" stroke-width="${fmt(tPx)}" stroke-linecap="butt"${item.highlightTag ? ` data-hl="${escapeXml(item.highlightTag)}"` : ''} />`
       );
     }
   }
   parts.push('  </g>');
 
-  // Layer 2: Beams (parallelogram polygons)
+  // Layer 2: Beams
   parts.push(`  <g class="notula-beams" fill="${escapeXml(color)}">`);
   for (const item of tree.items) {
     if (item.kind !== 'polygon') continue;
     const pts = item.points.map(ptStr).join(' ');
-    parts.push(`    <polygon class="notula-${item.role}" points="${pts}" />`);
+    parts.push(
+      `    <polygon class="notula-${item.role}" points="${pts}"${hlAttrs(item.color, item.highlightTag, true)} />`
+    );
   }
   parts.push('  </g>');
 
-  // Layer 3: Variable-width Ties & Slurs (closed dual cubic Bezier paths)
+  // Layer 3: Variable-width Ties & Slurs
   parts.push(`  <g class="notula-curves" fill="${escapeXml(color)}">`);
   for (const item of tree.items) {
     if (item.kind !== 'bezierPath') continue;
     const [o0, o1, o2, o3] = item.outer;
     const [i0, i1, i2, i3] = item.inner;
     const d = `M ${ptStr(o0)} C ${ptStr(o1)} ${ptStr(o2)} ${ptStr(o3)} L ${ptStr(i3)} C ${ptStr(i2)} ${ptStr(i1)} ${ptStr(i0)} Z`;
-    parts.push(`    <path class="notula-${item.role}" d="${d}" />`);
+    parts.push(
+      `    <path class="notula-${item.role}" d="${d}"${hlAttrs(item.color, item.highlightTag, true)} />`
+    );
   }
   parts.push('  </g>');
 
-  // Layer 4: SMuFL Glyphs (Bravura WOFF2 text)
+  // Layer 4: SMuFL Glyphs
   parts.push(`  <g class="notula-glyphs" fill="${escapeXml(color)}">`);
   for (const item of tree.items) {
     if (item.kind !== 'glyph') continue;
@@ -109,7 +135,23 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
     const gy = toSvgY(item.y);
     const fontSize = 4 * item.scale * pxPerSp;
     parts.push(
-      `    <text class="notula-glyph notula-${item.role}" data-glyph="${item.glyphName}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fontSize)}">${gm.unicode}</text>`
+      `    <text class="notula-glyph notula-${item.role}" data-glyph="${item.glyphName}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fontSize)}"${hlAttrs(item.color, item.highlightTag, true)}>${gm.unicode}</text>`
+    );
+  }
+  parts.push('  </g>');
+
+  // Layer 5: Analytical & Harmonic Text Boxes
+  parts.push(`  <g class="notula-annotations" fill="${escapeXml(color)}">`);
+  for (const item of tree.items) {
+    if (item.kind !== 'text') continue;
+    const tx = toSvgX(item.x);
+    const ty = toSvgY(item.y);
+    const fs = item.fontSizeSp * pxPerSp;
+    const anchor = item.align === 'center' ? 'middle' : item.align === 'end' ? 'end' : 'start';
+    const fontStyle = item.italic ? ' font-style="italic"' : '';
+    const fontWeight = item.bold ? ' font-weight="700"' : '';
+    parts.push(
+      `    <text class="notula-text notula-${item.role}" x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="${anchor}" font-family="Academico, 'Century Schoolbook', Georgia, serif" font-size="${fmt(fs)}"${fontStyle}${fontWeight}${hlAttrs(item.color, item.highlightTag, true)}>${escapeXml(item.text)}</text>`
     );
   }
   parts.push('  </g>');
@@ -136,13 +178,15 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
     }
 
     for (const item of tree.items) {
-      if (item.kind === 'glyph') {
+      if (item.kind === 'glyph' || item.kind === 'text') {
         const bx = toSvgX(item.bbox.minX);
         const by = toSvgY(item.bbox.maxY);
         const bw = (item.bbox.maxX - item.bbox.minX) * pxPerSp;
         const bh = (item.bbox.maxY - item.bbox.minY) * pxPerSp;
+        const strokeCol =
+          item.kind === 'text' ? 'rgba(236,72,153,0.75)' : 'rgba(16,185,129,0.75)';
         parts.push(
-          `    <rect x="${fmt(bx)}" y="${fmt(by)}" width="${fmt(bw)}" height="${fmt(bh)}" stroke="rgba(16,185,129,0.75)" stroke-width="0.9" stroke-dasharray="2 2" />`
+          `    <rect x="${fmt(bx)}" y="${fmt(by)}" width="${fmt(bw)}" height="${fmt(bh)}" stroke="${strokeCol}" stroke-width="0.9" stroke-dasharray="2 2" />`
         );
       } else if (item.kind === 'bezierPath') {
         for (const pt of [item.outer[1], item.outer[2]]) {

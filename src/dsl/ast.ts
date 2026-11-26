@@ -21,12 +21,20 @@ export type Alteration = -2 | -1 | 0 | 1 | 2;
 export type ClefName = 'treble' | 'bass' | 'alto' | 'tenor';
 export type BarlineKind = '|' | '||' | '|.' | '|:' | ':|' | ':|:';
 export type BaseDurationDen = 1 | 2 | 4 | 8 | 16 | 32;
+export type FingeringDigit = 0 | 1 | 2 | 3 | 4 | 5;
+
+export interface FingeringAst {
+  readonly digit: FingeringDigit;
+  readonly placement: 'above' | 'below';
+  readonly span: Span;
+}
 
 export interface AstPitch {
   readonly letter: PitchLetter;
   readonly alter: Alteration;
   readonly octave: number; // c = 3, c' = 4, c, = 2
   readonly forcedAccidental?: '!' | '?';
+  readonly highlight?: string;
   readonly span: Span;
 }
 
@@ -68,11 +76,17 @@ export type AstStatement =
       readonly tie?: boolean;
       readonly slurStart?: boolean;
       readonly slurEnd?: boolean;
+      readonly highlight?: string;
+      readonly aboveLabels?: readonly string[];
+      readonly belowLabels?: readonly string[];
+      readonly fingerings?: readonly FingeringAst[];
       readonly span: Span;
     }
   | {
       readonly kind: 'rest';
       readonly duration: AstDuration | null;
+      readonly aboveLabels?: readonly string[];
+      readonly belowLabels?: readonly string[];
       readonly span: Span;
     }
   | {
@@ -82,6 +96,10 @@ export type AstStatement =
       readonly tie?: boolean;
       readonly slurStart?: boolean;
       readonly slurEnd?: boolean;
+      readonly highlight?: string;
+      readonly aboveLabels?: readonly string[];
+      readonly belowLabels?: readonly string[];
+      readonly fingerings?: readonly FingeringAst[];
       readonly span: Span;
     }
   | {
@@ -114,6 +132,12 @@ export type AstStatement =
   | {
       readonly kind: 'cadenza';
       readonly on: boolean;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'highlight';
+      readonly colorOrRole: string;
+      readonly body: readonly AstStatement[];
       readonly span: Span;
     };
 

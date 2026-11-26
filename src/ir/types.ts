@@ -5,6 +5,7 @@ import type {
   BaseDurationDen,
   ClefName,
   Diagnostic,
+  FingeringDigit,
   PitchLetter,
   Span,
 } from '../dsl/ast.js';
@@ -20,6 +21,17 @@ export interface KeySignatureIR {
   readonly mode: 'major' | 'minor';
 }
 
+export interface FingeringIR {
+  readonly digit: FingeringDigit;
+  readonly placement: 'above' | 'below';
+}
+
+export interface AnnotationIR {
+  readonly above: readonly string[];
+  readonly below: readonly string[];
+  readonly fingerings: readonly FingeringIR[];
+}
+
 export interface PitchIR {
   readonly letter: PitchLetter;
   readonly alter: Alteration;
@@ -28,6 +40,7 @@ export interface PitchIR {
   readonly midi: number;
   readonly displayedAccidental: Alteration | null; // null = no accidental glyph drawn
   readonly cautionary?: boolean;
+  readonly highlight?: string;
 }
 
 export interface GraceEventIR {
@@ -38,6 +51,7 @@ export interface GraceEventIR {
   readonly baseDen: BaseDurationDen;
   readonly dots: 0 | 1 | 2;
   readonly beamCount: 0 | 1 | 2 | 3;
+  readonly highlight?: string;
   readonly span: Span;
 }
 
@@ -50,6 +64,8 @@ export interface NoteOrChordEventIR {
   readonly duration: Rational;
   readonly beatStart: Rational;
   readonly beamCount: 0 | 1 | 2 | 3;
+  readonly highlight?: string;
+  readonly annotations?: AnnotationIR;
   readonly gracePrefix?: readonly GraceEventIR[];
   readonly tupletIds?: readonly string[];
   readonly voiceId?: string;
@@ -65,6 +81,7 @@ export interface RestEventIR {
   readonly duration: Rational;
   readonly beatStart: Rational;
   readonly beamCount: 0;
+  readonly annotations?: AnnotationIR;
   readonly tupletIds?: readonly string[];
   readonly voiceId?: string;
   readonly staffId?: string;
@@ -109,6 +126,7 @@ export interface MeasureIR {
   readonly events: readonly MeasureEventIR[];
   readonly beamGroups: readonly BeamGroupIR[];
   readonly barline: BarlineKind;
+  readonly explicitBarline: boolean;
   readonly capacityReached: boolean;
 }
 

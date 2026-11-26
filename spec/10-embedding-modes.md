@@ -1,0 +1,63 @@
+# 10. 三级嵌入模式规范（Display / Compact / Micro）
+
+本文档定义 Notula 对标 KaTeX 面向网页、Markdown 与乐理笔记的三级嵌入渲染模式：`**Display Block**`、`Compact-Inline` 与 `Micro-Inline`。
+
+---
+
+## 1. 三级嵌入总览
+
+| 模式 | `mode` | 适用场景 | 高度特征 | 拍号/小节线策略 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`Display Block`** | `'display'`（默认） | `1–16` 小节乐句、和声例题、华彩谱例 | 完整五线谱（`7–12 sp`） | 完整前导区、支持 `targetWidth` 与 Debug |
+| **`Compact-Inline`** | `'compact'` | 正文/表格中嵌入单个和弦或 `2–4` 音短动机 | 紧凑五线谱（`em` / `px` 缩放） | 默认隐藏拍号、省略末尾隐式 `|`、紧凑留白 |
+| **`Micro-Inline`** | `'micro'` | 正文行内音名升降、单个时值符号、数字低音/和弦微标 | **`1.2–1.6 em`**，不撑破行高 | **无五线谱**，纯符号盒模型横向排版 |
+
+---
+
+## 2. `Display Block` 与 `Compact-Inline` 规范
+
+### `EMB-01` `Display Block` 块级主力模式 `[STANDARD]`
+- **出处**：KaTeX `displayMode: true` 对标设计。
+- **定义**：沿用 `spec/00`–`spec/09` 全部默认常量（`paddingX = 1.2 sp`, `paddingY = 1.5 sp`, `pxPerSp = 10`），默认以块级容器展示 1–16 小节谱例。
+
+### `EMB-02` `Compact-Inline` 紧凑行内微谱例 `[STANDARD]` / `[VERIFY-BOOK]`
+- **出处**：乐理教材行内小谱例排版惯例。
+- **定义**：当调用 `compile(source, { mode: 'compact' })` 时：
+  1. **拍号省略**：除非调用方显式传 `hideTimeSig: false`，默认 `hideTimeSig = true`（短动机/单和弦通常不占拍号宽）；
+  2. **末尾隐式小节线抑制**：若最后一个小节是由换行/EOF 自动闭合（或仅带普通 `|` 且无显式结尾需求），在 `Compact-Inline` 模式下不绘制末尾 `|`；显式 `||`、`|.`, `:|` 等特殊小节线照常保留；
+  3. **紧凑留白参数** `[VERIFY-BOOK]`：
+     - `clefLeftPad = 0.40 sp`（标准 `0.75 sp`）；
+     - `preambleToFirstNoteGap = 0.70 sp`（标准 `1.25 sp`）；
+     - `preBarlineGap = 0.45 sp`（标准 `0.90 sp`）；
+     - SVG 外边距：`paddingX = 0.45 sp`，`paddingY = 0.55 sp`；
+  4. **行内单位与对齐**：支持 `sizeUnit?: 'px' | 'em'`（`compact` 模式默认若未指定 `pxPerSp`，可按 `px` 或 `emPerSp = 0.22 em` 输出 `style="vertical-align: middle;"` 嵌入文本行内）。
+- **可测不变量（Invariants）**：
+  - 同一段 `<c' e' g'>1` 在 `mode: 'compact'` 下的 `LayoutTree.width` 严格小于 `mode: 'display'` 下的 `LayoutTree.width`。
+
+---
+
+## 3. `Micro-Inline` 真·行内音乐符号引擎
+
+### `EMB-03` `Micro-Inline` 无五线谱符号微引擎（`1.2–1.6 em` 行高锁定）`[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：`spec/smufl-mvp-metrics.json`（`metNoteWhole`..`metNote32ndUp`、`metAugmentationDot`、`restWhole`..`rest32nd`、`accidental*`、`figbass0..9`、`figbassSharp/Flat/Natural`）。
+- **对外 API**：
+  - `renderMicroToString(expr: string, options?: MicroRenderOptions): string`（或 `compile(expr, { mode: 'micro' })`）。
+- **核心微语法（独立入口、保留大小写、空白仅在引号外分隔微项）**：
+  1. **音名 + 临时记号 / 独立临时记号（严格区分大小写）**：
+     - 音名变音：`[A-G](#|##|x|b|bb|n)?`（如 `F#` 为 F 升、`Bb` 为 B 降、`C##` 为重升 C、`Ebb` 为重降 E、`Bn` 为还原 B、裸 `B` 为音名 B）；
+     - 独立变音：小写/符号 `#`、`##`、`x`、`b`（降号）、`bb`（重降号）、`n`（还原号）；
+     - 排版：音名字母用 `TextBox`（基线 `y = 0`，`fontSizeSp = 2.8 sp`），右侧紧跟缩放后的 `accidental*` 字形（`scale = 0.65`, 上抬居中于字高）。
+  2. **行内独立时值音符与休止符**：
+     - `\note (1|2|4|8|16|32)(.|..)?`：直接渲染 Bravura 官方行内节拍记号字形 `metNoteWhole`、`metNoteHalfUp`、`metNoteQuarterUp`、`metNote8thUp`、`metNote16thUp`、`metNote32ndUp`（实测 `bBoxNE.y` 为 `0.592..3.692 sp`，其中 `metNote32ndUp` BBox `[0, -0.564]..[2.152, 3.692]` 高 `4.256 sp`），附点使用 `metAugmentationDot`。
+     - `\rest (1|2|4|8|16|32)(.|..)?`：渲染 `rest*` 字形；`restWhole`/`restHalf` 附带一条居中参考横线（长 `1.8 sp`，线宽 `0.13 sp` 计入墨迹盒），以区分下垂全休止与坐线二分休止。
+  3. **和声 / 数字低音行内微标**：
+     - `\rn "V^6_5/V"` / `\rn "I^6_4"`：罗马数字主干基线对齐 `y = 0`，右侧垂直堆叠 `figbass0..9`（实测高 `0.980..1.032 sp`）；
+     - `\fig "#6/4/3"`：每层 `/` 分隔的符号中，前导 `#`/`b`/`n`（`figbassSharp/Flat/Natural`，高 `1.237..1.440 sp`）与同层数字横向紧邻同行排布，再整列垂直堆叠。
+- **基线锚定与 `1.2–1.6 em` 预算缩放（不撑破正文行盒）**：
+  - 内部 `LayoutTree` 使用 `sp`（Y-up，`y = 0` 为正文文本基线）。
+  - 分配基线上下各自 `em` 预算（默认目标总高 `1.45 em`：`ascentBudgetEm = 1.15 em`，`descentBudgetEm = 0.30 em`；若自定义 `heightEm` 则按比例缩放）：
+    $$\text{emPerSp} = \min\left(\frac{\text{ascentBudgetEm}}{\max(2.6,\; \text{maxY})},\; \frac{\text{descentBudgetEm}}{\max(0.65,\; -\text{minY})}\right)$$
+  - SVG 尺寸与基线对齐：`svgHeightEm = (maxY - minY) * emPerSp`（保证总高 `<= 1.45 em`），`svgWidthEm = totalSpW * emPerSp`，`vertical-align: ${(minY * emPerSp).toFixed(3)}em`（精确将内部 `y = 0` 锚定到宿主行基线，注：最终是否撑高宿主行盒取决于宿主自身的上下行距预算）。
+- **可测不变量（Invariants）**：
+  - `Micro-Inline` 输出总高度严格满足 `heightEm <= 1.45`（即在 `1.2–1.6 em` 预算内），且不包含 5 条五线谱线（`staffLine` 数量 `=== 0`）。
+  - `\note 32`、`\rn "V^6_5/V"`、`\rest 1` 与 `\fig "#6/4/3"` 各自 `y = 0` 基线对齐无裁切且 `svgWidthEm > 0`。

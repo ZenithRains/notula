@@ -3,7 +3,8 @@ import { parse } from './dsl/parser.js';
 import { analyze } from './ir/analyze.js';
 import type { ScoreIR } from './ir/types.js';
 import { layoutScore } from './layout/layout.js';
-import type { LayoutOptions, LayoutTree } from './layout/types.js';
+import type { EmbedMode, LayoutOptions, LayoutTree } from './layout/types.js';
+import { compileMicro, renderMicroToString, type MicroRenderOptions } from './micro/micro.js';
 import { emitSvg, type SvgEmitOptions } from './svg/emitter.js';
 
 export * from './core/rational.js';
@@ -14,7 +15,19 @@ export * from './ir/types.js';
 export { analyze } from './ir/analyze.js';
 export * from './layout/types.js';
 export { layoutScore } from './layout/layout.js';
+export {
+  DEFAULT_PALETTE,
+  estimateTextWidthSp,
+  parseRomanNumeral,
+  resolveHighlightColor,
+} from './layout/annotations.js';
 export { emitSvg, type SvgEmitOptions } from './svg/emitter.js';
+export {
+  compileMicro,
+  renderMicroToString,
+  type MicroLayoutResult,
+  type MicroRenderOptions,
+} from './micro/micro.js';
 export { BRAVURA_METRICS, type SmuflMetrics, type SmuflGlyphName } from './metrics/bravura-metrics.js';
 
 export interface CompileResult {
@@ -25,9 +38,31 @@ export interface CompileResult {
   readonly diagnostics: readonly Diagnostic[];
 }
 
-export interface RenderOptions extends LayoutOptions, SvgEmitOptions {}
+export interface RenderOptions extends LayoutOptions, SvgEmitOptions, MicroRenderOptions {
+  readonly mode?: EmbedMode;
+}
 
 export function compile(source: string, options: RenderOptions = {}): CompileResult {
+  if (options.mode === 'micro') {
+    const micro = compileMicro(source, options);
+    const emptyAst: AstDocument = { statements: [], diagnostics: [] };
+    const emptyIr: ScoreIR = {
+      measures: [],
+      ties: [],
+      slurs: [],
+      tuplets: [],
+      minEventDuration: { num: 1, den: 8 },
+      diagnostics: [],
+    };
+    return {
+      ast: emptyAst,
+      ir: emptyIr,
+      layout: micro.tree,
+      svg: micro.svg,
+      diagnostics: [],
+    };
+  }
+
   const ast = parse(source);
   const ir = analyze(ast);
   const layout = layoutScore(ir, options);
@@ -42,6 +77,9 @@ export function compile(source: string, options: RenderOptions = {}): CompileRes
 }
 
 export function renderToString(source: string, options: RenderOptions = {}): string {
+  if (options.mode === 'micro') {
+    return renderMicroToString(source, options);
+  }
   return compile(source, options).svg;
 }
 

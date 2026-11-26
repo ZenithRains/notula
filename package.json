@@ -1,6 +1,6 @@
 {
   "name": "notula",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Clean-room, KaTeX-like pure TypeScript music engraving engine driven by SMuFL metrics and sp-unit optical layout.",
   "license": "MIT",
   "type": "module",
