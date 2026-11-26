@@ -10,12 +10,12 @@
 - **出处**：类 LilyPond 标记语言风格（净室原创文法）。
 - **定义**：
   - **空白与注释**：空白字符（空格、`\t`、`\r`、`\n`）分隔 token；`%` 至行尾为单行注释（跳过，不进入 AST）。
-  - **命令关键字**：以反斜杠开头 `\clef`、`\key`、`\major`、`\minor`、`\time`、`\bar`。
+  - **命令关键字**：以反斜杠开头 `\clef`、`\key`、`\major`、`\minor`、`\time`、`\bar`、`\partial`。
   - **音高核心 token**：由音名字母 `[a-g]` + 可选荷兰语风格升降后缀 `(isis|eses|is|es)?` + 可选八度修饰符 `('+ | ,+)` 组成。
     - 词法层面严格不允许内部空格或混写八度（如 `c',` 报词法错误，`fis'4` 合法，`f is ' 4` 非法）。
-  - **数字与时值 token**：词法器对连续数字 `[0-9]+` 执行**最长匹配**为一个整数 token（如 `164` 整体切为整数 `164` 而非 `16` + `4`），再由语法/语义层按上下文校验：事件时值仅接受 `{1, 2, 4, 8, 16, 32}`（后可紧跟 `.` 或 `..`，不得出现 `...`）；`\time` 分子为正整数，分母为 `2` 的正整数次幂 `{1, 2, 4, 8, 16, 32, 64}`。
+  - **数字与时值 token**：词法器对连续数字 `[0-9]+` 执行**最长匹配**为一个整数 token（如 `164` 整体切为整数 `164` 而非 `16` + `4`），再由语法/语义层按上下文校验：事件时值仅接受 `{1, 2, 4, 8, 16, 32}`（后可紧跟 `.` 或 `..`，不得出现 `...`）；`\time` 支持数字拍号 `PositiveInt "/" PowerOfTwo`（分子 `1..64`、分母 `{1, 2, 4, 8, 16, 32, 64}`），以及传统记号 `\time C`（`4/4`, `symbol: 'common'`）与 `\time C|`（`2/2`, `symbol: 'cut'`，要求 `|` 紧贴 `C` 无空白：`barTok.span.start.offset === cTok.span.end.offset`；故 `\time C|:` 词法最长匹配切分为 `ident("C")` + `barline("|:")`，无歧义解析为 `\time C` 后接开反复线 `|:`，而 `\time C| |:` 解析为切分拍 `C|` 后接 `|:`）。
   - **休止符**：`r` 后接可选时值（严格要求关键字后边界，故 `r4` 合法，但 `re` 视为非法标识符）。
-  - **特殊分隔符与小节线**：`<`、`>`、`[`、`]`、`/`、字符串字面量 `"..."`（`\bar` 支持 `"|"`, `"||"`, `"|."`）。裸小节线 token 按**最长匹配**依次识别 `|.` -> `||` -> `|`。
+  - **特殊分隔符与小节线**：`<`、`>`、`[`、`]`、`/`、字符串字面量 `"..."`（`\bar` 支持 `"|"`, `"||"`, `"|."`, `"|:"`, `":|"`, `":|:"`）。裸小节线 token 按**最长匹配**依次识别 `|:` / `|.` / `||` / `|` 与 `:|:` / `:|`。
 
 ### `DSL-02` MVP EBNF 完整文法 `[STANDARD]`
 - **出处**：净室设计，兼容行内（`$...$`）与块级（`$$...$$`）单声部乐句。
@@ -27,6 +27,7 @@ Document      := Statement* EOF ;
 Statement     := ClefCmd
                | KeyCmd
                | TimeCmd
+               | PartialCmd
                | BarCmd
                | BarCheck
                | ChordEvent
@@ -37,9 +38,10 @@ Statement     := ClefCmd
 
 ClefCmd       := "\clef" ( "treble" | "bass" | "alto" | "tenor" | StringLit ) ;
 KeyCmd        := "\key" PitchName ( "\major" | "\minor" ) ;
-TimeCmd       := "\time" PositiveInt "/" PowerOfTwo ;
-BarCmd        := "\bar" StringLit ;     (* "|" | "||" | "|." *)
-BarCheck      := "|." | "||" | "|" ;
+TimeCmd       := "\time" ( PositiveInt "/" PowerOfTwo | "C" "|" | "C" ) ;
+PartialCmd    := "\partial" Duration ;
+BarCmd        := "\bar" StringLit ;     (* "|" | "||" | "|." | "|:" | ":|" | ":|:" *)
+BarCheck      := "|." | "||" | "|:" | ":|:" | ":|" | "|" ;
 
 NoteEvent     := Pitch Duration? ;
 RestEvent     := "r" Duration? ;
@@ -82,7 +84,8 @@ BeamClose     := "]" ;
   - **基础时值与实际时值分离**：
     - 音符自身记录基础分母 `baseDen ∈ {1, 2, 4, 8, 16, 32}` 与 `dots ∈ {0, 1, 2}`：其中 `baseDen` 决定符头字形、有无符干与符杠层数；
     - 附点倍率后有理数 `duration = (1 / baseDen) × dotMultiplier`（`0` 附点 `× 1`，`1` 附点 `× 3/2`，`2` 附点 `× 7/4`）用于累加节拍位置与水平间距计算。
-  - **拍号双重表示**：`TimeSignature` 同时保留原始 `{ numerator, denominator }`（供绘制拍号数字与判断 `6/8` vs `3/4` 分组）和约分后的 `measureCapacity: Rational`。
+  - **拍号双重表示**：`TimeSignature` 同时保留原始 `{ numerator, denominator, symbol? }`（`symbol ∈ {'numeric', 'common', 'cut'}`，供绘制数字或 `C` / `C|` 拍号与判断 `6/8` vs `3/4` 分组）和约分后的 `measureCapacity: Rational`。
+  - **弱起小节覆盖容量（Pickup Capacity）**：第 0 小节若存在合法 `\partial <dur>`，记录 `isPartial: true` 与 `capacityOverride: Rational`（`0 < partialCap < measureTime.measureCapacity`），容积验证延迟至首个节奏事件、多声部块或 EOF 时按当前生效拍号执行，并在首个音符前遭遇 `\time` 变更或 `\cadenzaOn` 时重新校验/报错（亦禁止在多声部支路 `<< ... >>` 内局部声明 `\partial`）。
   - 预留字段（Phase 2 三连音）：`tupletRatio?: Rational`（如三连音为 `2/3`）。
 - **可测不变量（Invariants）**：
   - 任意正常完整小节内所有事件 `duration` 之和严格等于 `timeSig.measureCapacity`（分子分母精确相等，零浮点误差）。
@@ -128,7 +131,7 @@ BeamClose     := "]" ;
 ### `IR-05` 单次提交小节边界状态机（Pending-Boundary）`[STANDARD]`
 - **出处**：基础乐理与 DSL 容错准则。
 - **定义**：为彻底杜绝 `c'1 |` 等满拍紧跟显式小节线被结算两次的问题，采用**挂起边界（`pendingAutoClose: boolean`）**状态机：
-  - 音乐时间按拍号容积 `measureCapacity = timeSig.measureCapacity` 累计至 `barPos`。
+  - 音乐时间按生效容量 `effectiveCapacity = (m === 0 && partialCap) ? partialCap : timeSig.measureCapacity` 累计至 `barPos`（`\partial` 仅允许位于第 0 小节首个节奏事件之前且不可与 `\cadenzaOn` 混用；违反时分别报 `IR_PARTIAL_NOT_AT_START`、`IR_DUPLICATE_PARTIAL`、`IR_PARTIAL_IN_CADENZA` 或 `IR_INVALID_PARTIAL`，多谱表第 0 小节有效容量不一致报 `IR_STAFF_PARTIAL_MISMATCH`）。
   - 1. **音符/休止符事件推进时**：若上一事件已触发 `pendingAutoClose = true`，说明没有紧随显式小节线标记，**先提交一次隐式小节闭合（`barline = "|"`，清空 `barState`，置 `barPos = 0`）**，再将新事件写入新小节。
   - 2. 事件写入后，若 `barPos == measureCapacity`：置 `pendingAutoClose = true`（暂不立即闭合，等待下一个 token 决定线型）；若 `barPos > measureCapacity`（跨拍溢出）：发出 `MeasureOverflowWarning`，提交当前小节闭合（`barline = "|"`，清空 `barState`，重置 `barPos = 0`）。
   - 3. **遇到显式 `|` / `||` / `|.` 或 `\bar` 时**：

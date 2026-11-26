@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
+  compileMicro,
+  compileMicroHast,
   createRehypeNotulaPlugin,
+  emitSvg,
+  emitSvgHast,
   notulaMarkdownItPlugin,
+  renderNotulaInElement,
   type HastNode,
+  type LayoutTree,
   type MarkdownItLike,
 } from '../src/index.js';
+
+function collectAllNodes(node: HastNode): HastNode[] {
+  const out: HastNode[] = [node];
+  for (const child of node.children ?? []) {
+    out.push(...collectAllNodes(child));
+  }
+  return out;
+}
 
 describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
   it('renders fenced notula blocks and inline micro/compact spans via markdown-it plugin', () => {
@@ -21,7 +35,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
 
     const blockHtml = fakeMd.renderer.rules.fence!(
       [{ info: 'notula maxWidth=50', content: '\\clef treble c\'4 d\' e\' f\' |.' }],
-      0,
+      0
     );
     expect(blockHtml).toContain('class="notula-block"');
     expect(blockHtml).toContain('<path class="notula-glyph');
@@ -29,7 +43,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
 
     const jsHtml = fakeMd.renderer.rules.fence!(
       [{ info: 'typescript', content: 'const x = 1;' }],
-      0,
+      0
     );
     expect(jsHtml).toBe('<pre><code>const x = 1;</code></pre>');
 
@@ -39,7 +53,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
 
     const compactHtml = fakeMd.renderer.rules.code_inline!(
       [{ content: 'notula-compact:\\clef treble <c\' e\' g\'>4' }],
-      0,
+      0
     );
     expect(compactHtml).toContain('notula-compact-wrap');
     expect(compactHtml).toContain('width:');
@@ -49,7 +63,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     expect(plainCode).toBe('<code>plain()</code>');
   });
 
-  it('transforms HAST syntax trees cleanly via createRehypeNotulaPlugin', () => {
+  it('transforms HAST syntax trees into structured element nodes (zero raw) across Display, Compact, and Micro', () => {
     const tree: HastNode = {
       type: 'root',
       children: [
@@ -59,6 +73,11 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
           children: [
             { type: 'text', value: 'Leading tone ' },
             { type: 'element', tagName: 'code', children: [{ type: 'text', value: 'notula:F#' }] },
+            {
+              type: 'element',
+              tagName: 'code',
+              children: [{ type: 'text', value: "notula-compact:\\clef treble <c' e' g'>4" }],
+            },
           ],
         },
         {
@@ -69,24 +88,363 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
               type: 'element',
               tagName: 'code',
               properties: { className: ['language-notula'] },
-              children: [{ type: 'text', value: '\\clef treble c\'1 |.' }],
+              children: [{ type: 'text', value: "\\clef treble c'1 |." }],
+            },
+          ],
+        },
+        {
+          type: 'element',
+          tagName: 'pre',
+          children: [
+            {
+              type: 'element',
+              tagName: 'code',
+              properties: { className: ['language-notula'] },
+              data: { meta: 'compact maxWidth=40' },
+              children: [{ type: 'text', value: "\\clef treble c'4 d'4 |." }],
+            },
+          ],
+        },
+        {
+          type: 'element',
+          tagName: 'pre',
+          children: [
+            {
+              type: 'element',
+              tagName: 'code',
+              properties: { className: ['language-notula'] },
+              data: { meta: 'micro' },
+              children: [{ type: 'text', value: '\\note 4 Bb' }],
             },
           ],
         },
       ],
     };
 
-    const plugin = createRehypeNotulaPlugin({ standalone: true });
-    const out = plugin()(tree);
+    for (const standalone of [true, false]) {
+      const plugin = createRehypeNotulaPlugin({ standalone });
+      const out = plugin()(tree);
+      const allNodes = collectAllNodes(out);
+      expect(allNodes.some((n) => n.type === 'raw')).toBe(false);
 
-    const pInline = out.children![0]!.children![1]!;
-    expect(pInline.type).toBe('raw');
-    expect(pInline.value).toContain('notula-micro');
-    expect(pInline.value).toContain('<path class="notula-glyph');
+      const pMicro = out.children![0]!.children![1]!;
+      expect(pMicro.type).toBe('element');
+      expect(pMicro.tagName).toBe('span');
+      expect(pMicro.properties?.className).toEqual(['notula-inline', 'notula-micro-wrap']);
+      const microSvg = pMicro.children![0]!;
+      expect(microSvg.type).toBe('element');
+      expect(microSvg.tagName).toBe('svg');
+      expect(microSvg.properties?.className).toEqual(['notula-micro']);
+      const microNodes = collectAllNodes(microSvg);
+      if (standalone) {
+        expect(microNodes.some((n) => n.tagName === 'path' && n.properties?.dataGlyph === 'accidentalSharp')).toBe(true);
+      } else {
+        expect(microNodes.some((n) => n.tagName === 'text' && n.properties?.fontFamily === 'Bravura, serif')).toBe(true);
+      }
 
-    const block = out.children![1]!;
-    expect(block.type).toBe('raw');
-    expect(block.value).toContain('notula-block');
-    expect(block.value).not.toContain('font-family="Bravura');
+      const pCompact = out.children![0]!.children![2]!;
+      expect(pCompact.type).toBe('element');
+      expect(pCompact.tagName).toBe('span');
+      expect(pCompact.properties?.className).toEqual(['notula-inline', 'notula-compact-wrap']);
+      const compactSvg = pCompact.children![0]!;
+      expect(compactSvg.tagName).toBe('svg');
+      expect(compactSvg.properties?.className).toEqual(['notula-score', 'notula-compact']);
+
+      const displayBlock = out.children![1]!;
+      expect(displayBlock.type).toBe('element');
+      expect(displayBlock.tagName).toBe('div');
+      expect(displayBlock.properties?.className).toEqual(['notula-block']);
+      const displaySvg = displayBlock.children![0]!;
+      expect(displaySvg.tagName).toBe('svg');
+      expect(displaySvg.properties?.className).toEqual(['notula-score']);
+
+      const compactBlock = out.children![2]!;
+      expect(compactBlock.type).toBe('element');
+      expect(compactBlock.tagName).toBe('div');
+      expect(compactBlock.children![0]!.properties?.className).toEqual([
+        'notula-score',
+        'notula-compact',
+      ]);
+
+      const microBlock = out.children![3]!;
+      expect(microBlock.type).toBe('element');
+      expect(microBlock.tagName).toBe('span');
+      expect(microBlock.children![0]!.properties?.className).toEqual(['notula-micro']);
+
+      const svgNodes = collectAllNodes(displaySvg);
+      if (standalone) {
+        expect(svgNodes.some((n) => n.tagName === 'path' && n.properties?.dataGlyph)).toBe(true);
+        expect(svgNodes.some((n) => n.properties?.fontFamily === 'Bravura, serif')).toBe(false);
+      } else {
+        expect(
+          svgNodes.some(
+            (n) =>
+              n.tagName === 'text' &&
+              n.properties?.fontFamily === 'Bravura, serif' &&
+              n.children?.[0]?.type === 'text'
+          )
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('maps SVG HAST properties per property-information/lib/svg.js and avoids double-escaping', () => {
+    const rawText = `a'b"c<d>&e`;
+    const tree: LayoutTree = {
+      mode: 'display',
+      width: 12,
+      minY: -2,
+      maxY: 3,
+      overflowed: false,
+      items: [
+        {
+          kind: 'line',
+          role: 'stem',
+          x1: 1,
+          y1: 0,
+          x2: 3,
+          y2: 2,
+          thickness: 0.12,
+          highlightTag: `hl'&"<1>`,
+        },
+        {
+          kind: 'glyph',
+          role: 'notehead',
+          glyphName: 'noteheadBlack',
+          x: 2,
+          y: 0,
+          scale: 1,
+          bbox: { minX: 2, minY: -0.5, maxX: 3.2, maxY: 0.5 },
+          color: `red'&"`,
+          highlightTag: `note'&"`,
+        },
+        {
+          kind: 'text',
+          role: 'analysisAbove',
+          text: rawText,
+          x: 4,
+          y: 2.5,
+          fontSizeSp: 1.2,
+          align: 'center',
+          italic: true,
+          bold: true,
+          bbox: { minX: 3, minY: 2, maxX: 5, maxY: 3 },
+          color: `blue'&<`,
+          highlightTag: `tag'&"`,
+        },
+      ],
+      debug: {
+        columns: [{ eventId: 'e1', time: { num: 0, den: 1 }, x: 2, rodLeft: 1.5, rodRight: 3.5, springWidth: 2 }],
+        anchors: [{ x: 2, y: 0, label: 'a0' }],
+      },
+    };
+
+    const xmlFont = emitSvg(tree, { standalone: false, debug: true });
+    expect(xmlFont).toContain(`data-hl="tag&apos;&amp;&quot;"`);
+    expect(xmlFont).toContain(`>a&apos;b&quot;c&lt;d&gt;&amp;e</text>`);
+    expect(xmlFont).not.toContain('&amp;apos;');
+
+    const hastFont = emitSvgHast(tree, { standalone: false, debug: true });
+    const allFont = collectAllNodes(hastFont);
+    expect(allFont.some((n) => n.type === 'raw')).toBe(false);
+
+    const diagLine = allFont.find((n) => n.tagName === 'line' && n.properties?.strokeWidth !== undefined)!;
+    expect(diagLine.properties?.strokeLineCap).toBe('butt');
+    expect(diagLine.properties?.dataHl).toBe(`hl'&"<1>`);
+
+    const debugDashLine = allFont.find((n) => n.tagName === 'line' && n.properties?.strokeDashArray !== undefined)!;
+    expect(debugDashLine.properties?.strokeDashArray).toEqual(['3', '3']);
+
+    const glyphText = allFont.find((n) => n.tagName === 'text' && n.properties?.dataGlyph === 'noteheadBlack')!;
+    expect(glyphText.properties?.className).toEqual(['notula-glyph', 'notula-notehead']);
+    expect(glyphText.properties?.fontFamily).toBe('Bravura, serif');
+    expect(glyphText.properties?.fontSize).toBeTypeOf('string');
+    expect(glyphText.properties?.fill).toBe(`red'&"`);
+    expect(glyphText.properties?.dataHl).toBe(`note'&"`);
+
+    const annoText = allFont.find((n) => n.tagName === 'text' && n.properties?.textAnchor === 'middle')!;
+    expect(annoText.properties?.fontStyle).toBe('italic');
+    expect(annoText.properties?.fontWeight).toBe('700');
+    expect(annoText.properties?.fill).toBe(`blue'&<`);
+    expect(annoText.properties?.dataHl).toBe(`tag'&"`);
+    expect(annoText.children).toEqual([{ type: 'text', value: rawText }]);
+
+    const hastStandalone = emitSvgHast(tree, { standalone: true });
+    const allStandalone = collectAllNodes(hastStandalone);
+    const glyphPath = allStandalone.find((n) => n.tagName === 'path' && n.properties?.dataGlyph === 'noteheadBlack')!;
+    expect(glyphPath.properties?.transform).toBeTypeOf('string');
+    expect(glyphPath.properties?.d).toBeTypeOf('string');
+
+    // Micro HAST + XML single-escape parity
+    const microExpr = `A&B's <tag> \\note 4`;
+    const microSvg = compileMicro(microExpr, { standalone: false }).svg;
+    expect(microSvg).toContain('&amp;');
+    expect(microSvg).toContain('&apos;');
+    expect(microSvg).not.toContain('&amp;apos;');
+
+    const microHast = compileMicroHast(microExpr, { standalone: true });
+    const microNodes = collectAllNodes(microHast);
+    expect(microNodes.some((n) => n.type === 'raw')).toBe(false);
+    expect(microNodes.some((n) => n.type === 'text' && n.value === "A&B's")).toBe(true);
+    expect(microNodes.some((n) => n.tagName === 'path' && n.properties?.dataGlyph === 'metNoteQuarterUp')).toBe(true);
+  });
+
+  it('uses a single quantized per-block ResizeObserver in renderNotulaInElement and cleans up on destroy()', () => {
+    interface FakeEl {
+      tagName: string;
+      className: string;
+      textContent: string;
+      innerHTML: string;
+      clientWidth: number;
+      parentElement: FakeEl | null;
+      children: FakeEl[];
+      replaceWith: (next: FakeEl) => void;
+    }
+
+    const makeEl = (tagName: string, className = '', textContent = '', clientWidth = 0): FakeEl => {
+      const el: FakeEl = {
+        tagName,
+        className,
+        textContent,
+        innerHTML: '',
+        clientWidth,
+        parentElement: null,
+        children: [],
+        replaceWith(next: FakeEl) {
+          const p = el.parentElement;
+          if (!p) return;
+          const idx = p.children.indexOf(el);
+          if (idx >= 0) p.children[idx] = next;
+          next.parentElement = p;
+          el.parentElement = null;
+        },
+      };
+      return el;
+    };
+
+    const append = (parent: FakeEl, child: FakeEl): FakeEl => {
+      child.parentElement = parent;
+      parent.children.push(child);
+      return child;
+    };
+
+    const root = makeEl('div', 'root', '', 600);
+    const hostA = append(root, makeEl('section', 'host-a', '', 600));
+    const hostB = append(root, makeEl('section', 'host-b', '', 720));
+
+    const pre1 = append(hostA, makeEl('pre'));
+    const code1 = append(pre1, makeEl('code', 'language-notula', "\\clef treble c'4 d'4 e'4 f'4 |."));
+    const pre2 = append(hostA, makeEl('pre'));
+    const code2 = append(pre2, makeEl('code', 'language-notula', "\\clef treble g'4 a'4 b'4 c''4 |."));
+    const pre3 = append(hostB, makeEl('pre'));
+    const code3 = append(pre3, makeEl('code', 'language-notula', "\\clef bass c2 g2 |."));
+    const inlineMicro = append(hostB, makeEl('code', '', 'notula:F#'));
+
+    const fakeRoot = {
+      clientWidth: root.clientWidth,
+      querySelectorAll(selector: string) {
+        if (selector === 'pre > code.language-notula') return [code1, code2, code3];
+        if (selector === 'code') return [inlineMicro];
+        return [];
+      },
+    } as unknown as HTMLElement;
+
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+
+    const observers: Array<{
+      cb: (entries: Array<{ target: Element; contentRect: { width: number } }>) => void;
+      observed: Set<Element>;
+      disconnected: boolean;
+    }> = [];
+
+    (globalThis as { document: unknown }).document = {
+      createElement: (tag: string) => makeEl(tag),
+    };
+    (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
+      private rec: (typeof observers)[number];
+      constructor(cb: (entries: Array<{ target: Element; contentRect: { width: number } }>) => void) {
+        this.rec = { cb, observed: new Set(), disconnected: false };
+        observers.push(this.rec);
+      }
+      observe(el: Element) {
+        this.rec.observed.add(el);
+      }
+      disconnect() {
+        this.rec.disconnected = true;
+        this.rec.observed.clear();
+      }
+    };
+
+    try {
+      // Fixed maxWidthSp must NOT attach an observer even with autoResize: true
+      const rootFixed = makeEl('div', 'root', '', 600);
+      const preFixed = append(rootFixed, makeEl('pre'));
+      const codeFixed = append(preFixed, makeEl('code', 'language-notula', "\\clef treble c'4 |."));
+      const fixedHandle = renderNotulaInElement(
+        {
+          clientWidth: 600,
+          querySelectorAll: (sel: string) => (sel === 'pre > code.language-notula' ? [codeFixed] : []),
+        } as unknown as HTMLElement,
+        { autoResize: true, maxWidthSp: 40 }
+      );
+      expect(observers.length).toBe(0);
+      fixedHandle.destroy();
+
+      // Dynamic autoResize attaches ONE ResizeObserver tracking Map<Element, Set<BlockRecord>>
+      const handle = renderNotulaInElement(fakeRoot, { autoResize: true, defaultPxPerSp: 12 });
+      expect(observers.length).toBe(1);
+      const obs = observers[0]!;
+      expect(obs.observed.size).toBe(2);
+      expect(obs.observed.has(hostA as unknown as Element)).toBe(true);
+      expect(obs.observed.has(hostB as unknown as Element)).toBe(true);
+
+      const block1 = hostA.children[0]!;
+      const block2 = hostA.children[1]!;
+      const block3 = hostB.children[0]!;
+
+      let b1SetCount = 0;
+      let b2SetCount = 0;
+      let b3SetCount = 0;
+      const trackInner = (el: FakeEl, bump: () => void) => {
+        let cur = el.innerHTML;
+        Object.defineProperty(el, 'innerHTML', {
+          get: () => cur,
+          set: (v: string) => {
+            cur = v;
+            bump();
+          },
+        });
+      };
+      trackInner(block1, () => (b1SetCount += 1));
+      trackInner(block2, () => (b2SetCount += 1));
+      trackInner(block3, () => (b3SetCount += 1));
+
+      // Initial width 600 -> quantized 48; jitter 603 -> still 48 -> ZERO re-renders
+      obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 603 } }]);
+      expect(b1SetCount).toBe(0);
+      expect(b2SetCount).toBe(0);
+      expect(b3SetCount).toBe(0);
+
+      // Hidden rawW <= 0 -> skipped without poisoning cache
+      obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 0 } }]);
+      expect(b1SetCount).toBe(0);
+
+      // Reappear at same quantized width 602 -> 48 -> still skipped because cache wasn't poisoned
+      obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 602 } }]);
+      expect(b1SetCount).toBe(0);
+
+      // Real width change on hostA (360 -> quantized 28) re-renders ONLY hostA blocks
+      obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 360 } }]);
+      expect(b1SetCount).toBe(1);
+      expect(b2SetCount).toBe(1);
+      expect(b3SetCount).toBe(0);
+
+      handle.destroy();
+      expect(obs.disconnected).toBe(true);
+    } finally {
+      (globalThis as { document?: unknown }).document = origDocument;
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
+    }
   });
 });

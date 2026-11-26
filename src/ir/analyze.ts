@@ -9,6 +9,7 @@ import {
   tryAdd,
   tryMul,
   tryRational,
+  trySub,
   ZERO,
   type Rational,
 } from '../core/rational.js';
@@ -23,6 +24,7 @@ import type {
   Diagnostic,
   PitchLetter,
   Span,
+  TimeSignatureSymbol,
 } from '../dsl/ast.js';
 import type {
   BeamGroupIR,
@@ -138,19 +140,25 @@ function durationToRational(baseDen: BaseDurationDen, dots: 0 | 1 | 2): Rational
   return mul(base, rational(7, 4));
 }
 
-function makeTimeSig(numerator: number, denominator: number): TimeSignatureIR {
+function makeTimeSig(
+  numerator: number,
+  denominator: number,
+  symbol: TimeSignatureSymbol = 'numeric'
+): TimeSignatureIR {
   const cap = tryRational(numerator, denominator);
   if (!cap) {
     return {
       numerator: 4,
       denominator: 4,
       measureCapacity: rational(4, 4),
+      symbol,
     };
   }
   return {
     numerator,
     denominator,
     measureCapacity: cap,
+    symbol,
   };
 }
 
@@ -193,7 +201,8 @@ function computeMeasureBeams(
   events: readonly MeasureEventIR[],
   manualRanges: ReadonlyArray<{ startIdx: number; endIdx: number }>,
   time: TimeSignatureIR,
-  cadenzaEventIds: ReadonlySet<string>
+  cadenzaEventIds: ReadonlySet<string>,
+  partialCapacity?: Rational
 ): BeamGroupIR[] {
   const manualSet = new Set<number>();
   const groups: BeamGroupIR[] = [];
@@ -220,6 +229,10 @@ function computeMeasureBeams(
   const isFourFour = time.numerator === 4 && time.denominator === 4;
   const halfBar = rational(1, 2);
   const boundaries = getBeatBoundaries(time);
+  const beatOffset =
+    partialCapacity && cmp(partialCapacity, ZERO) > 0 && cmp(partialCapacity, time.measureCapacity) < 0
+      ? (trySub(time.measureCapacity, partialCapacity) ?? ZERO)
+      : ZERO;
 
   const beatIndexAt = (pos: Rational): number => {
     let idx = 0;
@@ -261,7 +274,8 @@ function computeMeasureBeams(
       cadenzaIndices.push(i);
       continue;
     }
-    const bIdx = beatIndexAt(ev.beatStart);
+    const shiftedPos = tryAdd(ev.beatStart, beatOffset) ?? ev.beatStart;
+    const bIdx = beatIndexAt(shiftedPos);
     const arr = beatBuckets.get(bIdx) ?? [];
     arr.push(i);
     beatBuckets.set(bIdx, arr);
@@ -287,9 +301,11 @@ function computeMeasureBeams(
         });
         const firstEv = events[combined[0]!]!;
         const lastEv = events[combined[3]!]!;
-        const endPos = tryAdd(lastEv.beatStart, lastEv.duration);
+        const firstStart = tryAdd(firstEv.beatStart, beatOffset) ?? firstEv.beatStart;
+        const rawEndPos = tryAdd(lastEv.beatStart, lastEv.duration);
+        const endPos = rawEndPos ? tryAdd(rawEndPos, beatOffset) : null;
         if (!endPos) continue;
-        const crossesHalf = cmp(firstEv.beatStart, halfBar) < 0 && cmp(endPos, halfBar) > 0;
+        const crossesHalf = cmp(firstStart, halfBar) < 0 && cmp(endPos, halfBar) > 0;
         if (allPureEighths && !crossesHalf) {
           emitContiguousRuns(combined);
           mergedBeats.add(bA);
@@ -347,6 +363,10 @@ interface StreamContextConfig {
   readonly startShowTime: boolean;
   readonly startExplicitTimeSeen: boolean;
   readonly startCadenzaActive: boolean;
+  readonly startPartialCapacity?: Rational | null;
+  readonly startPendingPartial?: { readonly capacity: Rational; readonly span: Span } | null;
+  readonly startBarPos?: Rational;
+  readonly allowPartialDeclaration?: boolean;
   readonly startRelativeStack: readonly number[];
   readonly startHighlightStack: readonly string[];
   readonly counters: IdCounters;
@@ -368,6 +388,7 @@ interface VoiceStreamResult {
   readonly endDots: 0 | 1 | 2;
   readonly endExplicitTimeSeen: boolean;
   readonly endCadenzaActive: boolean;
+  readonly cadenzaEventIds: ReadonlySet<string>;
 }
 
 function analyzeVoiceStream(
@@ -402,7 +423,7 @@ function analyzeVoiceStream(
   let manualBeamRanges: Array<{ startIdx: number; endIdx: number }> = [];
   let openBeamStartIdx: number | null = null;
   let openBeamSpan: Span | null = null;
-  let barPos: Rational = ZERO;
+  let barPos: Rational = cfg.startBarPos ?? ZERO;
   let pendingAutoClose = false;
   let pendingBreakAfter = false;
   let barState = new Map<number, number>();
@@ -438,6 +459,31 @@ function analyzeVoiceStream(
 
   const currentMeasureGlobalIndex = (): number => cfg.startMeasureIndex + measures.length;
   let measureStopped = false;
+  let pendingPartial: { readonly capacity: Rational; readonly span: Span } | null =
+    cfg.startPendingPartial ?? null;
+  let activePartialCap: Rational | null = cfg.startPartialCapacity ?? null;
+  let activePartialSpan: Span | null = null;
+
+  const effectiveCapacity = (): Rational => activePartialCap ?? measureTime.measureCapacity;
+
+  const resolvePendingPartial = (): void => {
+    if (!pendingPartial) return;
+    const { capacity, span } = pendingPartial;
+    pendingPartial = null;
+    if (cmp(capacity, ZERO) <= 0 || cmp(capacity, measureTime.measureCapacity) >= 0) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'IR_INVALID_PARTIAL',
+        message: `Pickup duration (${capacity.num}/${capacity.den}) must be strictly less than time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
+        span,
+      });
+      activePartialCap = null;
+      activePartialSpan = null;
+    } else {
+      activePartialCap = capacity;
+      activePartialSpan = span;
+    }
+  };
 
   const resetForNextMeasure = (): void => {
     events = [];
@@ -455,6 +501,9 @@ function analyzeVoiceStream(
     showKey = false;
     showTime = false;
     openingBarline = undefined;
+    pendingPartial = null;
+    activePartialCap = null;
+    activePartialSpan = null;
   };
 
   const commitMeasure = (
@@ -495,7 +544,14 @@ function analyzeVoiceStream(
       openBeamSpan = null;
     }
 
-    const beamGroups = computeMeasureBeams(events, manualBeamRanges, measureTime, cadenzaEventIds);
+    const partialCap = activePartialCap ?? undefined;
+    const beamGroups = computeMeasureBeams(
+      events,
+      manualBeamRanges,
+      measureTime,
+      cadenzaEventIds,
+      partialCap
+    );
     const voice: VoiceIR = {
       voiceId: cfg.voiceId,
       voiceIndex: cfg.voiceIndex,
@@ -519,6 +575,7 @@ function analyzeVoiceStream(
       barline,
       explicitBarline,
       capacityReached,
+      ...(partialCap ? { isPartial: true, capacityOverride: partialCap } : {}),
       breakAfter: pendingBreakAfter || undefined,
     });
     resetForNextMeasure();
@@ -752,9 +809,9 @@ function analyzeVoiceStream(
     let prefixEvents: MeasureEventIR[] = [];
     let prefixBeatPos = ZERO;
     if (events.length > 0) {
+      resolvePendingPartial();
       prefixEvents = [...events];
       prefixBeatPos = barPos;
-      void prefixBeatPos;
     }
 
     const branches = stmt.voices.slice(0, 2);
@@ -770,6 +827,9 @@ function analyzeVoiceStream(
     const v1Branch = branches[0] ?? [];
     const v2Branch = branches[1] ?? [];
     const baseMeasureIdx = currentMeasureGlobalIndex();
+    const inheritedPartial = baseMeasureIdx === 0 ? activePartialCap : null;
+    const inheritedPendingPartial =
+      baseMeasureIdx === 0 && prefixEvents.length === 0 ? pendingPartial : null;
 
     const sub1 = analyzeVoiceStream(v1Branch, {
       staffId: cfg.staffId,
@@ -787,6 +847,10 @@ function analyzeVoiceStream(
       startShowTime: showTime,
       startExplicitTimeSeen: explicitTimeSeen,
       startCadenzaActive: cadenzaActive,
+      startPartialCapacity: inheritedPartial,
+      startPendingPartial: inheritedPendingPartial,
+      startBarPos: prefixBeatPos,
+      allowPartialDeclaration: false,
       startRelativeStack: relativeStack,
       startHighlightStack: highlightStack,
       counters: cfg.counters,
@@ -810,6 +874,10 @@ function analyzeVoiceStream(
       startShowTime: false,
       startExplicitTimeSeen: explicitTimeSeen,
       startCadenzaActive: cadenzaActive,
+      startPartialCapacity: inheritedPartial,
+      startPendingPartial: inheritedPendingPartial,
+      startBarPos: ZERO,
+      allowPartialDeclaration: false,
       startRelativeStack: relativeStack,
       startHighlightStack: highlightStack,
       counters: cfg.counters,
@@ -817,6 +885,12 @@ function analyzeVoiceStream(
       allowEmptyMeasureFallback: false,
     });
 
+    if (prefixEvents.length === 0 && sub1.measures.length === 0 && sub2.measures.length === 0) {
+      diagnostics.push(...sub1.diagnostics, ...sub2.diagnostics);
+      return;
+    }
+
+    pendingPartial = null;
     diagnostics.push(...sub1.diagnostics, ...sub2.diagnostics);
     ties.push(...sub1.ties, ...sub2.ties);
     slurs.push(...sub1.slurs, ...sub2.slurs);
@@ -837,7 +911,15 @@ function analyzeVoiceStream(
       });
     }
 
-    const totalMerged = Math.max(sub1.measures.length, sub2.measures.length);
+    const partialRejectedInBranch =
+      sub1.diagnostics.some(
+        (d) => d.code === 'IR_INVALID_PARTIAL' || d.code === 'IR_PARTIAL_IN_CADENZA'
+      ) ||
+      sub2.diagnostics.some(
+        (d) => d.code === 'IR_INVALID_PARTIAL' || d.code === 'IR_PARTIAL_IN_CADENZA'
+      );
+
+    const totalMerged = Math.max(sub1.measures.length, sub2.measures.length, prefixEvents.length > 0 ? 1 : 0);
     for (let k = 0; k < totalMerged; k++) {
       if (currentMeasureGlobalIndex() >= MAX_MEASURES) {
         if (!cfg.staffBudget.measureWarned) {
@@ -854,11 +936,50 @@ function analyzeVoiceStream(
       }
       const m1 = sub1.measures[k];
       const m2 = sub2.measures[k];
-      const refM = m1 ?? m2!;
+      const refM = m1 ?? m2;
+      const refClef = refM?.clef ?? measureClef;
+      const refKey = refM?.key ?? measureKey;
+      const refTime = refM?.time ?? measureTime;
 
       const v1Events = k === 0 && prefixEvents.length > 0 ? [...prefixEvents, ...(m1?.events ?? [])] : (m1?.events ?? []);
       const v2Events = m2?.events ?? [];
-      const v1Beams = m1?.beamGroups ?? [];
+      let effPartialCap =
+        k === 0 && !partialRejectedInBranch
+          ? (prefixEvents.length > 0
+              ? activePartialCap ?? undefined
+              : m1
+                ? m1.capacityOverride
+                : m2?.capacityOverride)
+          : undefined;
+      if (effPartialCap && cmp(effPartialCap, refTime.measureCapacity) >= 0) {
+        effPartialCap = undefined;
+      }
+
+      let v1Beams = m1?.beamGroups ?? [];
+      if (k === 0 && prefixEvents.length > 0) {
+        const combinedManualRanges = [...manualBeamRanges];
+        const v1IdxById = new Map(v1Events.map((ev, idx) => [ev.id, idx]));
+        for (const bg of m1?.beamGroups ?? []) {
+          if (!bg.manual || bg.eventIds.length < 2) continue;
+          const mapped = bg.eventIds
+            .map((id) => v1IdxById.get(id))
+            .filter((idx): idx is number => idx !== undefined);
+          if (mapped.length >= 2) {
+            combinedManualRanges.push({
+              startIdx: Math.min(...mapped),
+              endIdx: Math.max(...mapped),
+            });
+          }
+        }
+        const combinedCadenzaIds = new Set([...cadenzaEventIds, ...sub1.cadenzaEventIds]);
+        v1Beams = computeMeasureBeams(
+          v1Events,
+          combinedManualRanges,
+          refTime,
+          combinedCadenzaIds,
+          effPartialCap
+        );
+      }
       const v2Beams = m2?.beamGroups ?? [];
 
       const voices: VoiceIR[] = [
@@ -885,21 +1006,24 @@ function analyzeVoiceStream(
         { barline: m2?.barline ?? '|', explicit: m2?.explicitBarline ?? false }
       );
 
+      const isPartialMeas = k === 0 && effPartialCap !== undefined;
+
       measures.push({
         index: currentMeasureGlobalIndex(),
-        clef: refM.clef,
-        key: refM.key,
-        time: refM.time,
-        showClef: k === 0 ? refM.showClef || showClef : refM.showClef,
-        showKey: k === 0 ? refM.showKey || showKey : refM.showKey,
-        showTime: k === 0 ? refM.showTime || showTime : refM.showTime,
-        openingBarline: k === 0 ? openingBarline ?? refM.openingBarline : refM.openingBarline,
+        clef: refClef,
+        key: refKey,
+        time: refTime,
+        showClef: k === 0 ? Boolean(refM?.showClef || showClef) : Boolean(refM?.showClef),
+        showKey: k === 0 ? Boolean(refM?.showKey || showKey) : Boolean(refM?.showKey),
+        showTime: k === 0 ? Boolean(refM?.showTime || showTime) : Boolean(refM?.showTime),
+        openingBarline: k === 0 ? openingBarline ?? refM?.openingBarline : refM?.openingBarline,
         voices,
         events: [...v1Events, ...v2Events],
         beamGroups: [...v1Beams, ...v2Beams],
         barline: chosenBar.barline,
         explicitBarline: chosenBar.explicit,
         capacityReached: Boolean((m1?.capacityReached ?? true) && (m2?.capacityReached ?? true)),
+        ...(isPartialMeas ? { isPartial: true, capacityOverride: effPartialCap } : {}),
         breakAfter: Boolean(m1?.breakAfter || m2?.breakAfter) || undefined,
       });
     }
@@ -984,23 +1108,92 @@ function analyzeVoiceStream(
             });
             commitMeasure('|', false);
           }
-          currentTime = makeTimeSig(stmt.numerator, stmt.denominator);
+          currentTime = makeTimeSig(stmt.numerator, stmt.denominator, stmt.symbol ?? 'numeric');
           measureTime = currentTime;
           showTime = true;
           explicitTimeSeen = true;
+          if (activePartialCap !== null && events.length === 0) {
+            if (cmp(activePartialCap, ZERO) <= 0 || cmp(activePartialCap, measureTime.measureCapacity) >= 0) {
+              diagnostics.push({
+                severity: 'error',
+                code: 'IR_INVALID_PARTIAL',
+                message: `Pickup duration (${activePartialCap.num}/${activePartialCap.den}) must be strictly less than time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
+                span: activePartialSpan ?? stmt.span,
+              });
+              activePartialCap = null;
+              activePartialSpan = null;
+            }
+          }
+          break;
+        }
+
+        case 'partial': {
+          discardOrphanGrace();
+          flushPendingIfAny();
+          if (cfg.allowPartialDeclaration === false) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_PARTIAL_IN_POLYPHONY',
+              message: '\\partial must be declared on the staff before polyphonic << ... >> voices',
+              span: stmt.span,
+            });
+            break;
+          }
+          if (cadenzaActive) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_PARTIAL_IN_CADENZA',
+              message: '\\partial cannot be used inside \\cadenzaOn',
+              span: stmt.span,
+            });
+            break;
+          }
+          if (currentMeasureGlobalIndex() > 0 || events.length > 0) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_PARTIAL_NOT_AT_START',
+              message: '\\partial is only allowed at measure 0 before the first rhythmic event',
+              span: stmt.span,
+            });
+            break;
+          }
+          if (pendingPartial !== null || activePartialCap !== null) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_DUPLICATE_PARTIAL',
+              message: 'Only a single \\partial is allowed at the beginning of the score',
+              span: stmt.span,
+            });
+            break;
+          }
+          pendingPartial = {
+            capacity: durationToRational(stmt.duration.baseDen, stmt.duration.dots),
+            span: stmt.span,
+          };
           break;
         }
 
         case 'cadenza': {
           discardOrphanGrace();
           if (stmt.on) {
+            if (pendingPartial !== null || (events.length === 0 && activePartialCap !== null)) {
+              diagnostics.push({
+                severity: 'error',
+                code: 'IR_PARTIAL_IN_CADENZA',
+                message: '\\partial cannot be used with \\cadenzaOn',
+                span: pendingPartial?.span ?? activePartialSpan ?? stmt.span,
+              });
+              pendingPartial = null;
+              activePartialCap = null;
+              activePartialSpan = null;
+            }
             cadenzaActive = true;
             if (currentMeasureGlobalIndex() === 0 && events.length === 0 && !explicitTimeSeen) {
               showTime = false;
             }
           } else {
             cadenzaActive = false;
-            if (events.length > 0 && cmp(barPos, measureTime.measureCapacity) >= 0) {
+            if (events.length > 0 && cmp(barPos, effectiveCapacity()) >= 0) {
               pendingAutoClose = true;
             }
           }
@@ -1030,28 +1223,31 @@ function analyzeVoiceStream(
           if (pendingAutoClose) {
             commitMeasure(stmt.barline, true, true);
           } else if (events.length > 0) {
-            const capCmp = cmp(barPos, measureTime.measureCapacity);
+            const cap = effectiveCapacity();
+            const capCmp = cmp(barPos, cap);
             if (capCmp < 0 && !cadenzaActive) {
               diagnostics.push({
                 severity: 'warning',
                 code: 'IR_INCOMPLETE_MEASURE',
-                message: `Bar check "${stmt.barline}" closed an incomplete measure (${barPos.num}/${barPos.den} < ${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
+                message: `Bar check "${stmt.barline}" closed an incomplete measure (${barPos.num}/${barPos.den} < ${cap.num}/${cap.den})`,
                 span: stmt.span,
               });
             }
             commitMeasure(stmt.barline, cadenzaActive || capCmp === 0, true);
           } else if (stmt.barline === '|:') {
             openingBarline = '|:';
-          } else if (measures.length > 0 && stmt.barline !== '|') {
-            const prev = measures[measures.length - 1]!;
-            measures[measures.length - 1] = { ...prev, barline: stmt.barline, explicitBarline: true };
           } else {
-            diagnostics.push({
-              severity: 'warning',
-              code: 'IR_STRAY_BARLINE',
-              message: `Ignored stray barline "${stmt.barline}" on empty measure`,
-              span: stmt.span,
-            });
+            if (measures.length > 0 && stmt.barline !== '|') {
+              const prev = measures[measures.length - 1]!;
+              measures[measures.length - 1] = { ...prev, barline: stmt.barline, explicitBarline: true };
+            } else {
+              diagnostics.push({
+                severity: 'warning',
+                code: 'IR_STRAY_BARLINE',
+                message: `Ignored stray barline "${stmt.barline}" on empty measure`,
+                span: stmt.span,
+              });
+            }
           }
           break;
         }
@@ -1131,6 +1327,7 @@ function analyzeVoiceStream(
         case 'chord': {
           flushPendingIfAny();
           if (measureStopped || cfg.staffBudget.eventsStopped) break;
+          resolvePendingPartial();
 
           if (cfg.staffBudget.events >= MAX_EVENTS_PER_STAFF) {
             if (!cfg.staffBudget.eventWarned) {
@@ -1318,14 +1515,15 @@ function analyzeVoiceStream(
           }
 
           if (!cadenzaActive) {
-            const capCmp = cmp(barPos, measureTime.measureCapacity);
+            const cap = effectiveCapacity();
+            const capCmp = cmp(barPos, cap);
             if (capCmp === 0) {
               pendingAutoClose = true;
             } else if (capCmp > 0) {
               diagnostics.push({
                 severity: 'warning',
                 code: 'IR_MEASURE_OVERFLOW',
-                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
+                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${cap.num}/${cap.den})`,
                 span: stmt.span,
               });
               commitMeasure('|', false);
@@ -1347,6 +1545,7 @@ function analyzeVoiceStream(
           }
           flushPendingIfAny();
           if (measureStopped || cfg.staffBudget.eventsStopped) break;
+          resolvePendingPartial();
 
           if (cfg.staffBudget.events >= MAX_EVENTS_PER_STAFF) {
             if (!cfg.staffBudget.eventWarned) {
@@ -1413,14 +1612,15 @@ function analyzeVoiceStream(
           barPos = nextBarPos;
 
           if (!cadenzaActive) {
-            const capCmp = cmp(barPos, measureTime.measureCapacity);
+            const cap = effectiveCapacity();
+            const capCmp = cmp(barPos, cap);
             if (capCmp === 0) {
               pendingAutoClose = true;
             } else if (capCmp > 0) {
               diagnostics.push({
                 severity: 'warning',
                 code: 'IR_MEASURE_OVERFLOW',
-                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
+                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${cap.num}/${cap.den})`,
                 span: stmt.span,
               });
               commitMeasure('|', false, false, stmt.span);
@@ -1442,6 +1642,7 @@ function analyzeVoiceStream(
           }
           flushPendingIfAny();
           if (measureStopped || cfg.staffBudget.eventsStopped) break;
+          resolvePendingPartial();
 
           if (cfg.staffBudget.events >= MAX_EVENTS_PER_STAFF) {
             if (!cfg.staffBudget.eventWarned) {
@@ -1493,14 +1694,15 @@ function analyzeVoiceStream(
           barPos = nextBarPos;
 
           if (!cadenzaActive) {
-            const capCmp = cmp(barPos, measureTime.measureCapacity);
+            const cap = effectiveCapacity();
+            const capCmp = cmp(barPos, cap);
             if (capCmp === 0) {
               pendingAutoClose = true;
             } else if (capCmp > 0) {
               diagnostics.push({
                 severity: 'warning',
                 code: 'IR_MEASURE_OVERFLOW',
-                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
+                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${cap.num}/${cap.den})`,
                 span: stmt.span,
               });
               commitMeasure('|', false, false, stmt.span);
@@ -1609,8 +1811,10 @@ function analyzeVoiceStream(
   }
 
   if (pendingAutoClose || events.length > 0) {
-    commitMeasure('|', cadenzaActive || pendingAutoClose || eq(barPos, measureTime.measureCapacity));
+    resolvePendingPartial();
+    commitMeasure('|', cadenzaActive || pendingAutoClose || eq(barPos, effectiveCapacity()));
   } else if (measures.length === 0 && cfg.allowEmptyMeasureFallback) {
+    resolvePendingPartial();
     measures.push({
       index: currentMeasureGlobalIndex(),
       clef: measureClef,
@@ -1634,6 +1838,7 @@ function analyzeVoiceStream(
       barline: '|',
       explicitBarline: false,
       capacityReached: false,
+      ...(activePartialCap ? { isPartial: true, capacityOverride: activePartialCap } : {}),
     });
   }
 
@@ -1651,6 +1856,7 @@ function analyzeVoiceStream(
     endDots: currentDots,
     endExplicitTimeSeen: explicitTimeSeen,
     endCadenzaActive: cadenzaActive,
+    cadenzaEventIds,
   };
 }
 
@@ -1752,6 +1958,32 @@ export function analyze(ast: AstDocument): ScoreIR {
     });
 
     // Synchronize measure count, breakAfter, openingBarline, and barline strength across staves
+    if (staves.length > 1) {
+      const effCap = (m: MeasureIR | undefined): Rational | null =>
+        m ? (m.capacityOverride ?? m.time.measureCapacity) : null;
+      const anyPartial = staves.some((s) => Boolean(s.measures[0]?.isPartial));
+      const firstM0 = staves[0]!.measures[0];
+      const firstCap = effCap(firstM0);
+      const firstIsPartial = Boolean(firstM0?.isPartial);
+      const partialMismatch =
+        anyPartial &&
+        staves.some((s) => {
+          const m0 = s.measures[0];
+          const cap = effCap(m0);
+          if (!m0 || !cap || !firstCap) return true;
+          return !eq(cap, firstCap) || Boolean(m0.isPartial) !== firstIsPartial;
+        });
+      if (partialMismatch) {
+        diagnostics.push({
+          severity: 'warning',
+          code: 'IR_STAFF_PARTIAL_MISMATCH',
+          message:
+            'Staves have mismatched measure-0 \\partial pickup capacities across multi-staff score',
+          span: staffNodes[0]!.span,
+        });
+      }
+    }
+
     const maxMeasures = Math.min(MAX_MEASURES, Math.max(...staves.map((s) => s.measures.length)));
     const hasMismatch = staves.some((s) => s.measures.length !== maxMeasures);
     if (hasMismatch) {

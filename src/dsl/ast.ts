@@ -22,6 +22,7 @@ export type ClefName = 'treble' | 'bass' | 'alto' | 'tenor';
 export type BarlineKind = '|' | '||' | '|.' | '|:' | ':|' | ':|:';
 export type BaseDurationDen = 1 | 2 | 4 | 8 | 16 | 32;
 export type FingeringDigit = 0 | 1 | 2 | 3 | 4 | 5;
+export type TimeSignatureSymbol = 'numeric' | 'common' | 'cut';
 
 export interface FingeringAst {
   readonly digit: FingeringDigit;
@@ -44,6 +45,22 @@ export interface AstDuration {
   readonly span: Span;
 }
 
+export type DurationAst = AstDuration;
+
+export interface TimeStatement {
+  readonly kind: 'time';
+  readonly numerator: number;
+  readonly denominator: number;
+  readonly symbol?: TimeSignatureSymbol;
+  readonly span: Span;
+}
+
+export interface PartialStatement {
+  readonly kind: 'partial';
+  readonly duration: DurationAst;
+  readonly span: Span;
+}
+
 export type AstStatement =
   | {
       readonly kind: 'clef';
@@ -57,12 +74,8 @@ export type AstStatement =
       readonly mode: 'major' | 'minor';
       readonly span: Span;
     }
-  | {
-      readonly kind: 'time';
-      readonly numerator: number;
-      readonly denominator: number;
-      readonly span: Span;
-    }
+  | TimeStatement
+  | PartialStatement
   | {
       readonly kind: 'bar';
       readonly barline: BarlineKind;

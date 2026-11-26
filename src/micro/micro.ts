@@ -15,6 +15,13 @@ import {
   type GlyphPathMap,
 } from '../metrics/bravura-glyph-paths.js';
 import { BRAVURA_METRICS, type SmuflGlyphName, type SmuflMetrics } from '../metrics/bravura-metrics.js';
+import {
+  fmtSvgNumber,
+  serializeSvgNode,
+  svgNodeToHast,
+  type HastElementNode,
+  type SvgElementNode,
+} from '../svg/emitter.js';
 
 export interface MicroRenderOptions {
   readonly heightEm?: number; // default 1.45 (range 1.2 .. 1.6)
@@ -141,20 +148,16 @@ function restGlyphForDen(den: string): SmuflGlyphName {
   }
 }
 
-function fmt(n: number): string {
-  if (!Number.isFinite(n)) return '0';
-  return Number(n.toFixed(3)).toString();
-}
-
-function escapeXml(str: string): string {
-  return str
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
-
-export function compileMicro(expr: string, options: MicroRenderOptions = {}): MicroLayoutResult {
+function compileMicroCore(
+  expr: string,
+  options: MicroRenderOptions = {}
+): {
+  tree: LayoutTree;
+  widthEm: number;
+  heightEm: number;
+  verticalAlignEm: number;
+  svgNode: SvgElementNode;
+} {
   const metrics = options.metrics ?? BRAVURA_METRICS;
   const rawHeightEm = options.heightEm;
   const targetBudgetH =
@@ -376,53 +379,97 @@ export function compileMicro(expr: string, options: MicroRenderOptions = {}): Mi
   const toSvgX = (xSp: number): number => (xSp - viewMinX) * pxPerSp;
   const toSvgY = (ySp: number): number => (effMaxY - ySp) * pxPerSp;
 
-  const parts: string[] = [];
-  parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" class="notula-micro" width="${fmt(svgW)}" height="${fmt(svgH)}" viewBox="0 0 ${fmt(svgW)} ${fmt(svgH)}" style="display:inline-block;width:${fmt(widthEm)}em;height:${fmt(heightEm)}em;vertical-align:${fmt(verticalAlignEm)}em;">`
-  );
-
   const standalone = options.standalone ?? false;
   const pathMap = options.glyphPaths ?? BRAVURA_GLYPH_PATHS;
   const textFontFamily = standalone
     ? "Georgia, 'Times New Roman', serif"
     : "Academico, 'Century Schoolbook', Georgia, serif";
 
-  parts.push(`  <g class="notula-micro-items" fill="${escapeXml(color)}">`);
+  const itemNodes: SvgElementNode[] = [];
   for (const it of items) {
     if (it.kind === 'line') {
       const rx = Math.min(toSvgX(it.x1), toSvgX(it.x2));
       const rw = Math.abs(toSvgX(it.x2) - toSvgX(it.x1));
       const tPx = it.thickness * pxPerSp;
       const ry = toSvgY(it.y1) - tPx / 2;
-      parts.push(
-        `    <rect class="notula-${it.role}" x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(rw)}" height="${fmt(tPx)}" />`
-      );
+      itemNodes.push({
+        tagName: 'rect',
+        attrs: {
+          class: `notula-${it.role}`,
+          x: fmtSvgNumber(rx),
+          y: fmtSvgNumber(ry),
+          width: fmtSvgNumber(rw),
+          height: fmtSvgNumber(tPx),
+        },
+        children: [],
+      });
     } else if (it.kind === 'glyph') {
       const gx = toSvgX(it.x);
       const gy = toSvgY(it.y);
       if (standalone) {
         const dRaw = Object.hasOwn(pathMap.paths, it.glyphName) ? pathMap.paths[it.glyphName] : '';
-        const d = escapeXml(typeof dRaw === 'string' ? dRaw : '');
+        const d = typeof dRaw === 'string' ? dRaw : '';
         const s = (4 * it.scale * pxPerSp) / pathMap.unitsPerEm;
-        parts.push(
-          `    <path class="notula-glyph notula-${it.role}" data-glyph="${escapeXml(it.glyphName)}" transform="translate(${fmt(gx)},${fmt(gy)}) scale(${fmt(s)})" d="${d}" />`
-        );
+        itemNodes.push({
+          tagName: 'path',
+          attrs: {
+            class: `notula-glyph notula-${it.role}`,
+            'data-glyph': it.glyphName,
+            transform: `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`,
+            d,
+          },
+          children: [],
+        });
       } else {
         const gm = metrics.glyphs[it.glyphName];
         const fs = 4 * it.scale * pxPerSp;
-        parts.push(
-          `    <text class="notula-glyph notula-${it.role}" data-glyph="${escapeXml(it.glyphName)}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fs)}">${escapeXml(gm.unicode)}</text>`
-        );
+        itemNodes.push({
+          tagName: 'text',
+          attrs: {
+            class: `notula-glyph notula-${it.role}`,
+            'data-glyph': it.glyphName,
+            x: fmtSvgNumber(gx),
+            y: fmtSvgNumber(gy),
+            'font-family': 'Bravura, serif',
+            'font-size': fmtSvgNumber(fs),
+          },
+          children: [gm.unicode],
+        });
       }
     } else if (it.kind === 'text') {
       const fs = it.fontSizeSp * pxPerSp;
-      parts.push(
-        `    <text class="notula-text notula-${it.role}" x="${fmt(toSvgX(it.x))}" y="${fmt(toSvgY(it.y))}" font-family="${textFontFamily}" font-size="${fmt(fs)}">${escapeXml(it.text)}</text>`
-      );
+      itemNodes.push({
+        tagName: 'text',
+        attrs: {
+          class: `notula-text notula-${it.role}`,
+          x: fmtSvgNumber(toSvgX(it.x)),
+          y: fmtSvgNumber(toSvgY(it.y)),
+          'font-family': textFontFamily,
+          'font-size': fmtSvgNumber(fs),
+        },
+        children: [it.text],
+      });
     }
   }
-  parts.push('  </g>');
-  parts.push('</svg>');
+
+  const svgNode: SvgElementNode = {
+    tagName: 'svg',
+    attrs: {
+      xmlns: 'http://www.w3.org/2000/svg',
+      class: 'notula-micro',
+      width: fmtSvgNumber(svgW),
+      height: fmtSvgNumber(svgH),
+      viewBox: `0 0 ${fmtSvgNumber(svgW)} ${fmtSvgNumber(svgH)}`,
+      style: `display:inline-block;width:${fmtSvgNumber(widthEm)}em;height:${fmtSvgNumber(heightEm)}em;vertical-align:${fmtSvgNumber(verticalAlignEm)}em;`,
+    },
+    children: [
+      {
+        tagName: 'g',
+        attrs: { class: 'notula-micro-items', fill: color },
+        children: itemNodes,
+      },
+    ],
+  };
 
   const tree: LayoutTree = {
     width: viewWidth,
@@ -434,13 +481,22 @@ export function compileMicro(expr: string, options: MicroRenderOptions = {}): Mi
     debug: { anchors: [], columns: [] },
   };
 
+  return { tree, widthEm, heightEm, verticalAlignEm, svgNode };
+}
+
+export function compileMicro(expr: string, options: MicroRenderOptions = {}): MicroLayoutResult {
+  const { tree, widthEm, heightEm, verticalAlignEm, svgNode } = compileMicroCore(expr, options);
   return {
     tree,
     widthEm,
     heightEm,
     verticalAlignEm,
-    svg: parts.join('\n'),
+    svg: serializeSvgNode(svgNode),
   };
+}
+
+export function compileMicroHast(expr: string, options: MicroRenderOptions = {}): HastElementNode {
+  return svgNodeToHast(compileMicroCore(expr, options).svgNode);
 }
 
 export function renderMicroToString(expr: string, options: MicroRenderOptions = {}): string {

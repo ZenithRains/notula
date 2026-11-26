@@ -19,18 +19,60 @@ export interface SvgEmitOptions {
   readonly metrics?: SmuflMetrics;
 }
 
-function fmt(n: number): string {
+export type HastPropertyValue = string | number | boolean | (string | number)[] | null | undefined;
+
+export interface HastTextNode {
+  readonly type: 'text';
+  readonly value: string;
+}
+
+export interface HastElementNode {
+  readonly type: 'element';
+  readonly tagName: string;
+  readonly properties: Record<string, HastPropertyValue>;
+  readonly children: (HastElementNode | HastTextNode)[];
+}
+
+export interface HastNode {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+  data?: Record<string, unknown>;
+}
+
+export interface SvgElementNode {
+  readonly tagName: string;
+  readonly attrs: Record<string, string>;
+  readonly children: readonly (SvgElementNode | string)[];
+}
+
+const SVG_ATTR_TO_HAST: Readonly<Record<string, string>> = {
+  'font-family': 'fontFamily',
+  'font-size': 'fontSize',
+  'font-style': 'fontStyle',
+  'font-weight': 'fontWeight',
+  'text-anchor': 'textAnchor',
+  'stroke-width': 'strokeWidth',
+  'stroke-linecap': 'strokeLineCap',
+  'stroke-dasharray': 'strokeDashArray',
+  'data-glyph': 'dataGlyph',
+  'data-hl': 'dataHl',
+};
+
+export function fmtSvgNumber(n: number): string {
   if (!Number.isFinite(n)) return '0';
   const v = Number(n.toFixed(3));
   return (v === 0 ? 0 : v).toString();
 }
 
-function sanitizeFinite(val: number | undefined, fallback: number, min: number, max: number): number {
+export function sanitizeFinite(val: number | undefined, fallback: number, min: number, max: number): number {
   if (val === undefined || !Number.isFinite(val)) return fallback;
   return Math.max(min, Math.min(max, val));
 }
 
-function escapeXml(str: string): string {
+export function escapeXml(str: string): string {
   return str
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -39,7 +81,75 @@ function escapeXml(str: string): string {
     .replaceAll("'", '&apos;');
 }
 
-export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string {
+export function serializeSvgNode(node: SvgElementNode, indent = 0): string {
+  const pad = '  '.repeat(indent);
+  const attrStr = Object.entries(node.attrs)
+    .map(([k, v]) => ` ${k}="${escapeXml(v)}"`)
+    .join('');
+
+  if (node.children.length === 0) {
+    if (node.tagName === 'svg' || node.tagName === 'g') {
+      return `${pad}<${node.tagName}${attrStr}>\n${pad}</${node.tagName}>`;
+    }
+    return `${pad}<${node.tagName}${attrStr} />`;
+  }
+
+  if (node.children.every((c): c is string => typeof c === 'string')) {
+    const text = node.children.map(escapeXml).join('');
+    return `${pad}<${node.tagName}${attrStr}>${text}</${node.tagName}>`;
+  }
+
+  const inner = node.children
+    .map((child) =>
+      typeof child === 'string'
+        ? `${'  '.repeat(indent + 1)}${escapeXml(child)}`
+        : serializeSvgNode(child, indent + 1)
+    )
+    .join('\n');
+  return `${pad}<${node.tagName}${attrStr}>\n${inner}\n${pad}</${node.tagName}>`;
+}
+
+const SVG_SPACE_SEPARATED_PROPS = new Set(['stroke-dasharray']);
+
+export function svgNodeToHast(node: SvgElementNode): HastElementNode {
+  const properties: Record<string, HastPropertyValue> = {};
+  for (const [k, v] of Object.entries(node.attrs)) {
+    if (k === 'class') {
+      properties.className = v.trim().split(/\s+/).filter(Boolean);
+    } else if (SVG_SPACE_SEPARATED_PROPS.has(k)) {
+      const propName = Object.hasOwn(SVG_ATTR_TO_HAST, k) ? SVG_ATTR_TO_HAST[k]! : k;
+      properties[propName] = v.trim().split(/[\s,]+/).filter(Boolean);
+    } else {
+      const propName = Object.hasOwn(SVG_ATTR_TO_HAST, k) ? SVG_ATTR_TO_HAST[k]! : k;
+      properties[propName] = v;
+    }
+  }
+  const children: (HastElementNode | HastTextNode)[] = node.children.map((child) =>
+    typeof child === 'string' ? { type: 'text', value: child } : svgNodeToHast(child)
+  );
+  return {
+    type: 'element',
+    tagName: node.tagName,
+    properties,
+    children,
+  };
+}
+
+function applyHighlightAttrs(
+  attrs: Record<string, string>,
+  color?: string,
+  highlightTag?: string,
+  fillMode = true
+): void {
+  if (color) {
+    attrs[fillMode ? 'fill' : 'stroke'] = color;
+  }
+  if (highlightTag) {
+    attrs['data-hl'] = highlightTag;
+  }
+}
+
+function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElementNode {
   const metrics = options.metrics ?? BRAVURA_METRICS;
   const isCompact = tree.mode === 'compact';
   const pxPerSp = sanitizeFinite(options.pxPerSp, 10, 1, 200);
@@ -57,35 +167,31 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
 
   const toSvgX = (xSp: number): number => (xSp + padX) * pxPerSp;
   const toSvgY = (ySp: number): number => (originY - ySp) * pxPerSp;
-  const ptStr = (pt: Point): string => `${fmt(toSvgX(pt.x))},${fmt(toSvgY(pt.y))}`;
+  const ptStr = (pt: Point): string => `${fmtSvgNumber(toSvgX(pt.x))},${fmtSvgNumber(toSvgY(pt.y))}`;
 
   const useEm = options.sizeUnit === 'em';
   const emPerSp = sanitizeFinite(options.emPerSp, 0.22, 0.05, 2);
   const stylePieces: string[] = [];
   if (useEm) {
-    stylePieces.push(`width:${fmt(totalSpW * emPerSp)}em`, `height:${fmt(totalSpH * emPerSp)}em`);
+    stylePieces.push(`width:${fmtSvgNumber(totalSpW * emPerSp)}em`, `height:${fmtSvgNumber(totalSpH * emPerSp)}em`);
   }
   if (options.inline || isCompact || useEm) {
     stylePieces.push('display:inline-block', 'vertical-align:middle');
   }
-  const styleAttr = stylePieces.length > 0 ? ` style="${stylePieces.join(';')};"` : '';
-  const widthAttr = useEm ? `${fmt(totalSpW * emPerSp)}em` : fmt(svgW);
-  const heightAttr = useEm ? `${fmt(totalSpH * emPerSp)}em` : fmt(svgH);
 
-  const hlAttrs = (c?: string, tag?: string, fillMode = true): string => {
-    let out = '';
-    if (c) out += fillMode ? ` fill="${escapeXml(c)}"` : ` stroke="${escapeXml(c)}"`;
-    if (tag) out += ` data-hl="${escapeXml(tag)}"`;
-    return out;
+  const rootAttrs: Record<string, string> = {
+    xmlns: 'http://www.w3.org/2000/svg',
+    class: `notula-score${isCompact ? ' notula-compact' : ''}`,
+    width: useEm ? `${fmtSvgNumber(totalSpW * emPerSp)}em` : fmtSvgNumber(svgW),
+    height: useEm ? `${fmtSvgNumber(totalSpH * emPerSp)}em` : fmtSvgNumber(svgH),
+    viewBox: `0 0 ${fmtSvgNumber(svgW)} ${fmtSvgNumber(svgH)}`,
   };
-
-  const parts: string[] = [];
-  parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" class="notula-score${isCompact ? ' notula-compact' : ''}" width="${widthAttr}" height="${heightAttr}" viewBox="0 0 ${fmt(svgW)} ${fmt(svgH)}"${styleAttr}>`
-  );
+  if (stylePieces.length > 0) {
+    rootAttrs.style = `${stylePieces.join(';')};`;
+  }
 
   // Layer 1: Lines
-  parts.push(`  <g class="notula-lines" fill="${escapeXml(color)}">`);
+  const lineNodes: SvgElementNode[] = [];
   for (const item of tree.items) {
     if (item.kind !== 'line') continue;
     const x1 = toSvgX(item.x1);
@@ -95,53 +201,72 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
     const tPx = item.thickness * pxPerSp;
 
     if (Math.abs(y1 - y2) < 1e-6) {
-      const rx = Math.min(x1, x2);
-      const rw = Math.abs(x2 - x1);
-      const ry = y1 - tPx / 2;
-      parts.push(
-        `    <rect class="notula-${item.role}" x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(rw)}" height="${fmt(tPx)}"${hlAttrs(item.color, item.highlightTag, true)} />`
-      );
+      const attrs: Record<string, string> = {
+        class: `notula-${item.role}`,
+        x: fmtSvgNumber(Math.min(x1, x2)),
+        y: fmtSvgNumber(y1 - tPx / 2),
+        width: fmtSvgNumber(Math.abs(x2 - x1)),
+        height: fmtSvgNumber(tPx),
+      };
+      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      lineNodes.push({ tagName: 'rect', attrs, children: [] });
     } else if (Math.abs(x1 - x2) < 1e-6) {
-      const rx = x1 - tPx / 2;
-      const ry = Math.min(y1, y2);
-      const rh = Math.abs(y2 - y1);
-      parts.push(
-        `    <rect class="notula-${item.role}" x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(tPx)}" height="${fmt(rh)}"${hlAttrs(item.color, item.highlightTag, true)} />`
-      );
+      const attrs: Record<string, string> = {
+        class: `notula-${item.role}`,
+        x: fmtSvgNumber(x1 - tPx / 2),
+        y: fmtSvgNumber(Math.min(y1, y2)),
+        width: fmtSvgNumber(tPx),
+        height: fmtSvgNumber(Math.abs(y2 - y1)),
+      };
+      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      lineNodes.push({ tagName: 'rect', attrs, children: [] });
     } else {
-      parts.push(
-        `    <line class="notula-${item.role}" x1="${fmt(x1)}" y1="${fmt(y1)}" x2="${fmt(x2)}" y2="${fmt(y2)}" stroke="${escapeXml(item.color ?? color)}" stroke-width="${fmt(tPx)}" stroke-linecap="butt"${item.highlightTag ? ` data-hl="${escapeXml(item.highlightTag)}"` : ''} />`
-      );
+      const attrs: Record<string, string> = {
+        class: `notula-${item.role}`,
+        x1: fmtSvgNumber(x1),
+        y1: fmtSvgNumber(y1),
+        x2: fmtSvgNumber(x2),
+        y2: fmtSvgNumber(y2),
+        stroke: item.color ?? color,
+        'stroke-width': fmtSvgNumber(tPx),
+        'stroke-linecap': 'butt',
+      };
+      if (item.highlightTag) {
+        attrs['data-hl'] = item.highlightTag;
+      }
+      lineNodes.push({ tagName: 'line', attrs, children: [] });
     }
   }
-  parts.push('  </g>');
 
   // Layer 2: Beams
-  parts.push(`  <g class="notula-beams" fill="${escapeXml(color)}">`);
+  const beamNodes: SvgElementNode[] = [];
   for (const item of tree.items) {
     if (item.kind !== 'polygon') continue;
-    const pts = item.points.map(ptStr).join(' ');
-    parts.push(
-      `    <polygon class="notula-${item.role}" points="${pts}"${hlAttrs(item.color, item.highlightTag, true)} />`
-    );
+    const attrs: Record<string, string> = {
+      class: `notula-${item.role}`,
+      points: item.points.map(ptStr).join(' '),
+    };
+    applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+    beamNodes.push({ tagName: 'polygon', attrs, children: [] });
   }
-  parts.push('  </g>');
 
   // Layer 3: Variable-width Ties & Slurs
-  parts.push(`  <g class="notula-curves" fill="${escapeXml(color)}">`);
+  const curveNodes: SvgElementNode[] = [];
   for (const item of tree.items) {
     if (item.kind !== 'bezierPath') continue;
     const [o0, o1, o2, o3] = item.outer;
     const [i0, i1, i2, i3] = item.inner;
     const d = `M ${ptStr(o0)} C ${ptStr(o1)} ${ptStr(o2)} ${ptStr(o3)} L ${ptStr(i3)} C ${ptStr(i2)} ${ptStr(i1)} ${ptStr(i0)} Z`;
-    parts.push(
-      `    <path class="notula-${item.role}" d="${d}"${hlAttrs(item.color, item.highlightTag, true)} />`
-    );
+    const attrs: Record<string, string> = {
+      class: `notula-${item.role}`,
+      d,
+    };
+    applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+    curveNodes.push({ tagName: 'path', attrs, children: [] });
   }
-  parts.push('  </g>');
 
   // Layer 3b: Grand Staff Braces
-  parts.push(`  <g class="notula-braces" fill="${escapeXml(color)}">`);
+  const braceNodes: SvgElementNode[] = [];
   for (const item of tree.items) {
     if (item.kind !== 'brace') continue;
     const [to0, to1, to2, to3] = item.topOuter;
@@ -155,11 +280,15 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
       `C ${ptStr(bi1)} ${ptStr(bi2)} ${ptStr(bi3)}`,
       `C ${ptStr(ti1)} ${ptStr(ti2)} ${ptStr(ti3)} Z`,
     ].join(' ');
-    parts.push(
-      `    <path class="notula-brace" d="${d}"${item.color ? ` fill="${escapeXml(item.color)}"` : ''} />`
-    );
+    const attrs: Record<string, string> = {
+      class: 'notula-brace',
+      d,
+    };
+    if (item.color) {
+      attrs.fill = item.color;
+    }
+    braceNodes.push({ tagName: 'path', attrs, children: [] });
   }
-  parts.push('  </g>');
 
   // Layer 4: SMuFL Glyphs (font <text> or zero-font standalone <path>)
   const standalone = options.standalone ?? false;
@@ -168,63 +297,107 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
     ? "Georgia, 'Times New Roman', serif"
     : "Academico, 'Century Schoolbook', Georgia, serif";
 
-  parts.push(`  <g class="notula-glyphs" fill="${escapeXml(color)}">`);
+  const glyphNodes: SvgElementNode[] = [];
   for (const item of tree.items) {
     if (item.kind !== 'glyph') continue;
     const gx = toSvgX(item.x);
     const gy = toSvgY(item.y);
     if (standalone) {
       const dRaw = Object.hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
-      const d = escapeXml(typeof dRaw === 'string' ? dRaw : '');
+      const d = typeof dRaw === 'string' ? dRaw : '';
       const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
-      parts.push(
-        `    <path class="notula-glyph notula-${item.role}" data-glyph="${escapeXml(item.glyphName)}" transform="translate(${fmt(gx)},${fmt(gy)}) scale(${fmt(s)})" d="${d}"${hlAttrs(item.color, item.highlightTag, true)} />`
-      );
+      const attrs: Record<string, string> = {
+        class: `notula-glyph notula-${item.role}`,
+        'data-glyph': item.glyphName,
+        transform: `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`,
+        d,
+      };
+      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      glyphNodes.push({ tagName: 'path', attrs, children: [] });
     } else {
       const gm = metrics.glyphs[item.glyphName];
       const fontSize = 4 * item.scale * pxPerSp;
-      parts.push(
-        `    <text class="notula-glyph notula-${item.role}" data-glyph="${escapeXml(item.glyphName)}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fontSize)}"${hlAttrs(item.color, item.highlightTag, true)}>${escapeXml(gm.unicode)}</text>`
-      );
+      const attrs: Record<string, string> = {
+        class: `notula-glyph notula-${item.role}`,
+        'data-glyph': item.glyphName,
+        x: fmtSvgNumber(gx),
+        y: fmtSvgNumber(gy),
+        'font-family': 'Bravura, serif',
+        'font-size': fmtSvgNumber(fontSize),
+      };
+      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      glyphNodes.push({ tagName: 'text', attrs, children: [gm.unicode] });
     }
   }
-  parts.push('  </g>');
 
   // Layer 5: Analytical & Harmonic Text Boxes
-  parts.push(`  <g class="notula-annotations" fill="${escapeXml(color)}">`);
+  const textNodes: SvgElementNode[] = [];
   for (const item of tree.items) {
     if (item.kind !== 'text') continue;
     const tx = toSvgX(item.x);
     const ty = toSvgY(item.y);
     const fs = item.fontSizeSp * pxPerSp;
     const anchor = item.align === 'center' ? 'middle' : item.align === 'end' ? 'end' : 'start';
-    const fontStyle = item.italic ? ' font-style="italic"' : '';
-    const fontWeight = item.bold ? ' font-weight="700"' : '';
-    parts.push(
-      `    <text class="notula-text notula-${item.role}" x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="${anchor}" font-family="${textFontFamily}" font-size="${fmt(fs)}"${fontStyle}${fontWeight}${hlAttrs(item.color, item.highlightTag, true)}>${escapeXml(item.text)}</text>`
-    );
+    const attrs: Record<string, string> = {
+      class: `notula-text notula-${item.role}`,
+      x: fmtSvgNumber(tx),
+      y: fmtSvgNumber(ty),
+      'text-anchor': anchor,
+      'font-family': textFontFamily,
+      'font-size': fmtSvgNumber(fs),
+    };
+    if (item.italic) attrs['font-style'] = 'italic';
+    if (item.bold) attrs['font-weight'] = '700';
+    applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+    textNodes.push({ tagName: 'text', attrs, children: [item.text] });
   }
-  parts.push('  </g>');
+
+  const rootChildren: SvgElementNode[] = [
+    { tagName: 'g', attrs: { class: 'notula-lines', fill: color }, children: lineNodes },
+    { tagName: 'g', attrs: { class: 'notula-beams', fill: color }, children: beamNodes },
+    { tagName: 'g', attrs: { class: 'notula-curves', fill: color }, children: curveNodes },
+    { tagName: 'g', attrs: { class: 'notula-braces', fill: color }, children: braceNodes },
+    { tagName: 'g', attrs: { class: 'notula-glyphs', fill: color }, children: glyphNodes },
+    { tagName: 'g', attrs: { class: 'notula-annotations', fill: color }, children: textNodes },
+  ];
 
   // Optional Debug Overlay
   if (options.debug) {
-    parts.push('  <g class="notula-debug-overlay" fill="none">');
-
+    const debugChildren: SvgElementNode[] = [];
     const minGridY = Math.floor(tree.minY - 0.5);
     const maxGridY = Math.ceil(tree.maxY + 0.5);
     for (let gy = minGridY; gy <= maxGridY; gy++) {
       const sy = toSvgY(gy);
       const isZero = gy === 0;
-      parts.push(
-        `    <line x1="0" y1="${fmt(sy)}" x2="${fmt(svgW)}" y2="${fmt(sy)}" stroke="${isZero ? 'rgba(59,130,246,0.45)' : 'rgba(148,163,184,0.22)'}" stroke-width="${isZero ? '1.2' : '0.7'}" stroke-dasharray="3 3" />`
-      );
+      debugChildren.push({
+        tagName: 'line',
+        attrs: {
+          x1: '0',
+          y1: fmtSvgNumber(sy),
+          x2: fmtSvgNumber(svgW),
+          y2: fmtSvgNumber(sy),
+          stroke: isZero ? 'rgba(59,130,246,0.45)' : 'rgba(148,163,184,0.22)',
+          'stroke-width': isZero ? '1.2' : '0.7',
+          'stroke-dasharray': '3 3',
+        },
+        children: [],
+      });
     }
     const maxGridX = Math.ceil(tree.width);
     for (let gx = 0; gx <= maxGridX; gx += 2) {
       const sx = toSvgX(gx);
-      parts.push(
-        `    <line x1="${fmt(sx)}" y1="0" x2="${fmt(sx)}" y2="${fmt(svgH)}" stroke="rgba(148,163,184,0.18)" stroke-width="0.7" />`
-      );
+      debugChildren.push({
+        tagName: 'line',
+        attrs: {
+          x1: fmtSvgNumber(sx),
+          y1: '0',
+          x2: fmtSvgNumber(sx),
+          y2: fmtSvgNumber(svgH),
+          stroke: 'rgba(148,163,184,0.18)',
+          'stroke-width': '0.7',
+        },
+        children: [],
+      });
     }
 
     for (const item of tree.items) {
@@ -235,14 +408,31 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
         const bh = (item.bbox.maxY - item.bbox.minY) * pxPerSp;
         const strokeCol =
           item.kind === 'text' ? 'rgba(236,72,153,0.75)' : 'rgba(16,185,129,0.75)';
-        parts.push(
-          `    <rect x="${fmt(bx)}" y="${fmt(by)}" width="${fmt(bw)}" height="${fmt(bh)}" stroke="${strokeCol}" stroke-width="0.9" stroke-dasharray="2 2" />`
-        );
+        debugChildren.push({
+          tagName: 'rect',
+          attrs: {
+            x: fmtSvgNumber(bx),
+            y: fmtSvgNumber(by),
+            width: fmtSvgNumber(bw),
+            height: fmtSvgNumber(bh),
+            stroke: strokeCol,
+            'stroke-width': '0.9',
+            'stroke-dasharray': '2 2',
+          },
+          children: [],
+        });
       } else if (item.kind === 'bezierPath') {
         for (const pt of [item.outer[1], item.outer[2]]) {
-          parts.push(
-            `    <circle cx="${fmt(toSvgX(pt.x))}" cy="${fmt(toSvgY(pt.y))}" r="2.0" fill="#a855f7" />`
-          );
+          debugChildren.push({
+            tagName: 'circle',
+            attrs: {
+              cx: fmtSvgNumber(toSvgX(pt.x)),
+              cy: fmtSvgNumber(toSvgY(pt.y)),
+              r: '2.0',
+              fill: '#a855f7',
+            },
+            children: [],
+          });
         }
       }
     }
@@ -254,23 +444,59 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
       const scy = col.staffCenterY ?? 0;
       const ryTop = toSvgY(scy + 3.2);
       const ryBot = toSvgY(scy - 3.2);
-      parts.push(
-        `    <line x1="${fmt(cx)}" y1="${fmt(ryTop)}" x2="${fmt(cx)}" y2="${fmt(ryBot)}" stroke="rgba(99,102,241,0.45)" stroke-width="0.8" />`
-      );
-      parts.push(
-        `    <rect x="${fmt(rl)}" y="${fmt(ryTop)}" width="${fmt(rr - rl)}" height="${fmt(ryBot - ryTop)}" stroke="rgba(245,158,11,0.45)" stroke-width="0.7" />`
-      );
+      debugChildren.push({
+        tagName: 'line',
+        attrs: {
+          x1: fmtSvgNumber(cx),
+          y1: fmtSvgNumber(ryTop),
+          x2: fmtSvgNumber(cx),
+          y2: fmtSvgNumber(ryBot),
+          stroke: 'rgba(99,102,241,0.45)',
+          'stroke-width': '0.8',
+        },
+        children: [],
+      });
+      debugChildren.push({
+        tagName: 'rect',
+        attrs: {
+          x: fmtSvgNumber(rl),
+          y: fmtSvgNumber(ryTop),
+          width: fmtSvgNumber(rr - rl),
+          height: fmtSvgNumber(ryBot - ryTop),
+          stroke: 'rgba(245,158,11,0.45)',
+          'stroke-width': '0.7',
+        },
+        children: [],
+      });
     }
 
     for (const a of tree.debug.anchors) {
-      parts.push(
-        `    <circle cx="${fmt(toSvgX(a.x))}" cy="${fmt(toSvgY(a.y))}" r="2.2" fill="#ef4444" />`
-      );
+      debugChildren.push({
+        tagName: 'circle',
+        attrs: {
+          cx: fmtSvgNumber(toSvgX(a.x)),
+          cy: fmtSvgNumber(toSvgY(a.y)),
+          r: '2.2',
+          fill: '#ef4444',
+        },
+        children: [],
+      });
     }
 
-    parts.push('  </g>');
+    rootChildren.push({
+      tagName: 'g',
+      attrs: { class: 'notula-debug-overlay', fill: 'none' },
+      children: debugChildren,
+    });
   }
 
-  parts.push('</svg>');
-  return parts.join('\n');
+  return { tagName: 'svg', attrs: rootAttrs, children: rootChildren };
+}
+
+export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string {
+  return serializeSvgNode(buildSvgNode(tree, options));
+}
+
+export function emitSvgHast(tree: LayoutTree, options: SvgEmitOptions = {}): HastElementNode {
+  return svgNodeToHast(buildSvgNode(tree, options));
 }

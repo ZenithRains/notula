@@ -28,8 +28,12 @@
   2. 不生成 `<defs>` 与 `#id` 引用，确保同一 HTML/Markdown 页面中同时存在数十个 Notula `<svg>` 片段时零 DOM ID 冲突。
   3. 文本标注层在 `standalone: true` 下退化为纯系统通用衬线栈 `Georgia, 'Times New Roman', serif`，实现 100% 无外链字体、可离线粘贴进 Obsidian / PPT / Figma / 任意浏览器。
   4. **SVG Emitter 数值与 XML 转义安全边界**：`emitSvg` 对渲染参数执行有限数夹紧（`pxPerSp` 夹紧 `[1, 200]` 默认 `10`、`emPerSp` 夹紧 `[0.05, 2]` 默认 `0.22`、`paddingX`/`paddingY` 夹紧 `[0, 50]`），`fmt(n)` 对非有限数回退 `'0'`，`escapeXml` 完整转义 `&`、`<`、`>`、`"` 与 `'`（`&apos;`）。
+  5. **共享 `SvgElementNode` 树与零双重转义 HAST 输出**：`emitSvg` / `emitSvgHast`（Display / Compact）与 `compileMicro` / `compileMicroHast`（Micro）内部统一先构建仅包含原始未转义属性字符串与原始文本子节点的 `SvgElementNode` 树：
+     - `serializeSvgNode` 仅在序列化 SVG 字符串时执行一次 `escapeXml`；
+     - `svgNodeToHast` 直接生成标准 HAST `element` 节点（`{ type: 'element', tagName, properties, children }`，文本子节点 `{ type: 'text', value: rawText }`，绝不产生 `type: 'raw'`），并遵循 `property-information/lib/svg.js` 属性映射：`class` -> `className: string[]`、`font-family` -> `fontFamily`、`font-size` -> `fontSize`、`font-style` -> `fontStyle`、`font-weight` -> `fontWeight`、`text-anchor` -> `textAnchor`、`stroke-width` -> `strokeWidth`、`stroke-linecap` -> `strokeLineCap`、`stroke-dasharray` -> `strokeDashArray`、`data-glyph` -> `dataGlyph`、`data-hl` -> `dataHl`，保留 `viewBox`、`xmlns`、`width`、`height`、`style`、`fill`、`stroke`、`d`、`x`、`y`、`x1`、`y1`、`x2`、`y2`、`r`、`cx`、`cy`、`points`、`transform`。
 - **可测不变量**：
   - `renderToString(src, { standalone: true })` 与 `renderMicroToString(expr, { standalone: true })` 产物中**绝对不含** `font-family="Bravura` 与 `<text class="notula-glyph`，且完整保留 `data-hl` 与 `fill` 教学高亮语义。
+  - `emitSvgHast` 与 `compileMicroHast` 输出树中不存在任何 `type: 'raw'` 节点，且原始文本与属性值（含 `'`、`"`、`<`、`>`、`&`）不被预先 XML 转义。
 
 ---
 
@@ -67,20 +71,23 @@
 ## ECO-01：Markdown / Rehype / 自动渲染与 Obsidian 插件集成契约
 - **置信度**：`[STANDARD]`
 - **设计要求**：
-  1. 严格零第三方运行期依赖：
-     - **围栏代码块**：```` ```notula ````（支持 `compact` / `maxWidth=64` 等行首参数）默认以 `standalone: true` 同步渲染，避免和 KaTeX `$...$` 数学语法冲突。
+  1. **严格零第三方运行期依赖与无环模块分层**：
+     - `src/render.ts` 独立承载 `CompileResult`、`RenderOptions`、`compile`、`renderToString`、`renderToHast` 与 `render`；`src/index.ts` 对外统一重导出。
+     - `src/integrations/markdown.ts` 仅从 `../render.js`、`../svg/emitter.js`、`../micro/micro.js` 导入，**严禁导入 `../index.js`**，消除 `index <-> integrations` 循环依赖并确保 `dist-lib/audio.js` 静态闭包绝不拉入排版、字形路径或 Markdown 集成代码。
+     - **围栏代码块**：```` ```notula ````（支持 `compact` / `micro` / `maxWidth=64` 等行首参数）默认以 `standalone: true` 同步渲染，避免和 KaTeX `$...$` 数学语法冲突。
      - **行内代码**：`` `notula:<expr>` `` 路由至 `Micro-Inline`（1.2–1.6 em），`` `notula-compact:<dsl>` `` 路由至 `Compact-Inline`（`sizeUnit: 'em'`）。
   2. **XSS 防护与集成参数校验**：
      - 在 `notulaMarkdownItPlugin` 的 **`fence` 与 `code_inline` 两条异常/降级回退分支**中，必须通过 `escapeHtml` 转义 `&`、`<`、`>`、`"`、`'`，禁止将未转义的用户源码直接拼接进 `<pre><code>...</code></pre>` 或 `<code>...</code>`；
-     - 在调用 `renderToString` 或换算行宽前，强制校验集成数值选项：`defaultPxPerSp` 夹紧 `[4, 64]`（默认 `12`）、`maxWidthSp` 夹紧 `[12, 500]`（非有限或非法时为 `undefined`）、`emPerSp` 夹紧 `[0.05, 2]`（默认 `0.25`）。
+     - 在调用 `renderToString` / `renderToHast` 或换算行宽前，强制校验集成数值选项：`defaultPxPerSp` 夹紧 `[4, 64]`（默认 `12`）、`maxWidthSp` 夹紧 `[12, 500]`（非有限或非法时为 `undefined`）、`emPerSp` 夹紧 `[0.05, 2]`（默认 `0.25`）。
   3. 提供三大直接可用接口：
      - `notulaMarkdownItPlugin`（兼容 `markdown-it`）
-     - `createRehypeNotulaPlugin`（零依赖 HAST 树转换器，兼容 `unified` / `rehype`）
-     - `renderNotulaInElement`（类似 KaTeX `renderMathInElement`，支持按容器实测宽度换算响应式 `maxWidth` 及可选 `ResizeObserver`）。
-  4. 于 `examples/obsidian-plugin/` 提供开箱可用的 Obsidian 社区插件参考实现（支持响应式宽度与点击试听）。
+     - `createRehypeNotulaPlugin`（零依赖 HAST 树转换器，兼容 `unified` / `rehype`）：在 Display、Compact 与 Micro（Font 与 Standalone）全模式下**一律**输出标准 HAST 元素 `{ type: 'element', tagName: 'div' | 'span', properties: { className: [...] }, children: [svgHastNode] }`（绝不产出 `type: 'raw'`），并解析可选 `code.data?.meta` 围栏参数（`parseFenceParams('notula ' + meta)`）。
+     - `renderNotulaInElement`（类似 KaTeX `renderMathInElement`）：当 `autoResize: true` 且 `options.maxWidthSp === undefined` 时，创建单个 `ResizeObserver` 维护 `Map<Element, Set<BlockRecord>>`（支持多个代码块共享同一宿主容器），仅重绘 `entry.target` 对应的代码块；将有效宽度按 `0.5 sp` 量化（`Math.floor(Math.max(24, rawW / pxPerSp - 2) * 2) / 2`），跳过 `rawW <= 0`（隐藏元素不污染已缓存宽度）与量化宽度未变化的回调；`destroy()` 断开观察器并清空映射表。
+  4. 于 `examples/obsidian-plugin/` 提供开箱可用的 Obsidian 社区插件参考实现：通过 `ctx.addChild(...)` 注册每块 `MarkdownRenderChild` 兼容清理并在 `onunload()` 中销毁全部观察器与停止播放；容器尺寸变化时仅更新 `stage.innerHTML`，保证工具栏 `Play`/`Stop` 按钮状态与事件监听持续有效。
 - **可测不变量（Invariants）**：
   - 包含 `<script>` / `"` / `'` 的恶意输入在 ```` ```notula ```` 围栏或 `` `notula:<expr>` `` 行内代码触发解析/渲染回退时，HTML 输出中绝不出现未转义 `<script>` 或裸引号。
   - `defaultPxPerSp: NaN`、`maxWidthSp: Infinity`、`emPerSp: -5` 均被夹紧或安全回退，不产生 `NaN` 宽度或 `Infinity` 样式属性。
+  - `createRehypeNotulaPlugin` 所替换生成的所有 Notula 子树节点中零 `type: 'raw'` 节点（上游传入的非 Notula 既有 `raw` 节点保持原样透传）；`dist-lib/audio.js` 的静态导入闭包与 sourcemap 不包含 `layout/`、`bravura-glyph-paths` 或 `integrations/`。
 - **黄金测试乐句（Golden Test Snippets）**：
   ```markdown
   ```notula compact maxWidth=64

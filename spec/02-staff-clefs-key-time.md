@@ -70,7 +70,10 @@
     - 分子名义放置原点 `y = +1.0 sp`（覆盖第 3–5 线）；
     - 分母名义放置原点 `y = -1.0 sp`（覆盖第 1–3 线）；
     - 多位数（如 `12`）先串联拼接并保持字距 `digitGap = 0.08 sp` `[VERIFY-BOOK]`，再计算整体**实际墨迹包围盒宽度** `[inkMinX, inkMaxX]`，将分子和分母分别以各自实际墨迹中心对齐同一拍号槽位中心 `xCenter`。
-  - 特殊符号（可选扩展 `\time C` / `common`）：`timeSigCommon` / `timeSigCutCommon` 放置于 `y = 0.0 sp`。
+  - 特殊符号（`\time C` / `\time C|`）：
+    - `\time C`（`4/4`, `symbol: 'common'`）使用 `timeSigCommon`（`U+E08A`, `bBoxSW = [0.02, -0.996]`, `bBoxNE = [1.696, 1.004]`, `width = 1.676 sp`）；
+    - `\time C|`（`2/2`, `symbol: 'cut'`）使用 `timeSigCutCommon`（`U+E08B`, `bBoxSW = [0, -1.436]`, `bBoxNE = [1.672, 1.444]`, `width = 1.672 sp`）；
+    - 二者均垂直居中放置于 `y = 0.0 sp`，按真实墨迹宽度 `gm.width` 水平居中对齐于拍号槽位中心 `slotCenter`，并在单谱表与同步多谱表前导区（`buildPreamble` / `buildSynchronizedPreamble`）中按真实墨迹宽度 `gm.width` 贡献槽位宽。
 
 ---
 

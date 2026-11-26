@@ -8,12 +8,16 @@ import type {
   FingeringDigit,
   PitchLetter,
   Span,
+  TimeSignatureSymbol,
 } from '../dsl/ast.js';
+
+export type { TimeSignatureSymbol } from '../dsl/ast.js';
 
 export interface TimeSignatureIR {
   readonly numerator: number;
   readonly denominator: number;
   readonly measureCapacity: Rational;
+  readonly symbol?: TimeSignatureSymbol;
 }
 
 export interface KeySignatureIR {
@@ -155,6 +159,8 @@ export interface MeasureIR {
   readonly barline: BarlineKind;
   readonly explicitBarline: boolean;
   readonly capacityReached: boolean;
+  readonly isPartial?: boolean;
+  readonly capacityOverride?: Rational;
   readonly breakAfter?: boolean;
 }
 

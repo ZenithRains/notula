@@ -243,4 +243,28 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(cNotes[0]!.durationSec).toBeCloseTo(0.5, 5);
     expect(cNotes[1]!.durationSec).toBeCloseTo(0.5, 5);
   });
+
+  it('expands pickup + mid-score |:, opening |:, and :|: repeat barline measure sequences accurately', () => {
+    // [0, 1, 1]: pickup measure 0 followed by |: measure 1 :|
+    const seq011 = analyze(parse("\\clef treble \\time 4/4 \\partial 4 c'4 |: d'1 :|"));
+    const tl011 = buildPlaybackTimeline(seq011, { bpm: 120, expandRepeats: true });
+    expect(tl011.events.map((e) => e.midi)).toEqual([60, 62, 62]);
+    expect(tl011.events.map((e) => e.startSec)).toEqual([0, 0.5, 2.5]);
+    expect(tl011.totalDurationSec).toBeCloseTo(4.5, 6);
+
+    // expandRepeats: false -> [0, 1]
+    const tlNoRep = buildPlaybackTimeline(seq011, { bpm: 120, expandRepeats: false });
+    expect(tlNoRep.events.map((e) => e.midi)).toEqual([60, 62]);
+    expect(tlNoRep.totalDurationSec).toBeCloseTo(2.5, 6);
+
+    // [0, 1, 0, 1]: opening |: on measure 0
+    const seq0101 = analyze(parse("\\clef treble \\time 4/4 |: c'1 | d'1 :|"));
+    const tl0101 = buildPlaybackTimeline(seq0101, { bpm: 120, expandRepeats: true });
+    expect(tl0101.events.map((e) => e.midi)).toEqual([60, 62, 60, 62]);
+
+    // [0, 0, 1, 1]: double repeat :|: between measures 0 and 1
+    const seq0011 = analyze(parse("\\clef treble \\time 4/4 c'1 :|: d'1 :|"));
+    const tl0011 = buildPlaybackTimeline(seq0011, { bpm: 120, expandRepeats: true });
+    expect(tl0011.events.map((e) => e.midi)).toEqual([60, 60, 62, 62]);
+  });
 });

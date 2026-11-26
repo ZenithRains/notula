@@ -158,3 +158,18 @@ Cycle 1 针对安全边界、跨系统排版几何、教学数字低音与生态
 4. **试听防死循环与 Markdown / SVG / 构建管线加固（`AUD-01`、`AUD-02`、`ECO-01`、`PATH-01`、`PATH-02`）**：
    - `buildPlaybackTimeline` 使用以 `(occIdx, eventId, diatonicPitch, alter)` 为键的 `visited` 集合与 `orderedNotes.length + 1` 步数守卫彻底修复同小节多音延音链重复累加/循环问题，`bpm` 夹紧 `[10, 600]`、`volume` 夹紧 `[0.02, 1]`、反复展开上限 `512` 次。
    - Markdown 插件在 `fence` 与 `code_inline` 两条回退分支均应用 `escapeHtml` 并夹紧集成参数；SVG Emitter 夹紧渲染参数、转义 `'` 为 `&apos;` 且以 `fmt(n)` 防非有限值；`package.json` 的 `metrics:extract` 锁定先提取度量后提取矢量路径的正确顺序。
+
+---
+
+## 9. Codex Audit Pass #5 (Cycle 2 Debate) 已收敛设计不变量
+
+Cycle 2 聚焦传统记谱符号 `\time C` / `\time C|`、弱起小节 `\partial` 与反复时间轴闭环修复，核心收敛不变量如下：
+
+1. **传统拍号记法（`DSL-01`、`STAFF-04`、`IR-01`）**：
+   - `TimeSignatureSymbol = 'numeric' | 'common' | 'cut'`；`\time C` 解析为 `4/4`（`symbol: 'common'`），仅当 `|` 紧邻 `C`（`barTok.span.start.offset === cTok.span.end.offset`）时解析为 `2/2`（`symbol: 'cut'`）。`\time C |:`、`\time C| |:` 与 `\time C|:` 词法最长匹配切分零歧义。
+   - `buildPreamble` 与 `buildSynchronizedPreamble` 统一使用 `BRAVURA_METRICS` 的 `timeSigCommon`（`width = 1.676 sp`）与 `timeSigCutCommon`（`width = 1.672 sp`），垂直居中于 `y = 0`、水平墨迹居中于 `slotCenter` 并计入同步前导总宽。
+2. **弱起小节与末尾对齐符杠（`DSL-02`、`IR-05`、`BEAM-01`）**：
+   - `\partial <dur>` 严格校验显式 `baseDen ∈ {1,2,4,8,16,32}` 与最多 2 附点（非法/缺失报 `PARSE_INVALID_PARTIAL_DURATION` 且不生成 AST 节点）；IR 层限制仅位于第 0 小节首音符前且不在 `\cadenzaOn` 内（`IR_PARTIAL_NOT_AT_START`、`IR_DUPLICATE_PARTIAL`、`IR_PARTIAL_IN_CADENZA`），并将 `0 < partialCap < measureTime.measureCapacity` 延迟至首个事件/小节线/EOF 时按当前拍号校验（`IR_INVALID_PARTIAL`），支持 `\partial 4 \time 3/4` 顺序；跨谱表第 0 小节有效容量不一致报 `IR_STAFF_PARTIAL_MISMATCH`。
+   - 第 0 弱起小节记录 `isPartial: true` 与 `capacityOverride: partialCap`；`computeMeasureBeams` 对非华彩音符应用 `beatOffset = measureCapacity - partialCapacity` 末尾对齐分拍而不改写 `ev.beatStart`（如 `\time 4/4 \partial 4. d'8 e'8 f'8 |` 成组为 `d'8` + `[e'8 f'8]`）；空弱起小节回退（`systems.ts` / `timeline.ts`）统一采用 `capacityOverride ?? time.measureCapacity`。
+3. **反复时间轴精确跳转（`AUD-01`）**：
+   - `buildMeasureOrder` 区分曲首开反复（`m.openingBarline === '|:'` -> `repeatStart = i`）与小节末尾开反复（`m.barline === '|:'` -> 入列后设 `repeatStart = i + 1`），且 `:|:` 仅在第二遍（`repeated.has(i)`）更新 `repeatStart = i + 1`，正确输出 `[0, 1, 1]`、`[0, 1, 0, 1]` 与 `[0, 0, 1, 1]`。

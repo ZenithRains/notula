@@ -79,6 +79,33 @@ function layoutTimeNumber(
   return { glyphs, inkMinX, inkMaxX };
 }
 
+interface TimeSigRow {
+  readonly glyphs: GlyphBox[];
+  readonly inkMinX: number;
+  readonly inkMaxX: number;
+}
+
+function layoutTimeSignature(
+  time: TimeSignatureIR,
+  metrics: SmuflMetrics
+): { rows: TimeSigRow[]; slotW: number } {
+  if (time.symbol === 'common' || time.symbol === 'cut') {
+    const gName: SmuflGlyphName =
+      time.symbol === 'common' ? 'timeSigCommon' : 'timeSigCutCommon';
+    const gm = metrics.glyphs[gName];
+    const g = makeGlyphBox(gName, -gm.bBoxSW[0], 0, 'timeSig', metrics);
+    return {
+      rows: [{ glyphs: [g], inkMinX: g.bbox.minX, inkMaxX: g.bbox.maxX }],
+      slotW: gm.width,
+    };
+  }
+  const top = layoutTimeNumber(time.numerator, 1.0, metrics);
+  const bot = layoutTimeNumber(time.denominator, -1.0, metrics);
+  const topW = top.inkMaxX - top.inkMinX;
+  const botW = bot.inkMaxX - bot.inkMinX;
+  return { rows: [top, bot], slotW: Math.max(topW, botW) };
+}
+
 export function buildPreamble(
   clef: ClefName,
   key: KeySignatureIR,
@@ -133,25 +160,16 @@ export function buildPreamble(
     if (hasPlacedAny) {
       cursorX += PREAMBLE_CONSTANTS.toTimeSigGap;
     }
-    const top = layoutTimeNumber(time.numerator, 1.0, metrics);
-    const bot = layoutTimeNumber(time.denominator, -1.0, metrics);
-    const topW = top.inkMaxX - top.inkMinX;
-    const botW = bot.inkMaxX - bot.inkMinX;
-    const slotW = Math.max(topW, botW);
-    const slotCenter = cursorX + slotW / 2;
+    const ts = layoutTimeSignature(time, metrics);
+    const slotCenter = cursorX + ts.slotW / 2;
 
-    const topShift = slotCenter - (top.inkMinX + top.inkMaxX) / 2;
-    const botShift = slotCenter - (bot.inkMinX + bot.inkMaxX) / 2;
-
-    for (const g of top.glyphs) {
-      const placed = makeGlyphBox(g.glyphName, g.x + topShift, g.y, 'timeSig', metrics);
-      items.push(placed);
-      rightEdgeX = Math.max(rightEdgeX, placed.bbox.maxX);
-    }
-    for (const g of bot.glyphs) {
-      const placed = makeGlyphBox(g.glyphName, g.x + botShift, g.y, 'timeSig', metrics);
-      items.push(placed);
-      rightEdgeX = Math.max(rightEdgeX, placed.bbox.maxX);
+    for (const row of ts.rows) {
+      const shift = slotCenter - (row.inkMinX + row.inkMaxX) / 2;
+      for (const g of row.glyphs) {
+        const placed = makeGlyphBox(g.glyphName, g.x + shift, g.y, 'timeSig', metrics);
+        items.push(placed);
+        rightEdgeX = Math.max(rightEdgeX, placed.bbox.maxX);
+      }
     }
   }
 
@@ -240,14 +258,9 @@ export function buildSynchronizedPreamble(
     if (hasPlacedAny) {
       cursorX += PREAMBLE_CONSTANTS.toTimeSigGap;
     }
-    const perStaffTime = inputs.map((inp) => {
-      if (!inp.showTime) return null;
-      const top = layoutTimeNumber(inp.time.numerator, 1.0, metrics);
-      const bot = layoutTimeNumber(inp.time.denominator, -1.0, metrics);
-      const topW = top.inkMaxX - top.inkMinX;
-      const botW = bot.inkMaxX - bot.inkMinX;
-      return { top, bot, slotW: Math.max(topW, botW) };
-    });
+    const perStaffTime = inputs.map((inp) =>
+      inp.showTime ? layoutTimeSignature(inp.time, metrics) : null
+    );
 
     const maxSlotW = Math.max(...perStaffTime.map((t) => t?.slotW ?? 0));
     const slotCenter = cursorX + maxSlotW / 2;
@@ -255,17 +268,13 @@ export function buildSynchronizedPreamble(
     for (let s = 0; s < n; s++) {
       const t = perStaffTime[s];
       if (!t) continue;
-      const topShift = slotCenter - (t.top.inkMinX + t.top.inkMaxX) / 2;
-      const botShift = slotCenter - (t.bot.inkMinX + t.bot.inkMaxX) / 2;
-      for (const g of t.top.glyphs) {
-        const placed = makeGlyphBox(g.glyphName, g.x + topShift, g.y, 'timeSig', metrics);
-        perStaffItems[s]!.push(placed);
-        rightEdgeX = Math.max(rightEdgeX, placed.bbox.maxX);
-      }
-      for (const g of t.bot.glyphs) {
-        const placed = makeGlyphBox(g.glyphName, g.x + botShift, g.y, 'timeSig', metrics);
-        perStaffItems[s]!.push(placed);
-        rightEdgeX = Math.max(rightEdgeX, placed.bbox.maxX);
+      for (const row of t.rows) {
+        const shift = slotCenter - (row.inkMinX + row.inkMaxX) / 2;
+        for (const g of row.glyphs) {
+          const placed = makeGlyphBox(g.glyphName, g.x + shift, g.y, 'timeSig', metrics);
+          perStaffItems[s]!.push(placed);
+          rightEdgeX = Math.max(rightEdgeX, placed.bbox.maxX);
+        }
       }
     }
   }

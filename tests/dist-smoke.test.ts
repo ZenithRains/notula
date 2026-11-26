@@ -1,0 +1,310 @@
+import { describe, expect, it } from 'vitest';
+
+interface NodeFsLike {
+  existsSync(path: string): boolean;
+  readdirSync(path: string): string[];
+  readFileSync(path: string, encoding: 'utf8'): string;
+  readFileSync(path: string): Uint8Array;
+}
+
+interface NodePathLike {
+  dirname(p: string): string;
+  resolve(...paths: string[]): string;
+}
+
+interface NodeUrlLike {
+  fileURLToPath(url: string): string;
+  pathToFileURL(path: string): { href: string };
+}
+
+interface NodeZlibLike {
+  gzipSync(buf: Uint8Array): Uint8Array;
+}
+
+const fs = (await import('node:fs' as string)) as NodeFsLike;
+const path = (await import('node:path' as string)) as NodePathLike;
+const url = (await import('node:url' as string)) as NodeUrlLike;
+const zlib = (await import('node:zlib' as string)) as NodeZlibLike;
+
+const ROOT_DIR = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..');
+const DIST_LIB_DIR = path.resolve(ROOT_DIR, 'dist-lib');
+const ENTRY_INDEX = path.resolve(DIST_LIB_DIR, 'index.js');
+const ENTRY_AUDIO = path.resolve(DIST_LIB_DIR, 'audio.js');
+const ENTRY_INTEGRATIONS = path.resolve(DIST_LIB_DIR, 'integrations.js');
+
+const HAS_DIST_DIR = fs.existsSync(DIST_LIB_DIR);
+
+function parseStaticSpecifiers(jsCode: string): string[] {
+  const specs: string[] = [];
+  const re = /\b(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*['"]([^'"]+)['"]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(jsCode)) !== null) {
+    const spec = m[1] ?? m[2];
+    if (spec) specs.push(spec);
+  }
+  return specs;
+}
+
+function collectReachableFiles(entryPath: string): string[] {
+  const visited = new Set<string>();
+  const queue = [path.resolve(entryPath)];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (visited.has(cur)) continue;
+    expect(fs.existsSync(cur)).toBe(true);
+    visited.add(cur);
+    const code = fs.readFileSync(cur, 'utf8');
+    for (const spec of parseStaticSpecifiers(code)) {
+      if (spec.startsWith('.')) {
+        queue.push(path.resolve(path.dirname(cur), spec));
+      }
+    }
+  }
+  return Array.from(visited);
+}
+
+describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benchmark', () => {
+  it('breaks circular index<->integrations dependency and isolates audio bundle graph & sourcemaps', () => {
+    expect(fs.existsSync(ENTRY_INDEX)).toBe(true);
+    expect(fs.existsSync(ENTRY_AUDIO)).toBe(true);
+    expect(fs.existsSync(ENTRY_INTEGRATIONS)).toBe(true);
+    const integrationsClosure = collectReachableFiles(ENTRY_INTEGRATIONS);
+    expect(integrationsClosure).not.toContain(ENTRY_INDEX);
+
+    const audioClosure = collectReachableFiles(ENTRY_AUDIO);
+    expect(audioClosure.length).toBeGreaterThanOrEqual(1);
+    for (const file of audioClosure) {
+      expect(file).not.toBe(ENTRY_INDEX);
+      expect(file).not.toBe(ENTRY_INTEGRATIONS);
+      const mapPath = `${file}.map`;
+      expect(fs.existsSync(mapPath)).toBe(true);
+      const map = JSON.parse(fs.readFileSync(mapPath, 'utf8')) as { sources?: string[] };
+      const sources = map.sources ?? [];
+      for (const src of sources) {
+        expect(src).not.toMatch(/src\/layout\//);
+        expect(src).not.toMatch(/bravura-glyph-paths/);
+        expect(src).not.toMatch(/src\/integrations\//);
+        expect(src).not.toMatch(/src\/micro\//);
+        expect(src).not.toMatch(/src\/svg\//);
+        expect(src).not.toMatch(/src\/render\.ts$/);
+      }
+    }
+  });
+
+  it('enforces raw and gzip bundle size ceilings across dist-lib entries', () => {
+    const measureClosure = (files: string[]) => {
+      let raw = 0;
+      let gz = 0;
+      for (const f of files) {
+        const buf = fs.readFileSync(f);
+        raw += buf.byteLength;
+        gz += zlib.gzipSync(buf).byteLength;
+      }
+      return { raw, gz };
+    };
+
+    const audioSize = measureClosure(collectReachableFiles(ENTRY_AUDIO));
+    expect(audioSize.raw).toBeLessThanOrEqual(120 * 1024);
+    expect(audioSize.gz).toBeLessThanOrEqual(35 * 1024);
+
+    const integrationsSize = measureClosure(collectReachableFiles(ENTRY_INTEGRATIONS));
+    expect(integrationsSize.raw).toBeLessThanOrEqual(320 * 1024);
+    expect(integrationsSize.gz).toBeLessThanOrEqual(95 * 1024);
+
+    const indexSize = measureClosure(collectReachableFiles(ENTRY_INDEX));
+    expect(indexSize.raw).toBeLessThanOrEqual(350 * 1024);
+    expect(indexSize.gz).toBeLessThanOrEqual(105 * 1024);
+
+    const allJsFiles = fs
+      .readdirSync(DIST_LIB_DIR)
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => path.resolve(DIST_LIB_DIR, f));
+    const totalSize = measureClosure(allJsFiles);
+    expect(totalSize.raw).toBeLessThanOrEqual(360 * 1024);
+    expect(totalSize.gz).toBeLessThanOrEqual(110 * 1024);
+  });
+
+  it('runs runtime HAST, markdown-it, audio, Obsidian, and 16-bar Grand Staff reflow benchmark (< 250 ms) on dist-lib', async () => {
+    const distIndex = (await import(url.pathToFileURL(ENTRY_INDEX).href)) as typeof import('../src/index.js');
+    const distIntegrations = (await import(
+      url.pathToFileURL(ENTRY_INTEGRATIONS).href
+    )) as typeof import('../src/integrations/index.js');
+    const distAudio = (await import(url.pathToFileURL(ENTRY_AUDIO).href)) as typeof import('../src/audio/index.js');
+
+    // HAST & markdown-it smoke
+    const rehype = distIntegrations.createRehypeNotulaPlugin({ standalone: true })();
+    const hastOut = rehype({
+      type: 'root',
+      children: [
+        {
+          type: 'element',
+          tagName: 'pre',
+          children: [
+            {
+              type: 'element',
+              tagName: 'code',
+              properties: { className: ['language-notula'] },
+              data: { meta: 'compact maxWidth=48' },
+              children: [{ type: 'text', value: "\\clef treble c'4 d'4 |." }],
+            },
+          ],
+        },
+        {
+          type: 'element',
+          tagName: 'code',
+          children: [{ type: 'text', value: 'notula:F# \\note 4' }],
+        },
+      ],
+    });
+    expect(hastOut.children?.[0]?.type).toBe('element');
+    expect(hastOut.children?.[0]?.tagName).toBe('div');
+    expect(hastOut.children?.[0]?.children?.[0]?.tagName).toBe('svg');
+    expect(hastOut.children?.[1]?.type).toBe('element');
+    expect(hastOut.children?.[1]?.tagName).toBe('span');
+    expect(hastOut.children?.[1]?.children?.[0]?.tagName).toBe('svg');
+
+    const md = { renderer: { rules: {} as Record<string, (...args: unknown[]) => string> } };
+    distIntegrations.notulaMarkdownItPlugin(md as never, { standalone: true });
+    const mdHtml = md.renderer.rules.fence!([{ info: 'notula', content: "\\clef treble c'4 |." }], 0);
+    expect(mdHtml).toContain('<div class="notula-block"><svg');
+
+    // Audio smoke
+    expect(distAudio.midiToFrequency(69)).toBeCloseTo(440, 6);
+    const compiled = distIndex.compile("\\clef treble c'4 d'4 e'4 f'4 |.", { standalone: true });
+    const tl = distAudio.buildPlaybackTimeline(compiled.ir, { bpm: 120 });
+    expect(tl.events.length).toBe(4);
+    expect(distIndex.emitSvgHast(compiled.layout, { standalone: true }).tagName).toBe('svg');
+    expect(distIndex.compileMicroHast('Bb \\note 8', { standalone: true }).tagName).toBe('svg');
+
+    // Obsidian plugin smoke (per-block child cleanup + stage-only resize preserving Play/Stop button)
+    const obsidianEntry = '../examples/obsidian-plugin/main.js';
+    const { default: NotulaObsidianPlugin } = (await import(obsidianEntry)) as {
+      default: new () => {
+        onload(plugin: {
+          registerMarkdownCodeBlockProcessor(
+            lang: string,
+            handler: (
+              source: string,
+              el: HTMLElement,
+              ctx: { addChild(c: { onunload(): void }): void }
+            ) => void
+          ): void;
+        }): void;
+        onunload(): void;
+      };
+    };
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    interface MockEl {
+      className: string;
+      textContent: string;
+      type: string;
+      innerHTML: string;
+      clientWidth: number;
+      style: { cssText: string };
+      children: MockEl[];
+      listeners: Record<string, () => void>;
+      appendChild: (c: MockEl) => MockEl;
+      addEventListener: (ev: string, fn: () => void) => void;
+      empty: () => void;
+    }
+    const makeMockEl = (clientWidth = 600): MockEl => {
+      const el: MockEl = {
+        className: '',
+        textContent: '',
+        type: '',
+        innerHTML: '',
+        clientWidth,
+        style: { cssText: '' },
+        children: [],
+        listeners: {},
+        appendChild(c: MockEl) {
+          el.children.push(c);
+          return c;
+        },
+        addEventListener(ev: string, fn: () => void) {
+          el.listeners[ev] = fn;
+        },
+        empty() {
+          el.children = [];
+        },
+      };
+      return el;
+    };
+    const obsRecords: Array<{
+      cb: (entries: Array<{ contentRect: { width: number } }>) => void;
+      disconnected: boolean;
+    }> = [];
+    (globalThis as { document: unknown }).document = {
+      createElement: () => makeMockEl(),
+    };
+    (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
+      private rec: (typeof obsRecords)[number];
+      constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
+        this.rec = { cb, disconnected: false };
+        obsRecords.push(this.rec);
+      }
+      observe() {}
+      disconnect() {
+        this.rec.disconnected = true;
+      }
+    };
+    try {
+      const obsPlugin = new NotulaObsidianPlugin();
+      let registeredHandler:
+        | ((source: string, el: HTMLElement, ctx: { addChild(c: { onunload(): void }): void }) => void)
+        | null = null;
+      obsPlugin.onload({
+        registerMarkdownCodeBlockProcessor(_lang, handler) {
+          registeredHandler = handler as typeof registeredHandler;
+        },
+      });
+      const blockEl = makeMockEl(600);
+      const childrenAdded: Array<{ load(): void; unload(): void; onunload(): void }> = [];
+      registeredHandler!("\\clef treble c'4 d'4 e'4 f'4 |.", blockEl as unknown as HTMLElement, {
+        addChild(c) {
+          childrenAdded.push(c as (typeof childrenAdded)[number]);
+        },
+      });
+      expect(childrenAdded.length).toBe(1);
+      expect(typeof childrenAdded[0]!.load).toBe('function');
+      expect(typeof childrenAdded[0]!.unload).toBe('function');
+      childrenAdded[0]!.load();
+      expect(obsRecords.length).toBe(1);
+      const wrap = blockEl.children[0]!;
+      const toolbar = wrap.children[0]!;
+      const playBtn = toolbar.children[0]!;
+      const stage = wrap.children[1]!;
+      const initialSvg = stage.innerHTML;
+      expect(initialSvg).toContain('<svg');
+      playBtn.textContent = 'Stop';
+      obsRecords[0]!.cb([{ contentRect: { width: 360 } }]);
+      expect(stage.innerHTML).not.toBe(initialSvg);
+      expect(playBtn.textContent).toBe('Stop');
+      childrenAdded[0]!.unload();
+      expect(obsRecords[0]!.disconnected).toBe(true);
+      obsPlugin.onunload();
+    } finally {
+      (globalThis as { document?: unknown }).document = origDocument;
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
+    }
+
+    // 16-bar Grand Staff reflow benchmark (< 250 ms)
+    const rhBar = "c'8( d'8 e'8 f'8) g'4 <e' g'>4";
+    const lhBar = 'c4 g4 <c g>2';
+    const rh = Array.from({ length: 16 }, () => rhBar).join(' | ');
+    const lh = Array.from({ length: 16 }, () => lhBar).join(' | ');
+    const grand16 = `\\grandStaff {\n  \\staff { \\clef treble \\time 4/4 ${rh} |. }\n  \\staff { \\clef bass \\time 4/4 ${lh} |. }\n}`;
+
+    const t0 = performance.now();
+    const pass1 = distIndex.compile(grand16, { maxWidth: 68, standalone: true });
+    const pass2 = distIndex.compile(grand16, { maxWidth: 46, standalone: true });
+    const elapsedMs = performance.now() - t0;
+
+    expect(pass1.layout.systems?.length).toBeGreaterThanOrEqual(2);
+    expect(pass2.layout.systems?.length).toBeGreaterThan(pass1.layout.systems!.length);
+    expect(pass2.svg).toContain('<svg');
+    expect(elapsedMs).toBeLessThan(250);
+  });
+});

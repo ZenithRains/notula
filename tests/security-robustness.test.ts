@@ -371,10 +371,33 @@ describe('Security & Robustness Guards', () => {
           },
         ],
       });
-      const rawVal = out.children?.[0]?.value ?? '';
-      expect(rawVal).toContain('<svg');
-      expect(rawVal).not.toContain('NaN');
-      expect(rawVal).not.toContain('Infinity');
+      const blockNode = out.children?.[0];
+      expect(blockNode?.type).toBe('element');
+      expect(blockNode?.tagName).toBe('div');
+      const svgNode = blockNode?.children?.[0];
+      expect(svgNode?.type).toBe('element');
+      expect(svgNode?.tagName).toBe('svg');
+      const inspectHastNode = (node: NonNullable<typeof svgNode>): void => {
+        if (node.value !== undefined) {
+          expect(node.value).not.toMatch(/NaN|Infinity/);
+        }
+        for (const v of Object.values(node.properties ?? {})) {
+          if (typeof v === 'number') {
+            expect(Number.isFinite(v)).toBe(true);
+          } else if (Array.isArray(v)) {
+            for (const item of v) {
+              if (typeof item === 'number') expect(Number.isFinite(item)).toBe(true);
+              expect(String(item)).not.toMatch(/NaN|Infinity/);
+            }
+          } else if (v !== undefined && v !== null) {
+            expect(String(v)).not.toMatch(/NaN|Infinity/);
+          }
+        }
+        for (const ch of node.children ?? []) {
+          inspectHastNode(ch);
+        }
+      };
+      if (svgNode) inspectHastNode(svgNode);
     });
   });
 

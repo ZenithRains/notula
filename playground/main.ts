@@ -111,6 +111,23 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 }
 `,
   },
+  {
+    label: '12. Pickup (\\partial), Cut Time (C|) & Repeat',
+    code: `% Cut time (C|), dotted-quarter pickup (\\partial 4.), 2 voices, Grand Staff, repeat & Roman numerals
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key g \\major \\time C| \\partial 4.
+    \\relative c'' {
+      d8 e8 fis8 |: << { g4 b4 d2 | e4 c4 a2 } \\\\ { b,4 d4 g2 | g4 e4 fis2 } >> :| g1 |.
+    }
+  }
+  \\staff {
+    \\clef bass \\key g \\major \\time C| \\partial 4.
+    r4. |: g,4_"I" g4_"I" b2_"I^6" | c4_"IV" a,4_"ii" d2_"V" :| g,1_"I" |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

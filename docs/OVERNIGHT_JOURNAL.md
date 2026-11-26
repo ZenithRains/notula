@@ -34,3 +34,30 @@
   - Preset 9（`step_4_shot_1.png`）：`V^6_5/V` 与行内正文 `6/5` 上下分明无粘连，行高稳定；
   - Preset 10 Standalone Paths（`step_8_shot_1.png`）：65 个字形全部无字体 `<path>` 渲染，`ii^6_5` 清晰均衡；
   - Preset 11 响应式折行（`step_10_shot_1.png`、`final_step_12.png`）：System 2 m.5 入行延音线与圆滑线起点稳健让出 `#` 调号 `>= 0.45 sp`，System 1 m.4 传出曲线整齐收尾于小节线前。
+
+---
+
+## Cycle 2 — 结构化 HAST 集成、无环 `dist-lib` 拆包、`C`/`C|` 拍号与 `\partial` 弱起小节闭环
+
+- **时间**：`2026-11-26 23:20 – 2026-11-27 00:01 CST`
+- **基线版本**：`7553611`（Cycle 1，16 文件 / 100 tests 全绿）
+- **本地提交**：`feat(cycle-2): structured HAST rehype, acyclic dist-lib, common/cut time, and partial pickups`
+
+### 1. Phase A 实证体检 & Phase B 双 AI 辩论要点
+- **双 AI 辩论定案（两轮收敛）**：
+  - **支柱一（生态与体积正交闭环）**：抽出 `src/render.ts` 彻底切断 `src/index.ts <-> src/integrations/markdown.ts` 循环依赖；`src/svg/emitter.ts` 与 `src/micro/micro.ts` 统一基于共享原始 `SvgElementNode` 与严格 `HastElementNode` 构建 `emitSvgHast` / `compileMicroHast`，使 `createRehypeNotulaPlugin` 零 Notula `raw` 节点输出（严格遵循 `property-information` SVG 属性名映射）；`renderNotulaInElement` 升级为单 `ResizeObserver` 按块级量化宽度去重重排；`examples/obsidian-plugin/main.ts` 补齐 `load`/`unload` 生命周期清理。
+  - **支柱二（音乐表达力高频刚需）**：新增 `\time C`（4/4 `timeSigCommon`）与 `\time C|`（2/2 `timeSigCutCommon`，相邻 `|` 词法消除与 `|:` 歧义）及在多谱表同步前奏中按真实墨迹宽居中于第 3 线 `y = 0`；完整支持 `\partial <dur>` 弱起小节（含延迟至活跃拍号核验、Gould 末端对齐符杠切分、复调继承与拒收同步、大谱表一致度告警、`systems.ts` 空小节占位与试听时长尊重）；同步修复 `src/audio/timeline.ts` `buildMeasureOrder` 中 `|:` 与 `:|:` 的反复起止边界。
+  - **排期边界**：奏法记号与力度记号（Cycle 3）、`AudioContext` 时钟实时跟随高亮（Cycle 4）纳入后续专属轮次全链路闭环交付。
+
+### 2. Phase C Swarm 落地清单（2 个互斥所有权 Worker + Coordinator 收尾）
+- `eco-hast`：`src/render.ts`、`src/index.ts`、`src/svg/emitter.ts`、`src/micro/micro.ts`、`src/integrations/markdown.ts`、`examples/obsidian-plugin/main.ts`、`spec/10`、`spec/13`、`tests/integrations.test.ts`、`tests/security-robustness.test.ts`、`tests/dist-smoke.test.ts`。
+- `time-partial`：`src/dsl/ast.ts`、`src/dsl/parser.ts`、`src/ir/types.ts`、`src/ir/analyze.ts`、`src/layout/staff.ts`、`src/layout/systems.ts`、`src/audio/timeline.ts`、`playground/main.ts`（新增 **Preset 12**）、`spec/01`、`spec/02`、`spec/05`、`spec/REVIEW_CHECKLIST.md`、`tests/partial-common-time.test.ts`、`tests/dsl-ir.test.ts`、`tests/beaming.test.ts`、`tests/audio-timeline.test.ts`。
+
+### 3. Phase D 对抗审查、包体验证与真机验收闭环
+- **Codex 对抗审查闭环**：
+  - **Review #1**：`0 P0 / 4 P1 / 5 P2`（修正 Obsidian `load()` 接口、`<< ... >>` 内禁用 `\partial`、`prefixEvents` 进入复调继承与空 `<< {} \\ {} >>` 保留、`bar:` 孤立小节线不误触发弱起核验、`HastElementNode` 与 `strokeDashArray` 严格化等）。
+  - **Review #2 & Review #3 (`task-1349`)**：陆续深挖出空 `<< {} \\ {} >>` 在 `\time` 前被 EOF `resolvePendingPartial` 误报错、v1/v2 分支或含 `prefixEvents` 分支拒收 `\partial` 时仍残留 `isPartial`/`capacityOverride`、复调合并重算 `v1Beams` 丢失分支 `cadenzaEventIds` 以及 `dist-smoke.test.ts` 半残构建静默跳过等问题，全部逐一修补并补充 10 组边界回归断言。
+  - **Codex 终审 (`task-1386`)**：**`0 P0 / 0 P1 / 0 P2 — Verdict PASS`**。
+- **硬门禁与 `dist-lib` 实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测从 **16 文件 100 tests** 增至 **18 文件 115 tests（115/115 passing）**；`dist-lib/integrations.js` (`0.24 kB`) 与 `dist-lib/audio.js` (`9.31 kB` / `3.35 kB` gzip) 彻底零循环且与布局/SVG/字形路径隔离（`tests/dist-smoke.test.ts` 实测通过）。
+- **真机浏览器实拍（`http://localhost:5179`，Preset 12，1280×960，0 console errors，Play/Stop 正常）**：
+  - Font 模式（`step_6_shot_1.png`）与 Standalone Paths 模式（`step_8_shot_1.png`）：40 个独立 `<path>` 字形渲染，上下大谱表 2 个 `timeSigCutCommon` 精准居中于第 3 线且纵向对齐，弱起三连八 `d8 e8 fis8` 符杠整齐、`|:` / `:|` 反复与罗马数字分析无碰撞。

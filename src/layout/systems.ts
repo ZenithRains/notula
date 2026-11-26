@@ -130,7 +130,7 @@ function measureEndFromEvents(m: MeasureIR): Rational {
       }
     }
   }
-  return maxEnd.num > 0 ? maxEnd : m.time.measureCapacity;
+  return maxEnd.num > 0 ? maxEnd : (m.capacityOverride ?? m.time.measureCapacity);
 }
 
 function buildPreparedStaves(

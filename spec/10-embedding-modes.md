@@ -18,7 +18,7 @@
 
 ### `EMB-01` `Display Block` 块级主力模式 `[STANDARD]`
 - **出处**：KaTeX `displayMode: true` 对标设计。
-- **定义**：沿用 `spec/00`–`spec/09` 全部默认常量（`paddingX = 1.2 sp`, `paddingY = 1.5 sp`, `pxPerSp = 10`），默认以块级容器展示 1–16 小节谱例。
+- **定义**：沿用 `spec/00`–`spec/09` 全部默认常量（`paddingX = 1.2 sp`, `paddingY = 1.5 sp`, `pxPerSp = 10`），默认以块级容器展示 1–16 小节谱例。`emitSvg` 与 `emitSvgHast` 共享内部 `SvgElementNode` 模型，分别输出单次 XML 转义的 SVG 字符串或无 `type: 'raw'` 的标准 HAST `element` 节点。
 
 ### `EMB-02` `Compact-Inline` 紧凑行内微谱例 `[STANDARD]` / `[VERIFY-BOOK]`
 - **出处**：乐理教材行内小谱例排版惯例。
@@ -41,7 +41,8 @@
 ### `EMB-03` `Micro-Inline` 无五线谱符号微引擎（`1.2–1.6 em` 行高锁定）`[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
 - **出处**：`spec/smufl-mvp-metrics.json`（`metNoteWhole`..`metNote32ndUp`、`metAugmentationDot`、`restWhole`..`rest32nd`、`accidental*`、`figbass0..9`、`figbassSharp/Flat/Natural`）。
 - **对外 API**：
-  - `renderMicroToString(expr: string, options?: MicroRenderOptions): string`（或 `compile(expr, { mode: 'micro' })`）。
+  - `renderMicroToString(expr: string, options?: MicroRenderOptions): string`、`compileMicroHast(expr: string, options?: MicroRenderOptions): HastNode`（或 `compile(expr, { mode: 'micro' })`）。
+  - `compileMicro` 与 `compileMicroHast` 共享 `svg/emitter` 的 `SvgElementNode` -> `serializeSvgNode` / `svgNodeToHast` 管线：SVG 字符串仅执行一次 XML 转义，HAST 输出标准 `{ type: 'element', tagName, properties, children }`（保留未转义文本子节点 `{ type: 'text', value }` 与标准 SVG HAST 属性映射，绝不产生 `type: 'raw'` 或双重转义）。
 - **核心微语法（独立入口、保留大小写、空白仅在引号外分隔微项）**：
   1. **音名 + 临时记号 / 独立临时记号（严格区分大小写）**：
      - 音名变音：`[A-G](#|##|x|b|bb|n)?`（如 `F#` 为 F 升、`Bb` 为 B 降、`C##` 为重升 C、`Ebb` 为重降 E、`Bn` 为还原 B、裸 `B` 为音名 B）；

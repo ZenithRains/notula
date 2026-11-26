@@ -544,12 +544,41 @@ export function parse(source: string): AstDocument {
       }
 
       case 'time': {
-        const numTok = peek();
+        const firstTok = peek();
+        if (firstTok.type === 'ident' && firstTok.value === 'C') {
+          const cTok = next() as Extract<Token, { type: 'ident' }>;
+          const maybeBar = peek();
+          if (
+            maybeBar.type === 'barline' &&
+            maybeBar.value === '|' &&
+            maybeBar.span.start.offset === cTok.span.end.offset
+          ) {
+            const barTok = next() as Extract<Token, { type: 'barline' }>;
+            out.push({
+              kind: 'time',
+              numerator: 2,
+              denominator: 2,
+              symbol: 'cut',
+              span: mergeSpan(cmd.span, barTok.span),
+            });
+          } else {
+            out.push({
+              kind: 'time',
+              numerator: 4,
+              denominator: 4,
+              symbol: 'common',
+              span: mergeSpan(cmd.span, cTok.span),
+            });
+          }
+          break;
+        }
+
+        const numTok = firstTok;
         if (numTok.type !== 'int') {
           diagnostics.push({
             severity: 'error',
             code: 'PARSE_EXPECTED_TIME_NUM',
-            message: 'Expected positive integer numerator after \\time',
+            message: 'Expected positive integer numerator (or C / C|) after \\time',
             span: numTok.span,
           });
           break;
@@ -604,7 +633,57 @@ export function parse(source: string): AstDocument {
           kind: 'time',
           numerator: numTok.value,
           denominator: denTok.value,
+          symbol: 'numeric',
           span: mergeSpan(cmd.span, denTok.span),
+        });
+        break;
+      }
+
+      case 'partial': {
+        const durTok = peek();
+        if (durTok.type !== 'int') {
+          if (durTok.type === 'dots') {
+            next();
+          }
+          diagnostics.push({
+            severity: 'error',
+            code: 'PARSE_INVALID_PARTIAL_DURATION',
+            message:
+              'Expected explicit duration (1, 2, 4, 8, 16, 32 with optional . or ..) after \\partial',
+            span: durTok.type === 'eof' ? cmd.span : durTok.span,
+          });
+          break;
+        }
+        const intTok = next() as Extract<Token, { type: 'int' }>;
+        let dots: 0 | 1 | 2 = 0;
+        let endSpan = intTok.span;
+        let dotsInvalid = false;
+        if (peek().type === 'dots') {
+          const dotsTok = next() as Extract<Token, { type: 'dots' }>;
+          endSpan = dotsTok.span;
+          if (dotsTok.count > 2) {
+            dotsInvalid = true;
+          } else {
+            dots = dotsTok.count as 1 | 2;
+          }
+        }
+        if (!VALID_BASE_DENS.has(intTok.value) || dotsInvalid) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'PARSE_INVALID_PARTIAL_DURATION',
+            message: `Invalid \\partial duration "${intTok.raw}". Expected 1, 2, 4, 8, 16, or 32 with up to 2 dots`,
+            span: mergeSpan(intTok.span, endSpan),
+          });
+          break;
+        }
+        out.push({
+          kind: 'partial',
+          duration: {
+            baseDen: intTok.value as BaseDurationDen,
+            dots,
+            span: mergeSpan(intTok.span, endSpan),
+          },
+          span: mergeSpan(cmd.span, endSpan),
         });
         break;
       }

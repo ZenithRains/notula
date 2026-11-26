@@ -80,4 +80,24 @@ describe('DSL Lexer, Parser, and Music IR (DSL-01..03, IR-01..05)', () => {
       expect(flatAccs.map((g) => Math.round(g.y * 2))).toEqual([...KEY_FLAT_STEPS[clef]]);
     }
   });
+
+  it('parses \\time C and \\time C| into common/cut TimeSignatureIR and validates \\partial', () => {
+    const irC = analyze(parse('\\clef treble \\time C c\'1 |'));
+    expect(irC.diagnostics).toHaveLength(0);
+    expect(irC.measures[0]!.time.numerator).toBe(4);
+    expect(irC.measures[0]!.time.denominator).toBe(4);
+    expect(irC.measures[0]!.time.symbol).toBe('common');
+
+    const irCut = analyze(parse('\\clef treble \\time C| c\'1 |'));
+    expect(irCut.diagnostics).toHaveLength(0);
+    expect(irCut.measures[0]!.time.numerator).toBe(2);
+    expect(irCut.measures[0]!.time.denominator).toBe(2);
+    expect(irCut.measures[0]!.time.symbol).toBe('cut');
+
+    const irPartial = analyze(parse('\\clef treble \\partial 4 \\time 3/4 c\'4 | d\'2. |.'));
+    expect(irPartial.diagnostics).toHaveLength(0);
+    expect(irPartial.measures[0]!.isPartial).toBe(true);
+    expect(irPartial.measures[0]!.capacityOverride).toEqual({ num: 1, den: 4 });
+    expect(irPartial.measures[1]!.isPartial).toBeUndefined();
+  });
 });

@@ -1,8 +1,16 @@
 import { compile } from 'notula';
 import { NotulaPlayer } from 'notula/audio';
 
+interface MarkdownRenderChildLike {
+  readonly containerEl: HTMLElement;
+  load?(): void;
+  onload?(): void;
+  onunload(): void;
+  unload?(): void;
+}
+
 interface MarkdownPostProcessorContext {
-  addChild(child: unknown): void;
+  addChild(child: MarkdownRenderChildLike): void;
 }
 
 interface ObsidianPluginLike {
@@ -12,22 +20,28 @@ interface ObsidianPluginLike {
   ): void;
 }
 
+function quantizeObsidianWidth(rawW: number, pxPerSp: number): number {
+  return Math.floor(Math.max(28, rawW / pxPerSp - 2) * 2) / 2;
+}
+
 export default class NotulaObsidianPlugin {
   private readonly player = new NotulaPlayer();
+  private readonly observers = new Set<ResizeObserver>();
+  private readonly cleanups = new Set<() => void>();
 
   onload(plugin: ObsidianPluginLike): void {
-    plugin.registerMarkdownCodeBlockProcessor('notula', (source, el) => {
+    plugin.registerMarkdownCodeBlockProcessor('notula', (source, el, ctx) => {
       const pxPerSp = 12;
       const containerW = el.clientWidth > 0 ? el.clientWidth : 680;
-      const maxWidth = Math.max(28, containerW / pxPerSp - 2);
+      let lastMaxWidth = quantizeObsidianWidth(containerW, pxPerSp);
 
-      const res = compile(source, {
+      let res = compile(source, {
         pxPerSp,
-        maxWidth,
+        maxWidth: lastMaxWidth,
         standalone: true, // Zero-font pure SVG paths — works inside Obsidian sandbox cleanly
       });
 
-      el.empty?.();
+      (el as HTMLElement & { empty?: () => void }).empty?.();
       const wrap = document.createElement('div');
       wrap.className = 'notula-obsidian-block';
 
@@ -59,10 +73,61 @@ export default class NotulaObsidianPlugin {
       wrap.appendChild(toolbar);
       wrap.appendChild(stage);
       el.appendChild(wrap);
+
+      let observer: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          const rawW =
+            entry?.contentRect && Number.isFinite(entry.contentRect.width)
+              ? entry.contentRect.width
+              : el.clientWidth;
+          if (!Number.isFinite(rawW) || rawW <= 0) return;
+
+          const nextMaxWidth = quantizeObsidianWidth(rawW, pxPerSp);
+          if (nextMaxWidth === lastMaxWidth) return;
+          lastMaxWidth = nextMaxWidth;
+
+          res = compile(source, {
+            pxPerSp,
+            maxWidth: nextMaxWidth,
+            standalone: true,
+          });
+          stage.innerHTML = res.svg;
+        });
+        this.observers.add(observer);
+        observer.observe(el);
+      }
+
+      const cleanup = (): void => {
+        if (observer) {
+          observer.disconnect();
+          this.observers.delete(observer);
+          observer = null;
+        }
+        this.cleanups.delete(cleanup);
+      };
+      this.cleanups.add(cleanup);
+
+      ctx?.addChild?.({
+        containerEl: el,
+        load: cleanup ? () => {} : () => {},
+        onload: () => {},
+        onunload: cleanup,
+        unload: cleanup,
+      });
     });
   }
 
   onunload(): void {
     this.player.stop();
+    for (const cleanup of Array.from(this.cleanups)) {
+      cleanup();
+    }
+    for (const observer of Array.from(this.observers)) {
+      observer.disconnect();
+    }
+    this.observers.clear();
+    this.cleanups.clear();
   }
 }

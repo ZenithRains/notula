@@ -47,12 +47,12 @@ function buildMeasureOrder(measures: readonly MeasureIR[], expandRepeats: boolea
       repeatStart = i;
     }
     order.push(i);
+    if (m.barline === '|:') {
+      repeatStart = i + 1;
+    }
     if ((m.barline === ':|' || m.barline === ':|:') && !repeated.has(i)) {
       repeated.add(i);
       const jumpTarget = repeatStart;
-      if (m.barline === ':|:') {
-        repeatStart = i + 1;
-      }
       i = jumpTarget - 1;
       continue;
     }
@@ -110,8 +110,9 @@ export function buildPlaybackTimeline(
       measureDurationsRational.push(overflowed || approxMax > toNumber(maxEnd) ? null : maxEnd);
       return whole;
     }
-    measureDurationsRational.push(pm.time.measureCapacity);
-    return toNumber(pm.time.measureCapacity);
+    const fallbackCap = pm.capacityOverride ?? pm.time.measureCapacity;
+    measureDurationsRational.push(fallbackCap);
+    return toNumber(fallbackCap);
   });
 
   const occStartSec: number[] = [];
@@ -152,7 +153,7 @@ export function buildPlaybackTimeline(
       const mStart = occStartSec[occIdx]!;
       const mEndRat =
         measureDurationsRational[mIdx] === undefined
-          ? m.time.measureCapacity
+          ? (m.capacityOverride ?? m.time.measureCapacity)
           : measureDurationsRational[mIdx]!;
 
       for (const v of m.voices) {

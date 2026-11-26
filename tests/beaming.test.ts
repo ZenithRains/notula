@@ -82,4 +82,20 @@ describe('Beaming, Wedge Elimination, and Minimum Stems (BEAM-01..06)', () => {
       }
     }
   });
+
+  it('end-aligns pickup measure beaming in 4/4 and groups cut-time 2/2 by half-note beats', () => {
+    const pickupIr = analyze(parse("\\clef treble \\time 4/4 \\partial 4. d'8 e'8 f'8 | g'1 |."));
+    expect(pickupIr.diagnostics).toHaveLength(0);
+    const m0 = pickupIr.measures[0]!;
+    expect(m0.beamGroups).toHaveLength(1);
+    expect(m0.beamGroups[0]!.eventIds).toEqual([m0.events[1]!.id, m0.events[2]!.id]);
+    expect(m0.events[0]!.beatStart).toEqual({ num: 0, den: 1 });
+    expect(m0.events[1]!.beatStart).toEqual({ num: 1, den: 8 });
+    expect(m0.events[2]!.beatStart).toEqual({ num: 1, den: 4 });
+
+    const cutIr = analyze(parse("\\clef treble \\time C| \\partial 4. d'8 e'8 f'8 | g'1 |."));
+    expect(cutIr.diagnostics).toHaveLength(0);
+    expect(cutIr.measures[0]!.beamGroups).toHaveLength(1);
+    expect(cutIr.measures[0]!.beamGroups[0]!.eventIds).toHaveLength(3);
+  });
 });
