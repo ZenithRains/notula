@@ -1,3 +1,7 @@
+import {
+  BRAVURA_GLYPH_PATHS,
+  type GlyphPathMap,
+} from '../metrics/bravura-glyph-paths.js';
 import { BRAVURA_METRICS, type SmuflMetrics } from '../metrics/bravura-metrics.js';
 import type { LayoutTree, Point } from '../layout/types.js';
 
@@ -9,6 +13,8 @@ export interface SvgEmitOptions {
   readonly paddingY?: number; // in sp
   readonly debug?: boolean;
   readonly inline?: boolean;
+  readonly standalone?: boolean; // zero-font vector <path> output
+  readonly glyphPaths?: GlyphPathMap;
   readonly color?: string;
   readonly metrics?: SmuflMetrics;
 }
@@ -147,17 +153,31 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
   }
   parts.push('  </g>');
 
-  // Layer 4: SMuFL Glyphs
+  // Layer 4: SMuFL Glyphs (font <text> or zero-font standalone <path>)
+  const standalone = options.standalone ?? false;
+  const pathMap = options.glyphPaths ?? BRAVURA_GLYPH_PATHS;
+  const textFontFamily = standalone
+    ? "Georgia, 'Times New Roman', serif"
+    : "Academico, 'Century Schoolbook', Georgia, serif";
+
   parts.push(`  <g class="notula-glyphs" fill="${escapeXml(color)}">`);
   for (const item of tree.items) {
     if (item.kind !== 'glyph') continue;
-    const gm = metrics.glyphs[item.glyphName];
     const gx = toSvgX(item.x);
     const gy = toSvgY(item.y);
-    const fontSize = 4 * item.scale * pxPerSp;
-    parts.push(
-      `    <text class="notula-glyph notula-${item.role}" data-glyph="${item.glyphName}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fontSize)}"${hlAttrs(item.color, item.highlightTag, true)}>${gm.unicode}</text>`
-    );
+    if (standalone) {
+      const d = pathMap.paths[item.glyphName];
+      const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
+      parts.push(
+        `    <path class="notula-glyph notula-${item.role}" data-glyph="${item.glyphName}" transform="translate(${fmt(gx)},${fmt(gy)}) scale(${fmt(s)})" d="${d}"${hlAttrs(item.color, item.highlightTag, true)} />`
+      );
+    } else {
+      const gm = metrics.glyphs[item.glyphName];
+      const fontSize = 4 * item.scale * pxPerSp;
+      parts.push(
+        `    <text class="notula-glyph notula-${item.role}" data-glyph="${item.glyphName}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fontSize)}"${hlAttrs(item.color, item.highlightTag, true)}>${gm.unicode}</text>`
+      );
+    }
   }
   parts.push('  </g>');
 
@@ -172,7 +192,7 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
     const fontStyle = item.italic ? ' font-style="italic"' : '';
     const fontWeight = item.bold ? ' font-weight="700"' : '';
     parts.push(
-      `    <text class="notula-text notula-${item.role}" x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="${anchor}" font-family="Academico, 'Century Schoolbook', Georgia, serif" font-size="${fmt(fs)}"${fontStyle}${fontWeight}${hlAttrs(item.color, item.highlightTag, true)}>${escapeXml(item.text)}</text>`
+      `    <text class="notula-text notula-${item.role}" x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="${anchor}" font-family="${textFontFamily}" font-size="${fmt(fs)}"${fontStyle}${fontWeight}${hlAttrs(item.color, item.highlightTag, true)}>${escapeXml(item.text)}</text>`
     );
   }
   parts.push('  </g>');

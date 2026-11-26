@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BRAVURA_GLYPH_PATHS,
+  BRAVURA_METRICS,
+  renderMicroToString,
+  renderToString,
+} from '../src/index.js';
+
+describe('Phase 4: Zero-Font Standalone SVG Path Emission', () => {
+  it('contains valid extracted SVG paths for all 79 Bravura SMuFL glyphs', () => {
+    const names = Object.keys(BRAVURA_METRICS.glyphs);
+    expect(names).toHaveLength(79);
+    expect(BRAVURA_GLYPH_PATHS.unitsPerEm).toBe(1000);
+    expect(BRAVURA_GLYPH_PATHS.glyphCount).toBe(79);
+
+    for (const name of names) {
+      const d = BRAVURA_GLYPH_PATHS.paths[name as keyof typeof BRAVURA_GLYPH_PATHS.paths];
+      expect(typeof d).toBe('string');
+      expect(d.length).toBeGreaterThan(5);
+      expect(/^[Mm]/.test(d)).toBe(true);
+    }
+  });
+
+  it('renders Display Block and Grand Staff standalone SVGs without Bravura font references or DOM ids', () => {
+    const dsl = `
+      \\grandStaff {
+        \\staff { \\clef treble \\key g \\major \\time 3/4 d''4 \\hl leading { fis''8 } g''8 | e''2. |. }
+        \\staff { \\clef bass \\key g \\major \\time 3/4 g2 b4_"I" | c2. |. }
+      }
+    `;
+    const svg = renderToString(dsl, { standalone: true, pxPerSp: 12 });
+    expect(svg).not.toContain('font-family="Bravura');
+    expect(svg).not.toContain('<text class="notula-glyph');
+    expect(svg).not.toContain('<defs');
+    expect(svg).toContain('<path class="notula-glyph');
+    expect(svg).toContain('transform="translate(');
+    expect(svg).toContain('fill="#dc2626"');
+    expect(svg).toContain('data-hl="leading"');
+    expect(renderToString(dsl, { standalone: true, pxPerSp: 12 })).toBe(svg);
+  });
+
+  it('renders Compact-Inline and Micro-Inline standalone SVGs using zero-font vector paths', () => {
+    const compact = renderToString('\\clef treble <c\' e\' g\'>4', {
+      mode: 'compact',
+      sizeUnit: 'em',
+      standalone: true,
+    });
+    expect(compact).not.toContain('font-family="Bravura');
+    expect(compact).toContain('<path class="notula-glyph');
+
+    for (const expr of ['F#', '\\note 4.', '\\rn "V^6_5/V"', '\\fig "#6/4/3"']) {
+      const micro = renderMicroToString(expr, { standalone: true });
+      expect(micro).not.toContain('font-family="Bravura');
+      expect(micro).toContain('<path class="notula-glyph');
+      expect(micro).toContain('vertical-align:');
+    }
+  });
+});

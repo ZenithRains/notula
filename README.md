@@ -1,0 +1,63 @@
+# Notula
+
+**Notula** is a clean-room, MIT-licensed, zero-runtime-dependency **music snippet engraving engine** for the web, Markdown, music theory pedagogy, and AI documentation — inspired by KaTeX.
+
+- **Sync pure-function pipeline**: `DSL -> AST -> Music IR -> sp-unit LayoutTree -> SVG`
+- **3-Tier Embedding**: `Micro-Inline` (`1.2–1.6 em`), `Compact-Inline`, and responsive multi-system `Display Block` (`1–16+` measures)
+- **Pedagogical Highlighting & Analysis**: `\hl <role> { ... }`, partial-chord `@tag`, Roman numerals + figured bass (`_"V^6_5/V"`), fingerings (`-1..5`), and labels
+- **Polyphony & Grand Staff**: Two voices per staff (`<< { ... } \\ { ... } >>`), unison merging, collinear 2nds, SATB / piano Grand Staff with parametric curly brace
+- **Zero-Font Standalone SVG Export**: Embed pre-extracted Bravura 1.482 outlines directly as `<path>` (`standalone: true`) — zero `@font-face` or external CSS needed
+- **Web Audio Playback**: Built-in `NotulaPlayer` synthesizer with repeats, ties, grace notes, and multi-staff polyphony
+
+---
+
+## Quick Start
+
+```ts
+import { renderToString, compile } from 'notula';
+import { playScore } from 'notula/audio';
+
+// 1. Display Block (with zero-font standalone SVG paths)
+const svg = renderToString('\\clef treble \\key g \\major \\time 3/4 d\'\'4 g\'8( a\' b\' c\'\') | d\'\'4 g\'2 |.', {
+  pxPerSp: 12,
+  maxWidth: 60,
+  standalone: true,
+});
+
+// 2. Micro-Inline (1.2–1.6 em, safe in prose)
+const micro = renderToString('\\rn "V^6_5/V"', { mode: 'micro', standalone: true });
+
+// 3. Compact-Inline
+const compact = renderToString('\\clef treble <c\' e\' g\' b\'>4', {
+  mode: 'compact',
+  sizeUnit: 'em',
+  emPerSp: 0.25,
+  standalone: true,
+});
+
+// 4. Web Audio Playback
+const { ir } = compile('\\clef treble c\'4 e\' g\' c\'\'1 |.');
+playScore(ir, { bpm: 108 });
+```
+
+## Markdown / Rehype / Obsidian Integration
+
+```ts
+import { notulaMarkdownItPlugin, createRehypeNotulaPlugin, renderNotulaInElement } from 'notula/integrations';
+
+// markdown-it
+md.use(notulaMarkdownItPlugin, { standalone: true });
+
+// unified / rehype
+processor.use(createRehypeNotulaPlugin({ standalone: true }));
+
+// Browser auto-render with ResizeObserver wrapping
+const handle = renderNotulaInElement(document.body, { standalone: true, autoResize: true });
+```
+
+See [examples/obsidian-plugin/](file:///Users/catoarcus/Scores/examples/obsidian-plugin/README.md) for the Obsidian Markdown block integration.
+
+## License
+
+- Source code: **MIT** ([LICENSE](file:///Users/catoarcus/Scores/LICENSE))
+- SMuFL font & extracted glyph outlines (`Bravura` 1.482): **SIL OFL 1.1** ([THIRD_PARTY_NOTICES.md](file:///Users/catoarcus/Scores/THIRD_PARTY_NOTICES.md))

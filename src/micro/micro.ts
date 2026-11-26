@@ -6,11 +6,17 @@ import {
   type LayoutTree,
   type LineShape,
 } from '../layout/types.js';
+import {
+  BRAVURA_GLYPH_PATHS,
+  type GlyphPathMap,
+} from '../metrics/bravura-glyph-paths.js';
 import { BRAVURA_METRICS, type SmuflGlyphName, type SmuflMetrics } from '../metrics/bravura-metrics.js';
 
 export interface MicroRenderOptions {
   readonly heightEm?: number; // default 1.45 (range 1.2 .. 1.6)
   readonly color?: string;
+  readonly standalone?: boolean; // zero-font vector <path> output
+  readonly glyphPaths?: GlyphPathMap;
   readonly palette?: Readonly<Record<string, string>>;
   readonly metrics?: SmuflMetrics;
 }
@@ -375,6 +381,12 @@ export function compileMicro(expr: string, options: MicroRenderOptions = {}): Mi
     `<svg xmlns="http://www.w3.org/2000/svg" class="notula-micro" width="${fmt(svgW)}" height="${fmt(svgH)}" viewBox="0 0 ${fmt(svgW)} ${fmt(svgH)}" style="display:inline-block;width:${fmt(widthEm)}em;height:${fmt(heightEm)}em;vertical-align:${fmt(verticalAlignEm)}em;">`
   );
 
+  const standalone = options.standalone ?? false;
+  const pathMap = options.glyphPaths ?? BRAVURA_GLYPH_PATHS;
+  const textFontFamily = standalone
+    ? "Georgia, 'Times New Roman', serif"
+    : "Academico, 'Century Schoolbook', Georgia, serif";
+
   parts.push(`  <g class="notula-micro-items" fill="${escapeXml(color)}">`);
   for (const it of items) {
     if (it.kind === 'line') {
@@ -386,15 +398,25 @@ export function compileMicro(expr: string, options: MicroRenderOptions = {}): Mi
         `    <rect class="notula-${it.role}" x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(rw)}" height="${fmt(tPx)}" />`
       );
     } else if (it.kind === 'glyph') {
-      const gm = metrics.glyphs[it.glyphName];
-      const fs = 4 * it.scale * pxPerSp;
-      parts.push(
-        `    <text class="notula-glyph notula-${it.role}" data-glyph="${it.glyphName}" x="${fmt(toSvgX(it.x))}" y="${fmt(toSvgY(it.y))}" font-family="Bravura, serif" font-size="${fmt(fs)}">${gm.unicode}</text>`
-      );
+      const gx = toSvgX(it.x);
+      const gy = toSvgY(it.y);
+      if (standalone) {
+        const d = pathMap.paths[it.glyphName];
+        const s = (4 * it.scale * pxPerSp) / pathMap.unitsPerEm;
+        parts.push(
+          `    <path class="notula-glyph notula-${it.role}" data-glyph="${it.glyphName}" transform="translate(${fmt(gx)},${fmt(gy)}) scale(${fmt(s)})" d="${d}" />`
+        );
+      } else {
+        const gm = metrics.glyphs[it.glyphName];
+        const fs = 4 * it.scale * pxPerSp;
+        parts.push(
+          `    <text class="notula-glyph notula-${it.role}" data-glyph="${it.glyphName}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fs)}">${gm.unicode}</text>`
+        );
+      }
     } else if (it.kind === 'text') {
       const fs = it.fontSizeSp * pxPerSp;
       parts.push(
-        `    <text class="notula-text notula-${it.role}" x="${fmt(toSvgX(it.x))}" y="${fmt(toSvgY(it.y))}" font-family="Academico, 'Century Schoolbook', Georgia, serif" font-size="${fmt(fs)}">${escapeXml(it.text)}</text>`
+        `    <text class="notula-text notula-${it.role}" x="${fmt(toSvgX(it.x))}" y="${fmt(toSvgY(it.y))}" font-family="${textFontFamily}" font-size="${fmt(fs)}">${escapeXml(it.text)}</text>`
       );
     }
   }

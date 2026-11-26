@@ -100,6 +100,17 @@ body {
   color: var(--accent);
 }
 
+.btn-play.playing {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .presets-bar {
   display: flex;
   flex-wrap: wrap;

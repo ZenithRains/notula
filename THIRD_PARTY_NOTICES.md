@@ -11,6 +11,7 @@ The following third-party open standards and font assets/metadata are used in ac
 - **Local License Text**: `assets/fonts/OFL.txt`
 - **Usage**:
   - Metric constants (`engravingDefaults`, `glyphBBoxes`, `glyphAdvanceWidths`, `glyphsWithAnchors`) extracted from official `redist/Bravura.json` into `spec/smufl-mvp-metrics.json`.
+  - Pre-extracted standalone SVG glyph outlines for the 79 MVP/Phase-2 glyphs generated from official `redist/otf/Bravura.otf` into `src/metrics/bravura-glyph-paths.ts` under SIL OFL 1.1 terms.
   - Font rendering via Bravura WOFF2 under SIL OFL 1.1 terms (preserving copyright notice and Reserved Font Name; font files are not sold individually).
 
 ## 2. SMuFL Specification & Glyph Names (W3C Music Notation Community Group)

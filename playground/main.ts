@@ -1,4 +1,4 @@
-import { BRAVURA_METRICS, compile, compileMicro, renderToString } from '../src/index.js';
+import { BRAVURA_METRICS, NotulaPlayer, compile, compileMicro, renderToString } from '../src/index.js';
 
 interface Preset {
   readonly label: string;
@@ -124,7 +124,11 @@ const justifyToggle = document.getElementById('justifyToggle') as HTMLInputEleme
 const targetWidthInput = document.getElementById('targetWidthInput') as HTMLInputElement;
 const wrapToggle = document.getElementById('wrapToggle') as HTMLInputElement;
 const maxWidthInput = document.getElementById('maxWidthInput') as HTMLInputElement;
+const standaloneToggle = document.getElementById('standaloneToggle') as HTMLInputElement;
+const playBtn = document.getElementById('playBtn') as HTMLButtonElement;
+const bpmInput = document.getElementById('bpmInput') as HTMLInputElement;
 const copySvgBtn = document.getElementById('copySvgBtn') as HTMLButtonElement;
+const downloadSvgBtn = document.getElementById('downloadSvgBtn') as HTMLButtonElement;
 const previewStage = document.getElementById('previewStage') as HTMLDivElement;
 const proseBody = document.getElementById('proseBody') as HTMLDivElement;
 const diagList = document.getElementById('diagList') as HTMLUListElement;
@@ -137,22 +141,33 @@ metricsBadge.textContent = `${BRAVURA_METRICS.fontName} ${BRAVURA_METRICS.fontVe
 
 let activePresetIndex = 0;
 let lastStaffDsl = PRESETS[0]!.code;
+const player = new NotulaPlayer();
+let lastCompiledRes = compile(PRESETS[0]!.code, {});
+
+function stopPlaybackUi(): void {
+  player.stop();
+  playBtn.textContent = '▶ Play';
+  playBtn.classList.remove('playing');
+}
 
 function renderProseShowcase(): void {
-  const fSharp = renderToString('F#', { mode: 'micro' });
-  const bFlat = renderToString('Bb', { mode: 'micro' });
-  const dottedQ = renderToString('\\note 4.', { mode: 'micro' });
-  const rnDom = renderToString('\\rn "V^6_5/V"', { mode: 'micro' });
-  const figBass = renderToString('\\fig "#6/4/3"', { mode: 'micro' });
+  const standalone = standaloneToggle.checked;
+  const fSharp = renderToString('F#', { mode: 'micro', standalone });
+  const bFlat = renderToString('Bb', { mode: 'micro', standalone });
+  const dottedQ = renderToString('\\note 4.', { mode: 'micro', standalone });
+  const rnDom = renderToString('\\rn "V^6_5/V"', { mode: 'micro', standalone });
+  const figBass = renderToString('\\fig "#6/4/3"', { mode: 'micro', standalone });
   const compactChord = renderToString('\\clef treble <c\' e\' g\' b\'>4', {
     mode: 'compact',
     sizeUnit: 'em',
     emPerSp: 0.28,
+    standalone,
   });
   const compactMotif = renderToString('\\clef treble c\'8( d\'8 e\'8 f\'8)', {
     mode: 'compact',
     sizeUnit: 'em',
     emPerSp: 0.28,
+    standalone,
   });
 
   proseBody.innerHTML = `
@@ -197,9 +212,12 @@ function renderPresets(): void {
 }
 
 function updateScore(): void {
+  stopPlaybackUi();
   const mode = modeSelect.value as 'display' | 'compact' | 'micro';
   const pxPerSp = Number(zoomRange.value) || 12;
+  const standalone = standaloneToggle.checked;
   zoomValue.textContent = `${pxPerSp} px/sp`;
+  playBtn.disabled = mode === 'micro';
 
   const maxWidth =
     mode === 'display' && wrapToggle.checked ? Number(maxWidthInput.value) : undefined;
@@ -211,19 +229,22 @@ function updateScore(): void {
     mode,
     pxPerSp,
     debug: debugToggle.checked,
+    standalone,
     targetWidth,
     maxWidth,
   });
+  lastCompiledRes = res;
 
   if (mode === 'micro') {
-    const micro = compileMicro(dslInput.value);
+    const micro = compileMicro(dslInput.value, { standalone });
     previewStage.innerHTML = `<div style="font-size: 32px; background: #fff; padding: 18px 24px; border: 1px solid var(--border); border-radius: 8px; line-height: 1.5;">Sample inline text ${micro.svg} continues smoothly.</div>`;
-    layoutStats.textContent = `mode: micro · width: ${micro.widthEm.toFixed(3)} em · height: ${micro.heightEm.toFixed(3)} em`;
+    layoutStats.textContent = `mode: micro${standalone ? ' · paths' : ''} · width: ${micro.widthEm.toFixed(3)} em · height: ${micro.heightEm.toFixed(3)} em`;
   } else {
     previewStage.innerHTML = res.svg;
     const sysCount = res.layout.systems?.length ?? 1;
     const sysText = sysCount > 1 ? ` · systems: ${sysCount}` : '';
-    layoutStats.textContent = `mode: ${mode} · width: ${res.layout.width.toFixed(2)} sp · y: [${res.layout.minY.toFixed(2)}, ${res.layout.maxY.toFixed(2)}] sp · measures: ${res.ir.measures.length}${sysText}${res.layout.overflowed ? ' · OVERFLOW' : ''}`;
+    const pathText = standalone ? ' · paths' : '';
+    layoutStats.textContent = `mode: ${mode}${pathText} · width: ${res.layout.width.toFixed(2)} sp · y: [${res.layout.minY.toFixed(2)}, ${res.layout.maxY.toFixed(2)}] sp · measures: ${res.ir.measures.length}${sysText}${res.layout.overflowed ? ' · OVERFLOW' : ''}`;
   }
 
   diagList.innerHTML = '';
@@ -286,6 +307,52 @@ wrapToggle.addEventListener('change', () => {
   updateScore();
 });
 maxWidthInput.addEventListener('input', updateScore);
+standaloneToggle.addEventListener('change', () => {
+  renderProseShowcase();
+  updateScore();
+});
+
+playBtn.addEventListener('click', () => {
+  if (player.isPlaying()) {
+    stopPlaybackUi();
+    return;
+  }
+  const bpm = Number(bpmInput.value) || 100;
+  playBtn.textContent = '■ Stop';
+  playBtn.classList.add('playing');
+  player.play(lastCompiledRes.ir, {
+    bpm,
+    onEnd: () => {
+      playBtn.textContent = '▶ Play';
+      playBtn.classList.remove('playing');
+    },
+  });
+});
+
+downloadSvgBtn.addEventListener('click', () => {
+  const mode = modeSelect.value as 'display' | 'compact' | 'micro';
+  const pxPerSp = Number(zoomRange.value) || 12;
+  const maxWidth =
+    mode === 'display' && wrapToggle.checked ? Number(maxWidthInput.value) : undefined;
+  const targetWidth =
+    mode === 'display' && !wrapToggle.checked && justifyToggle.checked
+      ? Number(targetWidthInput.value)
+      : undefined;
+  const standaloneSvg = renderToString(dslInput.value, {
+    mode,
+    pxPerSp,
+    standalone: true,
+    targetWidth,
+    maxWidth,
+  });
+  const blob = new Blob([standaloneSvg], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'notula-score.svg';
+  a.click();
+  URL.revokeObjectURL(url);
+});
 
 copySvgBtn.addEventListener('click', async () => {
   const svg = previewStage.innerHTML;

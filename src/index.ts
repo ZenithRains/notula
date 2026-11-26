@@ -28,7 +28,13 @@ export {
   type MicroLayoutResult,
   type MicroRenderOptions,
 } from './micro/micro.js';
+export {
+  BRAVURA_GLYPH_PATHS,
+  type GlyphPathMap,
+} from './metrics/bravura-glyph-paths.js';
 export { BRAVURA_METRICS, type SmuflMetrics, type SmuflGlyphName } from './metrics/bravura-metrics.js';
+export * from './audio/index.js';
+export * from './integrations/index.js';
 
 export interface CompileResult {
   readonly ast: AstDocument;

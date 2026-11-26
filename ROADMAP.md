@@ -30,11 +30,11 @@
 
 | 阶段 | 核心交付 | 状态 |
 | :--- | :--- | :--- |
-| **Phase 1A** | `v0.1.0` 浏览器真机视觉体检 + `[VERIFY-BOOK]` 常量校准 | 进行中 |
-| **Phase 1B/C** | 华彩与完整单声部表达力：`spec/07-ties-slurs.md` + `spec/08-tuplets-cadenza-grace-repeats.md` + Codex 审计 + 引擎与不变量单测 | 待启动 |
-| **Phase 2** | 教学局部着色高亮、和声/指法/分析标注层、`Micro-Inline` / `Compact-Inline` / `Display Block` 三级嵌入 | 规划中 |
-| **Phase 3** | 双声部（SATB）、钢琴大谱表（全局有理数对齐 + Skyline 间距）、单页容器响应式折行（Knuth-Plass） | 规划中 |
-| **Phase 4** | 零字体独立 SVG `PathEmitter`、轻量 Web Audio 试听、npm 打包与 `markdown-it`/`rehype`/Obsidian 插件 | 规划中 |
+| **Phase 1A** | `v0.1.0` 浏览器真机视觉体检 + `[VERIFY-BOOK]` 常量校准 | 已完成 (`v0.1.0`) |
+| **Phase 1B/C** | 华彩与完整单声部表达力：`spec/07` + `spec/08` + Codex 审计 + 引擎与不变量单测 | 已完成 (`v0.2.0`) |
+| **Phase 2** | 教学局部着色高亮、和声/指法/分析标注层、`Micro-Inline` / `Compact-Inline` / `Display Block` 三级嵌入 | 已完成 (`v0.3.0`) |
+| **Phase 3** | 同行双声部（SATB）、钢琴大谱表（参数化花括弧/动态谱距）、单页容器响应式折行（DP 均衡换行） | 已完成 (`v0.4.0`) |
+| **Phase 4** | 零字体独立 SVG `<path>` 导出、轻量 Web Audio 试听、npm 打包与 `markdown-it`/`rehype`/Obsidian 插件 | 已完成 (`v0.5.0`) |
 
 ---
 

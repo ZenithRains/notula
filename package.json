@@ -1,18 +1,44 @@
 {
   "name": "notula",
-  "version": "0.4.0",
-  "description": "Clean-room, KaTeX-like pure TypeScript music engraving engine driven by SMuFL metrics and sp-unit optical layout.",
+  "version": "0.5.0",
+  "description": "Clean-room, KaTeX-like pure TypeScript music snippet engine driven by SMuFL metrics, sp-unit optical layout, standalone SVG paths, and Web Audio playback.",
   "license": "MIT",
   "type": "module",
+  "main": "./dist-lib/index.js",
+  "types": "./dist-lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist-lib/index.d.ts",
+      "import": "./dist-lib/index.js"
+    },
+    "./audio": {
+      "types": "./dist-lib/audio/index.d.ts",
+      "import": "./dist-lib/audio.js"
+    },
+    "./integrations": {
+      "types": "./dist-lib/integrations/index.d.ts",
+      "import": "./dist-lib/integrations.js"
+    }
+  },
+  "files": [
+    "dist-lib",
+    "assets/fonts/OFL.txt",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:lib": "rm -rf dist-lib && tsc -p tsconfig.lib.json && vite build --config vite.lib.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "metrics:extract": "node scripts/extract-smufl-metrics.mjs"
+    "metrics:extract": "node scripts/extract-smufl-paths.mjs && node scripts/extract-smufl-metrics.mjs",
+    "metrics:paths": "node scripts/extract-smufl-paths.mjs"
   },
   "devDependencies": {
+    "opentype.js": "^2.0.0",
     "typescript": "^5.8.0",
     "vite": "^6.2.0",
     "vitest": "^3.1.0"
