@@ -1,0 +1,154 @@
+import type { Rational } from '../core/rational.js';
+import type { MeasureEventIR } from '../ir/types.js';
+import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+
+export interface BBox {
+  readonly minX: number; // sp
+  readonly minY: number; // sp (Y-up)
+  readonly maxX: number; // sp
+  readonly maxY: number; // sp (Y-up)
+}
+
+export type GlyphRole =
+  | 'clef'
+  | 'keyAccidental'
+  | 'timeSig'
+  | 'notehead'
+  | 'flag'
+  | 'rest'
+  | 'accidental'
+  | 'dot';
+
+export interface GlyphBox {
+  readonly kind: 'glyph';
+  readonly glyphName: SmuflGlyphName;
+  readonly x: number;     // sp, glyph origin X
+  readonly y: number;     // sp, glyph origin Y (Y-up)
+  readonly scale: number; // default 1.0
+  readonly bbox: BBox;    // absolute sp bbox in LayoutTree
+  readonly role: GlyphRole;
+  readonly sourceId?: string;
+}
+
+export interface LineShape {
+  readonly kind: 'line';
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly thickness: number; // sp
+  readonly role: 'staffLine' | 'stem' | 'ledgerLine' | 'barline';
+}
+
+export interface PolygonShape {
+  readonly kind: 'polygon';
+  readonly points: readonly { readonly x: number; readonly y: number }[];
+  readonly role: 'beam';
+}
+
+export type LayoutItem = GlyphBox | LineShape | PolygonShape;
+
+export interface DebugColumnInfo {
+  readonly eventId: string;
+  readonly time: Rational;
+  readonly x: number;
+  readonly rodLeft: number;
+  readonly rodRight: number;
+  readonly springWidth: number;
+}
+
+export interface LayoutTree {
+  readonly width: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly overflowed: boolean;
+  readonly staffId?: string;
+  readonly items: readonly LayoutItem[];
+  readonly debug: {
+    readonly anchors: readonly { readonly x: number; readonly y: number; readonly label: string }[];
+    readonly columns: readonly DebugColumnInfo[];
+  };
+}
+
+export interface LayoutOptions {
+  readonly metrics?: SmuflMetrics;
+  readonly targetWidth?: number; // block justified width in sp
+}
+
+export interface PositionedHead {
+  readonly staffStep: number;
+  readonly dx: number;
+  readonly y: number;
+  readonly glyph: GlyphBox;
+}
+
+export interface ColumnLayout {
+  readonly event: MeasureEventIR;
+  readonly measureIndex: number;
+  readonly isBeamed: boolean;
+  readonly stemDir: 'up' | 'down' | null;
+  readonly stemCenterXRel: number | null;
+  readonly heads: readonly PositionedHead[];
+  readonly ledgerLines: readonly LineShape[];
+  readonly accidentals: readonly GlyphBox[];
+  readonly dots: readonly GlyphBox[];
+  readonly restGlyph: GlyphBox | null;
+  readonly unBeamedStem: LineShape | null;
+  readonly unBeamedFlag: GlyphBox | null;
+  readonly leftExtent: number;
+  readonly rightExtent: number;
+  readonly anchors: readonly { readonly x: number; readonly y: number; readonly label: string }[];
+}
+
+export function makeGlyphBox(
+  glyphName: SmuflGlyphName,
+  x: number,
+  y: number,
+  role: GlyphRole,
+  metrics: SmuflMetrics,
+  scale = 1,
+  sourceId?: string
+): GlyphBox {
+  const m = metrics.glyphs[glyphName];
+  return {
+    kind: 'glyph',
+    glyphName,
+    x,
+    y,
+    scale,
+    bbox: {
+      minX: x + m.bBoxSW[0] * scale,
+      minY: y + m.bBoxSW[1] * scale,
+      maxX: x + m.bBoxNE[0] * scale,
+      maxY: y + m.bBoxNE[1] * scale,
+    },
+    role,
+    sourceId,
+  };
+}
+
+export function shiftItemX<T extends LayoutItem>(item: T, dx: number): T {
+  if (item.kind === 'glyph') {
+    return {
+      ...item,
+      x: item.x + dx,
+      bbox: {
+        minX: item.bbox.minX + dx,
+        minY: item.bbox.minY,
+        maxX: item.bbox.maxX + dx,
+        maxY: item.bbox.maxY,
+      },
+    };
+  }
+  if (item.kind === 'line') {
+    return {
+      ...item,
+      x1: item.x1 + dx,
+      x2: item.x2 + dx,
+    };
+  }
+  return {
+    ...item,
+    points: item.points.map((pt) => ({ x: pt.x + dx, y: pt.y })),
+  };
+}

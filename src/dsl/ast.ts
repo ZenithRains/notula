@@ -1,0 +1,92 @@
+export interface Position {
+  readonly line: number;   // 1-based
+  readonly column: number; // 1-based
+  readonly offset: number; // 0-based
+}
+
+export interface Span {
+  readonly start: Position;
+  readonly end: Position;
+}
+
+export interface Diagnostic {
+  readonly severity: 'error' | 'warning';
+  readonly code: string;
+  readonly message: string;
+  readonly span: Span;
+}
+
+export type PitchLetter = 'c' | 'd' | 'e' | 'f' | 'g' | 'a' | 'b';
+export type Alteration = -2 | -1 | 0 | 1 | 2;
+export type ClefName = 'treble' | 'bass' | 'alto' | 'tenor';
+export type BarlineKind = '|' | '||' | '|.';
+export type BaseDurationDen = 1 | 2 | 4 | 8 | 16 | 32;
+
+export interface AstPitch {
+  readonly letter: PitchLetter;
+  readonly alter: Alteration;
+  readonly octave: number; // c = 3, c' = 4, c, = 2
+  readonly span: Span;
+}
+
+export interface AstDuration {
+  readonly baseDen: BaseDurationDen;
+  readonly dots: 0 | 1 | 2;
+  readonly span: Span;
+}
+
+export type AstStatement =
+  | {
+      readonly kind: 'clef';
+      readonly clef: ClefName;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'key';
+      readonly tonicLetter: PitchLetter;
+      readonly tonicAlter: Alteration;
+      readonly mode: 'major' | 'minor';
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'time';
+      readonly numerator: number;
+      readonly denominator: number;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'bar';
+      readonly barline: BarlineKind;
+      readonly explicit: boolean;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'note';
+      readonly pitch: AstPitch;
+      readonly duration: AstDuration | null;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'rest';
+      readonly duration: AstDuration | null;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'chord';
+      readonly pitches: readonly AstPitch[];
+      readonly duration: AstDuration | null;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'beamOpen';
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'beamClose';
+      readonly span: Span;
+    };
+
+export interface AstDocument {
+  readonly statements: readonly AstStatement[];
+  readonly diagnostics: readonly Diagnostic[];
+}

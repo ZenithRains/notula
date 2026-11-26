@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import { analyze, BRAVURA_METRICS, layoutScore, parse } from '../src/index.js';
+import { KEY_FLAT_STEPS, KEY_SHARP_STEPS } from '../src/layout/staff.js';
+import type { GlyphBox } from '../src/layout/types.js';
+
+describe('DSL Lexer, Parser, and Music IR (DSL-01..03, IR-01..05)', () => {
+  it('handles pending-boundary c\'1 | without double closing or empty measures', () => {
+    const ast = parse('\\clef treble \\time 4/4 c\'1 | d\'1 |.');
+    const ir = analyze(ast);
+    expect(ir.diagnostics).toHaveLength(0);
+    expect(ir.measures).toHaveLength(2);
+    expect(ir.measures[0]!.barline).toBe('|');
+    expect(ir.measures[0]!.events).toHaveLength(1);
+    expect(ir.measures[1]!.barline).toBe('|.');
+    expect(ir.measures[1]!.events).toHaveLength(1);
+  });
+
+  it('tracks sticky duration and bar-scoped octave-specific accidentals', () => {
+    const ast = parse('\\clef treble \\key g \\major \\time 4/4 fis\'4 f\' fis\'\' f\'\' | f\'4 r8. r16 r2 |');
+    const ir = analyze(ast);
+    expect(ir.diagnostics).toHaveLength(0);
+    expect(ir.measures).toHaveLength(2);
+
+    const m0 = ir.measures[0]!;
+    const n0 = m0.events[0]!;
+    const n1 = m0.events[1]!;
+    const n2 = m0.events[2]!;
+    const n3 = m0.events[3]!;
+    if (n0.kind !== 'notes' || n1.kind !== 'notes' || n2.kind !== 'notes' || n3.kind !== 'notes') {
+      throw new Error('Expected note events');
+    }
+    // In G major: f is sharp. fis' needs no accidental; f' needs natural; fis'' needs no accidental; f'' needs natural.
+    expect(n0.notes[0]!.displayedAccidental).toBeNull();
+    expect(n1.notes[0]!.displayedAccidental).toBe(0);
+    expect(n2.notes[0]!.displayedAccidental).toBeNull();
+    expect(n3.notes[0]!.displayedAccidental).toBe(0);
+
+    // In measure 2, barState cleared, so f' again needs natural
+    const m1n0 = ir.measures[1]!.events[0]!;
+    if (m1n0.kind !== 'notes') throw new Error('Expected note event');
+    expect(m1n0.notes[0]!.displayedAccidental).toBe(0);
+  });
+
+  it('diagnoses chord duplicates and conflicting same-diatonic alterations', () => {
+    const ast = parse('<c\' c\' cis\'>4 r2.');
+    const ir = analyze(ast);
+    const codes = ir.diagnostics.map((d) => d.code);
+    expect(codes).toContain('IR_DUPLICATE_CHORD_NOTE');
+    expect(codes).toContain('IR_CONFLICTING_CHORD_ALTER');
+    const first = ir.measures[0]!.events[0]!;
+    expect(first.kind === 'notes' && first.notes.length).toBe(1);
+  });
+
+  it('rejects longest-match invalid integers like c\'164 cleanly without crashing', () => {
+    const ast = parse("c'164 c'3 c',");
+    expect(ast.diagnostics.some((d) => d.code === 'PARSE_INVALID_DURATION')).toBe(true);
+    expect(ast.diagnostics.some((d) => d.code === 'LEX_MIXED_OCTAVE_MARKS')).toBe(true);
+  });
+
+  it('places all 56 key signature slots across treble, bass, alto, and tenor clefs (STAFF-03)', () => {
+    for (const clef of ['treble', 'bass', 'alto', 'tenor'] as const) {
+      // 7 sharps (\key cis \major)
+      const sharpTree = layoutScore(analyze(parse(`\\clef ${clef} \\key cis \\major c'1`)), {
+        metrics: BRAVURA_METRICS,
+      });
+      const sharpAccs = sharpTree.items.filter(
+        (it): it is GlyphBox => it.kind === 'glyph' && it.role === 'keyAccidental'
+      );
+      expect(sharpAccs).toHaveLength(7);
+      expect(sharpAccs.map((g) => Math.round(g.y * 2))).toEqual([...KEY_SHARP_STEPS[clef]]);
+
+      // 7 flats (\key ces \major)
+      const flatTree = layoutScore(analyze(parse(`\\clef ${clef} \\key ces \\major c'1`)), {
+        metrics: BRAVURA_METRICS,
+      });
+      const flatAccs = flatTree.items.filter(
+        (it): it is GlyphBox => it.kind === 'glyph' && it.role === 'keyAccidental'
+      );
+      expect(flatAccs).toHaveLength(7);
+      expect(flatAccs.map((g) => Math.round(g.y * 2))).toEqual([...KEY_FLAT_STEPS[clef]]);
+    }
+  });
+});

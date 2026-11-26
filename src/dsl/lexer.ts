@@ -1,0 +1,279 @@
+import type { Alteration, Diagnostic, PitchLetter, Position, Span } from './ast.js';
+
+export type Token =
+  | { readonly type: 'command'; readonly name: string; readonly span: Span }
+  | { readonly type: 'string'; readonly value: string; readonly span: Span }
+  | {
+      readonly type: 'pitch';
+      readonly letter: PitchLetter;
+      readonly alter: Alteration;
+      readonly octave: number;
+      readonly hasOctaveMarks: boolean;
+      readonly span: Span;
+    }
+  | { readonly type: 'rest'; readonly span: Span }
+  | { readonly type: 'ident'; readonly value: string; readonly span: Span }
+  | { readonly type: 'int'; readonly value: number; readonly raw: string; readonly span: Span }
+  | { readonly type: 'dots'; readonly count: number; readonly span: Span }
+  | { readonly type: 'barline'; readonly value: '|' | '||' | '|.'; readonly span: Span }
+  | { readonly type: 'langle'; readonly span: Span }
+  | { readonly type: 'rangle'; readonly span: Span }
+  | { readonly type: 'lbracket'; readonly span: Span }
+  | { readonly type: 'rbracket'; readonly span: Span }
+  | { readonly type: 'slash'; readonly span: Span }
+  | { readonly type: 'eof'; readonly span: Span };
+
+const PITCH_RE = /^([a-g])(isis|eses|is|es)?$/;
+
+function alterFromSuffix(suffix: string | undefined): Alteration {
+  switch (suffix) {
+    case 'isis':
+      return 2;
+    case 'is':
+      return 1;
+    case 'es':
+      return -1;
+    case 'eses':
+      return -2;
+    default:
+      return 0;
+  }
+}
+
+export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagnostic[] } {
+  const tokens: Token[] = [];
+  const diagnostics: Diagnostic[] = [];
+
+  let offset = 0;
+  let line = 1;
+  let column = 1;
+
+  const pos = (): Position => ({ line, column, offset });
+
+  const advance = (count = 1): void => {
+    for (let i = 0; i < count && offset < source.length; i++) {
+      if (source[offset] === '\n') {
+        line += 1;
+        column = 1;
+      } else {
+        column += 1;
+      }
+      offset += 1;
+    }
+  };
+
+  while (offset < source.length) {
+    const ch = source[offset]!;
+
+    // Whitespace
+    if (/\s/.test(ch)) {
+      advance();
+      continue;
+    }
+
+    // Line comment
+    if (ch === '%') {
+      while (offset < source.length && source[offset] !== '\n') {
+        advance();
+      }
+      continue;
+    }
+
+    const start = pos();
+
+    // Command \name
+    if (ch === '\\') {
+      advance();
+      const nameStart = offset;
+      while (offset < source.length && /[a-zA-Z]/.test(source[offset]!)) {
+        advance();
+      }
+      const name = source.slice(nameStart, offset);
+      const span: Span = { start, end: pos() };
+      if (name.length === 0) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'LEX_EMPTY_COMMAND',
+          message: 'Expected command name after "\\"',
+          span,
+        });
+      } else {
+        tokens.push({ type: 'command', name, span });
+      }
+      continue;
+    }
+
+    // String literal "..."
+    if (ch === '"') {
+      advance();
+      let value = '';
+      let closed = false;
+      while (offset < source.length) {
+        const cur = source[offset]!;
+        if (cur === '"') {
+          advance();
+          closed = true;
+          break;
+        }
+        if (cur === '\\' && offset + 1 < source.length) {
+          advance();
+          value += source[offset]!;
+          advance();
+          continue;
+        }
+        value += cur;
+        advance();
+      }
+      const span: Span = { start, end: pos() };
+      if (!closed) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'LEX_UNCLOSED_STRING',
+          message: 'Unterminated string literal',
+          span,
+        });
+      }
+      tokens.push({ type: 'string', value, span });
+      continue;
+    }
+
+    // Longest-match barline: |. -> || -> |
+    if (ch === '|') {
+      if (source.slice(offset, offset + 2) === '|.') {
+        advance(2);
+        tokens.push({ type: 'barline', value: '|.', span: { start, end: pos() } });
+      } else if (source.slice(offset, offset + 2) === '||') {
+        advance(2);
+        tokens.push({ type: 'barline', value: '||', span: { start, end: pos() } });
+      } else {
+        advance();
+        tokens.push({ type: 'barline', value: '|', span: { start, end: pos() } });
+      }
+      continue;
+    }
+
+    // Single-char punctuation
+    if (ch === '<') {
+      advance();
+      tokens.push({ type: 'langle', span: { start, end: pos() } });
+      continue;
+    }
+    if (ch === '>') {
+      advance();
+      tokens.push({ type: 'rangle', span: { start, end: pos() } });
+      continue;
+    }
+    if (ch === '[') {
+      advance();
+      tokens.push({ type: 'lbracket', span: { start, end: pos() } });
+      continue;
+    }
+    if (ch === ']') {
+      advance();
+      tokens.push({ type: 'rbracket', span: { start, end: pos() } });
+      continue;
+    }
+    if (ch === '/') {
+      advance();
+      tokens.push({ type: 'slash', span: { start, end: pos() } });
+      continue;
+    }
+
+    // Dots
+    if (ch === '.') {
+      const dotStart = offset;
+      while (offset < source.length && source[offset] === '.') {
+        advance();
+      }
+      tokens.push({
+        type: 'dots',
+        count: offset - dotStart,
+        span: { start, end: pos() },
+      });
+      continue;
+    }
+
+    // Longest-match integer
+    if (/[0-9]/.test(ch)) {
+      const numStart = offset;
+      while (offset < source.length && /[0-9]/.test(source[offset]!)) {
+        advance();
+      }
+      const raw = source.slice(numStart, offset);
+      tokens.push({
+        type: 'int',
+        value: Number.parseInt(raw, 10),
+        raw,
+        span: { start, end: pos() },
+      });
+      continue;
+    }
+
+    // Alphabetic words: pitch, rest, or keyword identifier
+    if (/[a-zA-Z]/.test(ch)) {
+      const wordStart = offset;
+      while (offset < source.length && /[a-zA-Z]/.test(source[offset]!)) {
+        advance();
+      }
+      const word = source.slice(wordStart, offset);
+
+      if (word === 'r') {
+        tokens.push({ type: 'rest', span: { start, end: pos() } });
+        continue;
+      }
+
+      const pitchMatch = PITCH_RE.exec(word);
+      if (pitchMatch) {
+        const letter = pitchMatch[1] as PitchLetter;
+        const alter = alterFromSuffix(pitchMatch[2]);
+        let upCount = 0;
+        let downCount = 0;
+        let mixed = false;
+        while (offset < source.length && (source[offset] === "'" || source[offset] === ',')) {
+          if (source[offset] === "'") {
+            if (downCount > 0) mixed = true;
+            upCount += 1;
+          } else {
+            if (upCount > 0) mixed = true;
+            downCount += 1;
+          }
+          advance();
+        }
+        const span: Span = { start, end: pos() };
+        if (mixed) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'LEX_MIXED_OCTAVE_MARKS',
+            message: `Cannot mix "'" and "," octave marks on pitch "${word}"`,
+            span,
+          });
+        }
+        tokens.push({
+          type: 'pitch',
+          letter,
+          alter,
+          octave: 3 + upCount - downCount,
+          hasOctaveMarks: upCount > 0 || downCount > 0,
+          span,
+        });
+        continue;
+      }
+
+      tokens.push({ type: 'ident', value: word, span: { start, end: pos() } });
+      continue;
+    }
+
+    // Unknown character
+    advance();
+    diagnostics.push({
+      severity: 'error',
+      code: 'LEX_UNEXPECTED_CHAR',
+      message: `Unexpected character "${ch}"`,
+      span: { start, end: pos() },
+    });
+  }
+
+  const eofPos = pos();
+  tokens.push({ type: 'eof', span: { start: eofPos, end: eofPos } });
+  return { tokens, diagnostics };
+}

@@ -1,0 +1,356 @@
+import type { BaseDurationDen, ClefName } from '../dsl/ast.js';
+import type { NoteOrChordEventIR, PitchIR, RestEventIR } from '../ir/types.js';
+import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+import { layoutChordAccidentals } from './accidentals.js';
+import { buildLedgerLines, diatonicToStaffStep } from './staff.js';
+import {
+  makeGlyphBox,
+  type ColumnLayout,
+  type GlyphBox,
+  type LineShape,
+  type PositionedHead,
+} from './types.js';
+
+export function chooseStemDirection(steps: readonly number[]): 'up' | 'down' {
+  if (steps.length === 0) return 'down';
+  if (steps.length === 1) {
+    return steps[0]! >= 0 ? 'down' : 'up';
+  }
+
+  let sMin = Infinity;
+  let sMax = -Infinity;
+  let sum = 0;
+  for (const s of steps) {
+    if (s < sMin) sMin = s;
+    if (s > sMax) sMax = s;
+    sum += s;
+  }
+
+  const absMax = Math.abs(sMax);
+  const absMin = Math.abs(sMin);
+  if (absMax > absMin) return 'down';
+  if (absMin > absMax) return 'up';
+
+  const mean = sum / steps.length;
+  if (mean > 0) return 'down';
+  if (mean < 0) return 'up';
+  return 'down';
+}
+
+function noteheadGlyphForBaseDen(baseDen: BaseDurationDen): SmuflGlyphName {
+  if (baseDen === 1) return 'noteheadWhole';
+  if (baseDen === 2) return 'noteheadHalf';
+  return 'noteheadBlack';
+}
+
+function flagGlyphForBaseDen(baseDen: BaseDurationDen, dir: 'up' | 'down'): SmuflGlyphName | null {
+  if (baseDen === 8) return dir === 'up' ? 'flag8thUp' : 'flag8thDown';
+  if (baseDen === 16) return dir === 'up' ? 'flag16thUp' : 'flag16thDown';
+  if (baseDen === 32) return dir === 'up' ? 'flag32ndUp' : 'flag32ndDown';
+  return null;
+}
+
+function restGlyphForBaseDen(baseDen: BaseDurationDen): SmuflGlyphName {
+  switch (baseDen) {
+    case 1:
+      return 'restWhole';
+    case 2:
+      return 'restHalf';
+    case 4:
+      return 'restQuarter';
+    case 8:
+      return 'rest8th';
+    case 16:
+      return 'rest16th';
+    case 32:
+      return 'rest32nd';
+  }
+}
+
+export function allocateChordDotSteps(sortedStepsDesc: readonly number[]): number[] {
+  const occupied = new Set<number>();
+  const result: number[] = [];
+
+  for (const s of sortedStepsDesc) {
+    const pref = s % 2 === 0 ? s + 1 : s;
+    if (!occupied.has(pref)) {
+      occupied.add(pref);
+      result.push(pref);
+      continue;
+    }
+
+    let k = 1;
+    while (true) {
+      const candDown = pref - 2 * k;
+      if (!occupied.has(candDown)) {
+        occupied.add(candDown);
+        result.push(candDown);
+        break;
+      }
+      const candUp = pref + 2 * k;
+      if (!occupied.has(candUp)) {
+        occupied.add(candUp);
+        result.push(candUp);
+        break;
+      }
+      k += 1;
+    }
+  }
+
+  return result;
+}
+
+export function layoutRestColumn(
+  event: RestEventIR,
+  measureIndex: number,
+  metrics: SmuflMetrics
+): ColumnLayout {
+  const gName = restGlyphForBaseDen(event.baseDen);
+  const restY = event.baseDen === 1 ? 1.0 : 0.0;
+  const restGlyph = makeGlyphBox(gName, 0, restY, 'rest', metrics, 1, event.id);
+
+  const dots: GlyphBox[] = [];
+  if (event.dots > 0) {
+    const dotWidth = metrics.glyphs.augmentationDot.width;
+    let dotX = restGlyph.bbox.maxX + 0.4;
+    for (let i = 0; i < event.dots; i++) {
+      dots.push(makeGlyphBox('augmentationDot', dotX, 0.5, 'dot', metrics, 1, event.id));
+      dotX += dotWidth + 0.35;
+    }
+  }
+
+  let leftExtent = restGlyph.bbox.minX;
+  let rightExtent = restGlyph.bbox.maxX;
+  for (const d of dots) {
+    leftExtent = Math.min(leftExtent, d.bbox.minX);
+    rightExtent = Math.max(rightExtent, d.bbox.maxX);
+  }
+
+  return {
+    event,
+    measureIndex,
+    isBeamed: false,
+    stemDir: null,
+    stemCenterXRel: null,
+    heads: [],
+    ledgerLines: [],
+    accidentals: [],
+    dots,
+    restGlyph,
+    unBeamedStem: null,
+    unBeamedFlag: null,
+    leftExtent,
+    rightExtent,
+    anchors: [],
+  };
+}
+
+export function layoutNoteColumn(
+  event: NoteOrChordEventIR,
+  measureIndex: number,
+  clef: ClefName,
+  metrics: SmuflMetrics,
+  isBeamed: boolean,
+  forcedStemDir?: 'up' | 'down'
+): ColumnLayout {
+  const noteheadName = noteheadGlyphForBaseDen(event.baseDen);
+  const headMetric = metrics.glyphs[noteheadName];
+  const stemThickness = metrics.engravingDefaults.stemThickness;
+
+  const sortedNotes: Array<{ pitch: PitchIR; step: number }> = event.notes
+    .map((pitch) => ({
+      pitch,
+      step: diatonicToStaffStep(pitch.diatonicPitch, clef),
+    }))
+    .sort((a, b) => a.step - b.step);
+
+  const steps = sortedNotes.map((n) => n.step);
+  const stemDir: 'up' | 'down' | null =
+    event.baseDen === 1 ? null : forcedStemDir ?? chooseStemDirection(steps);
+
+  // CHORD-01: Second-interval displacement
+  const displaced = new Array<boolean>(sortedNotes.length).fill(false);
+  const dxs = new Array<number>(sortedNotes.length).fill(0);
+
+  if (stemDir === null) {
+    // Whole note chord: zero-overlap width displacement from bottom upward
+    const wholeOffset = headMetric.width;
+    for (let i = 1; i < sortedNotes.length; i++) {
+      if (sortedNotes[i]!.step - sortedNotes[i - 1]!.step <= 1 && !displaced[i - 1]) {
+        displaced[i] = true;
+        dxs[i] = wholeOffset;
+      }
+    }
+  } else {
+    const offsetMag = headMetric.width - stemThickness;
+    if (stemDir === 'up') {
+      for (let i = 1; i < sortedNotes.length; i++) {
+        if (sortedNotes[i]!.step - sortedNotes[i - 1]!.step <= 1 && !displaced[i - 1]) {
+          displaced[i] = true;
+          dxs[i] = offsetMag;
+        }
+      }
+    } else {
+      for (let i = sortedNotes.length - 2; i >= 0; i--) {
+        if (sortedNotes[i + 1]!.step - sortedNotes[i]!.step <= 1 && !displaced[i + 1]) {
+          displaced[i] = true;
+          dxs[i] = -offsetMag;
+        }
+      }
+    }
+  }
+
+  const heads: PositionedHead[] = sortedNotes.map((n, idx) => {
+    const dx = dxs[idx]!;
+    const y = n.step * 0.5;
+    const glyph = makeGlyphBox(noteheadName, dx, y, 'notehead', metrics, 1, event.id);
+    return { staffStep: n.step, dx, y, glyph };
+  });
+
+  // STAFF-06: Ledger lines after displacement
+  const ledgerLines = buildLedgerLines(heads, metrics);
+
+  // ACC-01..03: Accidentals clearing noteheads AND ledger lines
+  const accidentals = layoutChordAccidentals(sortedNotes, heads, ledgerLines, metrics, event.id);
+
+  // Stem & Flag (un-beamed)
+  let stemCenterXRel: number | null = null;
+  let unBeamedStem: LineShape | null = null;
+  let unBeamedFlag: GlyphBox | null = null;
+  const anchors: Array<{ x: number; y: number; label: string }> = [];
+
+  if (stemDir !== null) {
+    const upAnchor = headMetric.anchors?.stemUpSE;
+    const downAnchor = headMetric.anchors?.stemDownNW;
+    if (!upAnchor || !downAnchor) {
+      throw new Error(`Missing stem anchors on ${noteheadName}`);
+    }
+    stemCenterXRel =
+      stemDir === 'up'
+        ? upAnchor[0] - stemThickness / 2
+        : downAnchor[0] + stemThickness / 2;
+
+    const minY = heads[0]!.y;
+    const maxY = heads[heads.length - 1]!.y;
+    anchors.push({
+      x: stemDir === 'up' ? upAnchor[0] : downAnchor[0],
+      y: stemDir === 'up' ? minY + upAnchor[1] : maxY + downAnchor[1],
+      label: stemDir === 'up' ? 'stemUpSE' : 'stemDownNW',
+    });
+
+    if (!isBeamed) {
+      const nominalLen = event.baseDen === 32 ? 4.25 : 3.5;
+      const startY = stemDir === 'up' ? minY + upAnchor[1] : maxY + downAnchor[1];
+      let nominalEndY =
+        stemDir === 'up'
+          ? Math.max(0, maxY + nominalLen)
+          : Math.min(0, minY - nominalLen);
+
+      const flagName = flagGlyphForBaseDen(event.baseDen, stemDir);
+      let actualEndY = nominalEndY;
+      if (flagName) {
+        const flagM = metrics.glyphs[flagName];
+        const flagAnchor =
+          stemDir === 'up' ? flagM.anchors?.stemUpNW : flagM.anchors?.stemDownSW;
+        if (flagAnchor) {
+          const stemLeftX = stemCenterXRel - stemThickness / 2;
+          const flagX = stemLeftX - flagAnchor[0];
+          const flagY = nominalEndY - flagAnchor[1];
+          unBeamedFlag = makeGlyphBox(flagName, flagX, flagY, 'flag', metrics, 1, event.id);
+          // Clamp stem end strictly within flag outer ink edge so stem never pokes out
+          if (stemDir === 'up') {
+            actualEndY = Math.min(nominalEndY, unBeamedFlag.bbox.maxY);
+          } else {
+            actualEndY = Math.max(nominalEndY, unBeamedFlag.bbox.minY);
+          }
+          anchors.push({
+            x: flagX + flagAnchor[0],
+            y: flagY + flagAnchor[1],
+            label: stemDir === 'up' ? 'flag.stemUpNW' : 'flag.stemDownSW',
+          });
+        }
+      }
+
+      unBeamedStem = {
+        kind: 'line',
+        x1: stemCenterXRel,
+        y1: startY,
+        x2: stemCenterXRel,
+        y2: actualEndY,
+        thickness: stemThickness,
+        role: 'stem',
+      };
+    }
+  }
+
+  // DOT-01: Augmentation dots
+  const dots: GlyphBox[] = [];
+  if (event.dots > 0) {
+    let maxRightInk = -Infinity;
+    for (const h of heads) {
+      maxRightInk = Math.max(maxRightInk, h.glyph.bbox.maxX);
+    }
+    if (unBeamedFlag) {
+      maxRightInk = Math.max(maxRightInk, unBeamedFlag.bbox.maxX);
+    }
+
+    const sortedDesc = [...steps].sort((a, b) => b - a);
+    const dotSteps = allocateChordDotSteps(sortedDesc);
+    const dotWidth = metrics.glyphs.augmentationDot.width;
+    const dotStartX = maxRightInk + 0.45;
+
+    for (const dStep of dotSteps) {
+      let dotX = dotStartX;
+      for (let i = 0; i < event.dots; i++) {
+        dots.push(makeGlyphBox('augmentationDot', dotX, dStep * 0.5, 'dot', metrics, 1, event.id));
+        dotX += dotWidth + 0.35;
+      }
+    }
+  }
+
+  // SPC-02: Compute exact local ink extents across ALL glyphs & ledger lines
+  let leftExtent = Infinity;
+  let rightExtent = -Infinity;
+  for (const h of heads) {
+    leftExtent = Math.min(leftExtent, h.glyph.bbox.minX);
+    rightExtent = Math.max(rightExtent, h.glyph.bbox.maxX);
+  }
+  for (const ll of ledgerLines) {
+    leftExtent = Math.min(leftExtent, ll.x1);
+    rightExtent = Math.max(rightExtent, ll.x2);
+  }
+  for (const acc of accidentals) {
+    leftExtent = Math.min(leftExtent, acc.bbox.minX);
+    rightExtent = Math.max(rightExtent, acc.bbox.maxX);
+  }
+  for (const d of dots) {
+    leftExtent = Math.min(leftExtent, d.bbox.minX);
+    rightExtent = Math.max(rightExtent, d.bbox.maxX);
+  }
+  if (unBeamedFlag) {
+    leftExtent = Math.min(leftExtent, unBeamedFlag.bbox.minX);
+    rightExtent = Math.max(rightExtent, unBeamedFlag.bbox.maxX);
+  }
+  if (unBeamedStem) {
+    leftExtent = Math.min(leftExtent, unBeamedStem.x1 - unBeamedStem.thickness / 2);
+    rightExtent = Math.max(rightExtent, unBeamedStem.x1 + unBeamedStem.thickness / 2);
+  }
+
+  return {
+    event,
+    measureIndex,
+    isBeamed,
+    stemDir,
+    stemCenterXRel,
+    heads,
+    ledgerLines,
+    accidentals,
+    dots,
+    restGlyph: null,
+    unBeamedStem,
+    unBeamedFlag,
+    leftExtent,
+    rightExtent,
+    anchors,
+  };
+}

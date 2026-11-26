@@ -1,0 +1,20 @@
+{
+  "name": "notula",
+  "version": "0.1.0",
+  "description": "Clean-room, KaTeX-like pure TypeScript music engraving engine driven by SMuFL metrics and sp-unit optical layout.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "metrics:extract": "node scripts/extract-smufl-metrics.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "vite": "^6.2.0",
+    "vitest": "^3.1.0"
+  }
+}

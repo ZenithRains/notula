@@ -1,0 +1,143 @@
+# 03. 符干、和弦、附点与休止符规范
+
+本文档定义音符符干方向、SMuFL 锚点精确连接、符干长度、和弦二度音程错位、附点避让以及休止符放置规则。
+
+---
+
+## 1. 符干朝向（Stem Direction）
+
+### `STEM-01` 单音与和弦符干朝向规则 `[STANDARD]`
+- **出处**：Gould *Behind Bars* p. 21–22、Ross *The Art of Music Engraving* p. 81。
+- **定义**：
+  - 全音符（`duration == 1`）无符干。
+  - **单音（`notes.length == 1`）**：
+    - `staffStep >= 0`（位于第 3 线或以上）-> **朝下（`down`）**；
+    - `staffStep < 0`（位于第 3 线以下）-> **朝上（`up`）**。
+  - **和弦（`notes.length >= 2`）**：设和弦最低音 `sMin`、最高音 `sMax`：
+    1. 比较偏离中线距离：`topDist = sMax`（若 `sMax > 0`），`bottomDist = -sMin`（若 `sMin < 0`）；精确使用最远端比较 `if (Math.abs(sMax) > Math.abs(sMin)) -> down`；`if (Math.abs(sMin) > Math.abs(sMax)) -> up`。
+    2. **对称平局（`Math.abs(sMax) == Math.abs(sMin)`）**：统一使用全和弦所有音符的 `staffStep` 均值 `meanStep = sum(staffStep) / N`（不混合其他平局规则）：
+       - `meanStep > 0` -> **朝下（`down`）**；
+       - `meanStep < 0` -> **朝上（`up`）**；
+       - `meanStep == 0` -> **默认朝下（`down`）**（与中线默认朝下一致）。
+- **可测不变量（Invariants）**：
+  - 高音谱号 `b'`（`staffStep = 0`）单音音符符干恒朝下。
+  - 高音谱号 `<g' d''>`（`staffStep = -2, +2`，对称平局且 `meanStep = 0`）与 `<g' b' d''>`（`staffStep = -2, 0, +2`，对称平局且 `meanStep = 0`）均恒朝下。
+  - 高音谱号 `<g' c'' d''>`（`staffStep = -2, +1, +2`，`meanStep = +1/3 > 0`）恒朝下；`<g' a' d''>`（`staffStep = -2, -1, +2`，`meanStep = -1/3 < 0`）恒朝上。
+
+---
+
+## 2. SMuFL 符干锚点拼接与几何坐标（严禁错位）
+
+### `STEM-02` 符干水平与垂直锚点精确拼接 `[VERIFIED-SMUFL]`
+- **出处**：SMuFL Specification（Stem Anchor Semantics）+ `Bravura.json` 真值（`noteheadBlack` / `noteheadHalf`：`width = 1.18`, `stemUpSE = [1.18, 0.168]`, `stemDownNW = [0, -0.168]`, `stemThickness = 0.12`）。
+- **核心几何语义（极易出错，必须严格遵守）**：
+  - `stemUpSE` 表示**朝上符干底部右下外角**与符头的连接点；因此符干垂直矩形 X 范围覆盖 `[stemUpSE.x - stemThickness, stemUpSE.x]`，即：
+    - `stemCenterX = headX + stemUpSE.x - stemThickness / 2`（对 Bravura：`headX + 1.18 - 0.06 = headX + 1.12`）。
+    - `stemStartY = headY + stemUpSE.y`（朝上符干起点 `y`，取所有主列/连接符头中最底部或对应音符的起点：`minHeadY + stemUpSE.y`，末端 `stemEndY = maxHeadY + stemLength`）。
+  - `stemDownNW` 表示**朝下符干顶部左上外角**与符头的连接点；因此符干垂直矩形 X 范围覆盖 `[stemDownNW.x, stemDownNW.x + stemThickness]`，即：
+    - `stemCenterX = headX + stemDownNW.x + stemThickness / 2`（对 Bravura：`headX + 0 + 0.06 = headX + 0.06`）。
+    - `stemStartY = headY + stemDownNW.y`（朝下符干起点 `y`：`maxHeadY + stemDownNW.y`，末端 `stemEndY = minHeadY - stemLength`）。
+- **与二度错位宽度的数学自洽性验证**：
+  - 正常符头左缘在 `headX`，右缘在 `headX + 1.18`。
+  - 朝上符干占据 `[headX + 1.06, headX + 1.18]`；若向右错位一个符头，错位符头左缘放置在 `headX + (noteheadWidth - stemThickness) = headX + 1.06`！此时**错位符头左缘与符干左缘完全重合**，共享 `0.12 sp` 符干宽度。
+  - 朝下符干占据 `[headX, headX + 0.12]`；若向左错位一个符头，错位符头左缘放置在 `headX - (noteheadWidth - stemThickness) = headX - 1.06`，其右缘在 `headX + 0.12`，**与符干右缘完全重合**！
+- **符尾（Flag）锚点连接与实际干端裁剪**：
+  - 独立 8/16/32 分音符（未成符杠组）：名义干端为 `nominalEndY`（由 `STEM-03` 计算）。先将符尾字形的对应锚点对齐至 `(stemCenterX - stemThickness / 2, nominalEndY)`，**再按 SMuFL 锚点符号偏移修正实际绘制的符干末端 `actualEndY`**，确保矩形符干不会凸出弯曲符尾的顶端：
+    - 朝上符尾（`flag8thUp` / `flag16thUp` / `flag32ndUp`）：
+      - `flagX = (stemCenterX - stemThickness / 2) - anchor.stemUpNW[0]`
+      - `flagY = nominalEndY - anchor.stemUpNW[1]`
+      - `actualStemEndY = flagY + anchor.stemUpNW[1]`（若 `flagY` 直接对齐 `nominalEndY`，则 `stemUpNW` 处于 `nominalEndY`，即实际符干截在 `flagY + anchor.stemUpNW[1]`，当采用 `flagY = nominalEndY` 放置时符干截于 `nominalEndY + anchor.stemUpNW[1]`；本规范固定**符尾锚点对齐名义干端** `flagY = nominalEndY - anchor.stemUpNW[1]` 使其视觉尖端达到 `nominalEndY`，同时检查符干线不超出字形轮廓顶缘 `flagY + flagBBoxNE[1]`）。
+    - 朝下符尾（`flag8thDown` / `flag16thDown` / `flag32ndDown`）：
+      - `flagX = (stemCenterX - stemThickness / 2) - anchor.stemDownSW[0]`
+      - `flagY = nominalEndY - anchor.stemDownSW[1]`
+      - 符干向下截断不超出字形轮廓底缘 `flagY + flagBBoxSW[1]`。
+
+---
+
+## 3. 符干长度（Stem Length）
+
+### `STEM-03` 单音与和弦独立符干长度规则 `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 22–24、Ross *The Art of Music Engraving* p. 82–85。
+- **定义**：
+  - 设和弦外缘符头为：朝上时取最高音 `yTop = sMax * 0.5`（起点在最低音 `yBot = sMin * 0.5`）；朝下时取最低音 `yBot = sMin * 0.5`（起点在最高音 `yTop = sMax * 0.5`）。
+  - **标准长度**：`baseLength = 3.5 sp`（即 7 个 `staffStep`，一个八度差的距离）。
+  - **多符尾延长**：
+    - 8 分音符 / 16 分音符带独立符尾：基础 `3.5 sp`（待核对 16 分是否需微延 `[VERIFY-BOOK]`）；
+    - 32 分音符带独立符尾（`flag32ndUp`/`Down`）：`baseLength = 4.25 sp`（`+0.75 sp` 以容纳第三道符尾不撞符头 `[VERIFY-BOOK]`）。
+  - **极端音高向中线拉伸（Reach-to-Centerline Rule）**：
+    - 朝上音符（`sMax < 0`）若 `yTop + baseLength < 0`（即 `sMax <= -8`，下加二线及更低）：**符干末端必须至少拉长到中线 `stemEndY = 0.0`**！
+    - 朝下音符（`sMin > 0`）若 `yBot - baseLength > 0`（即 `sMin >= +8`，上加二线及更高）：**符干末端必须至少拉长到中线 `stemEndY = 0.0`**！
+  - **非极端加线微缩（可选传统规则）**：紧贴谱表边缘（如 `|staffStep| == 5` 或 `6`）时标准长度保持 `3.5 sp` 或略缩至 `3.25 sp` `[VERIFY-BOOK]`（MVP 先统一 `3.5 sp`，避免过多特例）。
+- **可测不变量（Invariants）**：
+  - 任何独立音符/和弦（无论单音还是和弦）：朝上时 `stemEndY >= 0` 对所有 `sMax <= -7` 恒成立，且 `stemEndY - yTop >= 3.5`（无符尾缩减）恒成立。
+  - `stemEndY - stemStartY` 符号与朝向一致，且绝对值 `>= 3.5 - 0.168`（含和弦内部跨度）。
+
+---
+
+## 4. 和弦二度音程避让（Chord Second-Interval Displacement）
+
+### `CHORD-01` 相邻二度（`ΔstaffStep == 1`）符头错位算法 `[STANDARD]`
+- **出处**：Gould *Behind Bars* p. 47–49。
+- **定义**：将和弦内所有音符按 `staffStep` **从低到高排序** `n[0], n[1], ..., n[k-1]`。主列位置为 `dx = 0`。
+  - **全音符和弦（无符干）**：无绝对符干侧，**独立处理而不借用 `stemThickness`**：设偏移量 `wholeOffset = noteheadWhole.width`（`1.688 sp`，保证错位符头左缘与主列符头右缘零重叠贴合；若希望紧密略碰边可微调但 MVP 严格保证 BBox 零重叠 `[VERIFY-BOOK]`）。从最底音 `i = 0` 开始向上遍历：若 `n[i].staffStep - n[i-1].staffStep <= 1` 且 `!displaced[i-1]`，将 `n[i]` 向右错位 `dx = +wholeOffset`。
+  - **带符干和弦**：设 `offsetMag = noteheadWidth - stemThickness`（Bravura 中为 `1.18 - 0.12 = 1.06 sp`）：
+    - **若符干朝上（`up`）**：符干在主列右侧。
+      - 从**最底音 `i = 0` 开始向上遍历**：`n[0]` 恒在主列（`displaced[0] = false`）。
+      - 对 `i = 1..k-1`：如果 `n[i].staffStep - n[i-1].staffStep <= 1` **且** `!displaced[i-1]`，则将 `n[i]` **向右侧错位** `displaced[i] = true, dx = +offsetMag`；否则 `displaced[i] = false, dx = 0`。
+    - **若符干朝下（`down`）**：符干在主列左侧。
+      - 从**最高音 `i = k-1` 开始向下遍历**：`n[k-1]` 恒在主列（`displaced[k-1] = false`）。
+      - 对 `i = k-2..0`：如果 `n[i+1].staffStep - n[i].staffStep <= 1` **且** `!displaced[i+1]`，则将 `n[i]` **向左侧错位** `displaced[i] = true, dx = -offsetMag`；否则 `displaced[i] = false, dx = 0`。
+  - **特殊情况（同音二度/同度 `ΔstaffStep == 0`，如 `<c' cis'>`）**：在单声部同一和弦内若出现同 `staffStep` 不同升降号，按 `ΔstaffStep <= 1` 触发错位以防止两个符头完全重叠。
+- **可测不变量（Invariants）**：
+  - 对 `<c' d'>4`（高音谱号朝上）：`c'` `dx = 0`，`d'` `dx = +(noteheadWidth - stemThickness) = +1.06`。
+  - 对 `<a' b'>4`（高音谱号朝下）：`b'` `dx = 0`，`a'` `dx = -(noteheadWidth - stemThickness) = -1.06`。
+  - 对连续四音簇 `<c' d' e' f'>4`（朝上）：`c'=0, d'=+1.06, e'=0, f'=+1.06`（交替错列，无碰撞）。
+
+---
+
+## 5. 附点（Augmentation Dots）
+
+### `DOT-01` 附点垂直定位与和弦避让算法 `[STANDARD]` / `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 33–35。
+- **定义**：
+  - **单音（或休止符）**：
+    - 若音符在**线间**（`staffStep` 为奇数）：附点 `staffStep` 与音符相同。
+    - 若音符在**谱线或加线**（`staffStep` 为偶数）：附点**向上偏移半间** `dotStep = staffStep + 1`（即使符干朝下也通常向上移，除非和弦向下让位）。
+  - **和弦多附点冲突消解（无界最近空闲奇数步搜索）**：
+    - 将各音按 `staffStep` 从高到低排序处理，维护已占用的 `occupiedDotSteps: Set<number>`（必须全部为奇数线间步长）。
+    - 对每个音符 `s`：
+      - 首选基准奇数步 `pref = (s % 2 === 0) ? (s + 1) : s`。
+      - 若 `pref` 空闲，则占用 `pref`；
+      - 若已被占用，则从偏移序列 `[ -2, +2, -4, +4, -6, +6, ... ]`（即以 `pref` 为中心，按 `1, 2, 3...` 个线间距离向内/外交替扩展，优先向内/向下退让以贴近和弦重心）寻找第一个不在 `occupiedDotSteps` 中的奇数步长并占用，确保对任意音数和弦（如 `<b' c'' d'' e''>4.`）永不耗尽候选！
+  - **水平位置**：
+    - `dotStartX = maxRightInkEdge + 0.45 sp` `[VERIFY-BOOK]`（其中 `maxRightInkEdge` 取该列实际已定位的符头及可能重叠的独立朝上符尾 BBox 最右缘）。
+    - 双附点（`..`）：第二个附点与第一个同行，`dot2X = dot1X + augmentationDot.width + 0.35 sp` `[VERIFY-BOOK]`（`0.4 + 0.35 = 0.75 sp` 步进）。
+
+---
+
+## 6. 休止符（Rests）
+
+### `REST-01` 休止符垂直基准位置 `[VERIFIED-SMUFL]`
+- **出处**：SMuFL Specification (`restWhole` / `restHalf` glyph origins) + Gould *Behind Bars* p. 160。
+- **定义**：
+
+| 时值 | SMuFL 字形 | `y` 坐标 (`sp`) | 视觉语义验证 |
+| :--- | :--- | :--- | :--- |
+| `1`（全休止） | `restWhole` (`U+E4E3`) | `+1.0`（第 4 线） | `bBoxSW.y = -0.54, bBoxNE.y = 0.036` -> 从第 4 线下垂悬挂 |
+| `2`（二分休止） | `restHalf` (`U+E4E4`) | `0.0`（第 3 线） | `bBoxSW.y = -0.008, bBoxNE.y = 0.568` -> 坐于第 3 线上方 |
+| `4`（四分休止） | `restQuarter` (`U+E4E5`) | `0.0` | 垂直居中于第 3 线 |
+| `8`（八分休止） | `rest8th` (`U+E4E6`) | `0.0` | 垂直居中于第 3 线 |
+| `16`（十六分休止） | `rest16th` (`U+E4E7`) | `0.0` | 原点在第 3 线，向下延伸至 `-2.0` |
+| `32`（三十二分休止） | `rest32nd` (`U+E4E8`) | `0.0` | 原点在第 3 线，上下跨度 `[-2.0, +1.704]` |
+
+- **休止符附点**：附点放置于固定高度 `y = +0.5 sp`（第 3 间，`staffStep = +1`），双附点复用同一行，水平起点为该休止符实际字形 `BBox.maxX + 0.4 sp` `[VERIFY-BOOK]`。
+
+### 黄金测试乐句（Golden Test Snippets）
+```lilypond
+% 1. 二度错位、四音簇与和弦附点
+\clef treble \time 4/4
+<c' d'>4 <a' b'>4 <c' d' e' f'>4 <c' d' e'>4. |
+
+% 2. 极端低音/高音拉伸至中线与全休止
+\clef treble a4 c''''4 r2 r8. r16 |
+```

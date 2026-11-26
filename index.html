@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Notula — 乐谱界 KaTeX 实时排版实验室</title>
+    <link rel="stylesheet" href="/playground/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-title">Notula</span>
+        <span class="brand-sub">Clean-Room SMuFL Music Engraving Engine · MIT</span>
+      </div>
+      <div class="controls">
+        <label class="control">
+          <input id="debugToggle" type="checkbox" />
+          <span>Debug Overlay (BBox / Anchors / sp)</span>
+        </label>
+        <label class="control">
+          <span>Zoom</span>
+          <input id="zoomRange" type="range" min="8" max="20" step="1" value="12" />
+          <span id="zoomValue" class="mono">12 px/sp</span>
+        </label>
+        <label class="control">
+          <input id="justifyToggle" type="checkbox" />
+          <span>Justify</span>
+          <input id="targetWidthInput" type="number" min="20" max="200" step="5" value="80" disabled />
+          <span>sp</span>
+        </label>
+        <button id="copySvgBtn" type="button" class="btn">Copy SVG</button>
+      </div>
+    </header>
+
+    <section class="presets-bar" id="presetsBar"></section>
+
+    <main class="workspace">
+      <section class="pane editor-pane">
+        <div class="pane-header">
+          <span>DSL Input (LilyPond-like)</span>
+          <span id="metricsBadge" class="badge"></span>
+        </div>
+        <textarea id="dslInput" spellcheck="false"></textarea>
+        <div class="diagnostics-pane">
+          <div class="pane-header">
+            <span>Diagnostics &amp; IR Summary</span>
+            <span id="diagCount" class="mono"></span>
+          </div>
+          <ul id="diagList"></ul>
+        </div>
+      </section>
+
+      <section class="pane preview-pane">
+        <div class="pane-header">
+          <span>Engraved Output (Pure sp LayoutTree → SVG)</span>
+          <span id="layoutStats" class="mono"></span>
+        </div>
+        <div id="previewStage" class="preview-stage"></div>
+      </section>
+    </main>
+
+    <script type="module" src="/playground/main.ts"></script>
+  </body>
+</html>
