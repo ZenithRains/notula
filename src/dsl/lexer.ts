@@ -13,12 +13,16 @@ export type Token =
       readonly span: Span;
     }
   | { readonly type: 'rest'; readonly span: Span }
+  | { readonly type: 'spacer'; readonly span: Span }
   | { readonly type: 'ident'; readonly value: string; readonly span: Span }
   | { readonly type: 'int'; readonly value: number; readonly raw: string; readonly span: Span }
   | { readonly type: 'dots'; readonly count: number; readonly span: Span }
   | { readonly type: 'barline'; readonly value: BarlineKind; readonly span: Span }
+  | { readonly type: 'ldangle'; readonly span: Span }
+  | { readonly type: 'rdangle'; readonly span: Span }
   | { readonly type: 'langle'; readonly span: Span }
   | { readonly type: 'rangle'; readonly span: Span }
+  | { readonly type: 'doubleBackslash'; readonly span: Span }
   | { readonly type: 'lbracket'; readonly span: Span }
   | { readonly type: 'rbracket'; readonly span: Span }
   | { readonly type: 'lbrace'; readonly span: Span }
@@ -92,6 +96,11 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
     const start = pos();
 
     if (ch === '\\') {
+      if (source[offset + 1] === '\\') {
+        advance(2);
+        tokens.push({ type: 'doubleBackslash', span: { start, end: pos() } });
+        continue;
+      }
       advance();
       const nameStart = offset;
       while (offset < source.length && /[a-zA-Z]/.test(source[offset]!)) {
@@ -181,6 +190,17 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
+    if (ch === '<' && source[offset + 1] === '<') {
+      advance(2);
+      tokens.push({ type: 'ldangle', span: { start, end: pos() } });
+      continue;
+    }
+    if (ch === '>' && source[offset + 1] === '>') {
+      advance(2);
+      tokens.push({ type: 'rdangle', span: { start, end: pos() } });
+      continue;
+    }
+
     const singleMap: Record<string, Token['type']> = {
       '<': 'langle',
       '>': 'rangle',
@@ -243,6 +263,10 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
 
       if (word === 'r') {
         tokens.push({ type: 'rest', span: { start, end: pos() } });
+        continue;
+      }
+      if (word === 's') {
+        tokens.push({ type: 'spacer', span: { start, end: pos() } });
         continue;
       }
 

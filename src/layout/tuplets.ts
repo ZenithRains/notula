@@ -87,8 +87,13 @@ export function layoutTuplets(
     const stemDirs = entries
       .map((e) => e.col.stemDir)
       .filter((d): d is 'up' | 'down' => d !== null);
+    const forcedRole = entries.find((e) => e.col.stemRole === 'up' || e.col.stemRole === 'down')?.col.stemRole;
     let dir: 1 | -1 = 1;
-    if (stemDirs.length > 0 && stemDirs.every((d) => d === 'down')) {
+    if (forcedRole === 'up') {
+      dir = 1;
+    } else if (forcedRole === 'down') {
+      dir = -1;
+    } else if (stemDirs.length > 0 && stemDirs.every((d) => d === 'down')) {
       dir = -1;
     }
 
@@ -116,7 +121,9 @@ export function layoutTuplets(
       if (entry.col.unBeamedStem) update(entry.col.unBeamedStem.y2);
       if (entry.col.stemCenterXRel !== null) {
         const sx = entry.x + entry.col.stemCenterXRel;
-        const bs = beamedStems.find((st) => Math.abs(st.x1 - sx) < 0.05);
+        const bs =
+          beamedStems.find((st) => st.sourceId === entry.col.event.id) ??
+          beamedStems.find((st) => Math.abs(st.x1 - sx) < 0.05);
         if (bs) update(bs.y2);
         for (const b of beams) {
           const bMinX = Math.min(...b.points.map((p) => p.x));

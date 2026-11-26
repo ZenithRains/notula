@@ -48,6 +48,10 @@ export function parse(source: string): AstDocument {
       next();
       return { value: 'r', span: t.span };
     }
+    if (t.type === 'spacer') {
+      next();
+      return { value: 's', span: t.span };
+    }
     diagnostics.push({
       severity: 'error',
       code: 'PARSE_EXPECTED_HIGHLIGHT_ROLE',
@@ -391,7 +395,7 @@ export function parse(source: string): AstDocument {
       return { body: [], endSpan: openContextSpan };
     }
     next();
-    const body = parseStatementList(true);
+    const body = parseStatementList(true, false);
     const closeBrace = peek();
     if (closeBrace.type === 'rbrace') {
       const rb = next();
@@ -666,6 +670,111 @@ export function parse(source: string): AstDocument {
         break;
       }
 
+      case 'break': {
+        out.push({ kind: 'break', span: cmd.span });
+        break;
+      }
+
+      case 'voiceOne': {
+        out.push({ kind: 'voiceDir', dir: 'up', span: cmd.span });
+        break;
+      }
+
+      case 'voiceTwo': {
+        out.push({ kind: 'voiceDir', dir: 'down', span: cmd.span });
+        break;
+      }
+
+      case 'oneVoice': {
+        out.push({ kind: 'voiceDir', dir: 'neutral', span: cmd.span });
+        break;
+      }
+
+      case 'staff': {
+        let staffId: string | undefined;
+        if (peek().type === 'string') {
+          staffId = (next() as Extract<Token, { type: 'string' }>).value;
+        }
+        const { body, endSpan } = parseBlock(cmd.span);
+        out.push({
+          kind: 'staff',
+          id: staffId,
+          body,
+          span: mergeSpan(cmd.span, endSpan),
+        });
+        break;
+      }
+
+      case 'grandStaff': {
+        let rawBody: AstStatement[] = [];
+        let endSpan = cmd.span;
+        if (peek().type === 'lbrace') {
+          const res = parseBlock(cmd.span);
+          rawBody = res.body;
+          endSpan = res.endSpan;
+        } else if (peek().type === 'ldangle') {
+          const open = next();
+          rawBody = [];
+          while (peek().type !== 'eof' && peek().type !== 'rdangle') {
+            if (peek().type === 'doubleBackslash') {
+              next();
+              continue;
+            }
+            const chunk = parseStatementList(true, true);
+            rawBody.push(...chunk);
+            if (peek().type === 'doubleBackslash') next();
+            else break;
+          }
+          if (peek().type === 'rdangle') {
+            endSpan = next().span;
+          } else {
+            diagnostics.push({
+              severity: 'error',
+              code: 'PARSE_UNCLOSED_POLYPHONY',
+              message: 'Unclosed "<<" in \\grandStaff',
+              span: open.span,
+            });
+            endSpan = peek().span;
+          }
+        } else {
+          diagnostics.push({
+            severity: 'error',
+            code: 'PARSE_EXPECTED_LBRACE',
+            message: 'Expected "{" or "<<" after \\grandStaff',
+            span: cmd.span,
+          });
+        }
+
+        const staves: Extract<AstStatement, { kind: 'staff' }>[] = [];
+        for (const st of rawBody) {
+          if (st.kind === 'staff') {
+            staves.push(st);
+          } else {
+            diagnostics.push({
+              severity: 'error',
+              code: 'PARSE_EXPECTED_STAFF_IN_GRANDSTAFF',
+              message: 'Only \\staff { ... } blocks are allowed directly inside \\grandStaff',
+              span: st.span,
+            });
+          }
+        }
+        if (staves.length === 0) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'PARSE_EMPTY_GRANDSTAFF',
+            message: '\\grandStaff must contain at least one \\staff { ... } block',
+            span: mergeSpan(cmd.span, endSpan),
+          });
+        } else {
+          out.push({
+            kind: 'grandStaff',
+            staves,
+            span: mergeSpan(cmd.span, endSpan),
+          });
+        }
+        break;
+      }
+
       default: {
         diagnostics.push({
           severity: 'error',
@@ -748,11 +857,14 @@ export function parse(source: string): AstDocument {
     out.push(...post.extraBeams);
   };
 
-  const parseStatementList = (stopAtRBrace: boolean): AstStatement[] => {
+  const parseStatementList = (stopAtRBrace: boolean, stopAtPolyDelim = false): AstStatement[] => {
     const out: AstStatement[] = [];
     while (peek().type !== 'eof') {
       const t = peek();
       if (stopAtRBrace && t.type === 'rbrace') {
+        break;
+      }
+      if (stopAtPolyDelim && (t.type === 'doubleBackslash' || t.type === 'rdangle')) {
         break;
       }
       switch (t.type) {
@@ -797,6 +909,54 @@ export function parse(source: string): AstDocument {
             aboveLabels: post.aboveLabels.length > 0 ? post.aboveLabels : undefined,
             belowLabels: post.belowLabels.length > 0 ? post.belowLabels : undefined,
             span: mergeSpan(rt.span, endSpan),
+          });
+          break;
+        }
+        case 'spacer': {
+          const st = next();
+          const duration = parseOptionalDuration();
+          out.push({
+            kind: 'spacer',
+            duration,
+            span: duration ? mergeSpan(st.span, duration.span) : st.span,
+          });
+          break;
+        }
+        case 'ldangle': {
+          const open = next();
+          const voices: AstStatement[][] = [];
+          while (peek().type !== 'eof' && peek().type !== 'rdangle') {
+            if (peek().type === 'lbrace') {
+              voices.push(parseBlock(open.span).body);
+            } else {
+              const branch = parseStatementList(stopAtRBrace, true);
+              voices.push(branch);
+              if (peek().type !== 'doubleBackslash' && peek().type !== 'rdangle') {
+                break;
+              }
+            }
+            if (peek().type === 'doubleBackslash') {
+              next();
+            } else if (peek().type !== 'rdangle') {
+              break;
+            }
+          }
+          let endSpan = open.span;
+          if (peek().type === 'rdangle') {
+            endSpan = next().span;
+          } else {
+            diagnostics.push({
+              severity: 'error',
+              code: 'PARSE_UNCLOSED_POLYPHONY',
+              message: 'Unclosed polyphony block "<<" missing ">>"',
+              span: open.span,
+            });
+            endSpan = peek().span;
+          }
+          out.push({
+            kind: 'polyphony',
+            voices,
+            span: mergeSpan(open.span, endSpan),
           });
           break;
         }

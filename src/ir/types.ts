@@ -55,6 +55,8 @@ export interface GraceEventIR {
   readonly span: Span;
 }
 
+export type VoiceStemRole = 'neutral' | 'up' | 'down';
+
 export interface NoteOrChordEventIR {
   readonly kind: 'notes';
   readonly id: string;
@@ -70,6 +72,7 @@ export interface NoteOrChordEventIR {
   readonly tupletIds?: readonly string[];
   readonly voiceId?: string;
   readonly staffId?: string;
+  readonly stemRole?: VoiceStemRole;
   readonly span: Span;
 }
 
@@ -85,10 +88,25 @@ export interface RestEventIR {
   readonly tupletIds?: readonly string[];
   readonly voiceId?: string;
   readonly staffId?: string;
+  readonly stemRole?: VoiceStemRole;
   readonly span: Span;
 }
 
-export type MeasureEventIR = NoteOrChordEventIR | RestEventIR;
+export interface SpacerEventIR {
+  readonly kind: 'spacer';
+  readonly id: string;
+  readonly baseDen: BaseDurationDen;
+  readonly dots: 0 | 1 | 2;
+  readonly duration: Rational;
+  readonly beatStart: Rational;
+  readonly beamCount: 0;
+  readonly tupletIds?: readonly string[];
+  readonly voiceId?: string;
+  readonly staffId?: string;
+  readonly span: Span;
+}
+
+export type MeasureEventIR = NoteOrChordEventIR | RestEventIR | SpacerEventIR;
 
 export interface BeamGroupIR {
   readonly eventIds: readonly string[];
@@ -114,6 +132,14 @@ export interface TupletIR {
   readonly eventIds: readonly string[];
 }
 
+export interface VoiceIR {
+  readonly voiceId: string;
+  readonly voiceIndex: number;
+  readonly stemRole: VoiceStemRole;
+  readonly events: readonly MeasureEventIR[];
+  readonly beamGroups: readonly BeamGroupIR[];
+}
+
 export interface MeasureIR {
   readonly index: number;
   readonly clef: ClefName;
@@ -123,14 +149,29 @@ export interface MeasureIR {
   readonly showKey: boolean;
   readonly showTime: boolean;
   readonly openingBarline?: '|:';
+  readonly voices: readonly VoiceIR[];
   readonly events: readonly MeasureEventIR[];
   readonly beamGroups: readonly BeamGroupIR[];
   readonly barline: BarlineKind;
   readonly explicitBarline: boolean;
   readonly capacityReached: boolean;
+  readonly breakAfter?: boolean;
 }
 
+export interface StaffIR {
+  readonly id: string;
+  readonly index: number;
+  readonly measures: readonly MeasureIR[];
+  readonly ties: readonly TieLinkIR[];
+  readonly slurs: readonly SlurLinkIR[];
+  readonly tuplets: readonly TupletIR[];
+}
+
+export type StaffGroupKind = 'single' | 'grandStaff' | 'stacked';
+
 export interface ScoreIR {
+  readonly groupKind: StaffGroupKind;
+  readonly staves: readonly StaffIR[];
   readonly measures: readonly MeasureIR[];
   readonly ties: readonly TieLinkIR[];
   readonly slurs: readonly SlurLinkIR[];

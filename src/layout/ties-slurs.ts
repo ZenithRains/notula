@@ -149,7 +149,11 @@ export function layoutTies(
 
       let dir: 1 | -1;
       if (k === 1) {
-        if (fromEntry.col.stemDir === null) {
+        if (fromEntry.col.stemRole === 'up') {
+          dir = 1;
+        } else if (fromEntry.col.stemRole === 'down') {
+          dir = -1;
+        } else if (fromEntry.col.stemDir === null) {
           dir = leftHead.staffStep >= 0 ? 1 : -1;
         } else {
           dir = fromEntry.col.stemDir === 'up' ? -1 : 1;
@@ -320,9 +324,15 @@ export function layoutSlurs(
       .map((e) => e.col.stemDir)
       .filter((d): d is 'up' | 'down' => d !== null);
 
-    // SLUR-02: all up -> below (-1), all down -> above (+1), mixed -> above (+1)
+    // SLUR-02: forced by voice stemRole if polyphonic; else all up -> below (-1), else above (+1)
+    const forcedRole = spanned.find((e) => e.col.stemRole === 'up' || e.col.stemRole === 'down')?.col
+      .stemRole;
     let dir: 1 | -1 = 1;
-    if (noteDirs.length > 0 && noteDirs.every((d) => d === 'up')) {
+    if (forcedRole === 'up') {
+      dir = 1;
+    } else if (forcedRole === 'down') {
+      dir = -1;
+    } else if (noteDirs.length > 0 && noteDirs.every((d) => d === 'up')) {
       dir = -1;
     }
 
@@ -356,8 +366,9 @@ export function layoutSlurs(
         if (col.unBeamedStem) {
           stemEndY = col.unBeamedStem.y2;
         } else {
-          // Find beamed stem matching stemX
-          const bs = beamedStems.find((st) => Math.abs(st.x1 - stemX) < 0.05);
+          const bs =
+            beamedStems.find((st) => st.sourceId === col.event.id) ??
+            beamedStems.find((st) => Math.abs(st.x1 - stemX) < 0.05);
           if (bs) stemEndY = bs.y2;
         }
         return { x: stemX, y: stemEndY + dir * TIE_SLUR_CONSTANTS.slurStemClearance };
@@ -437,4 +448,234 @@ export function layoutSlurs(
   }
 
   return shapes;
+}
+
+/**
+ * SYS-04: Cross-system split Tie half renderer (outgoing to right barline, incoming from courtesy preamble).
+ */
+export function layoutCrossSystemTieHalf(
+  tie: TieLinkIR,
+  kind: 'outgoing' | 'incoming',
+  entry: { col: ColumnLayout; x: number },
+  boundaryX: number,
+  metrics: SmuflMetrics,
+  palette?: Readonly<Record<string, string>>
+): BezierCurveShape | null {
+  if (entry.col.event.kind !== 'notes') return null;
+  const endT = metrics.engravingDefaults.tieEndpointThickness;
+  const midT = metrics.engravingDefaults.tieMidpointThickness;
+  const notes = entry.col.event.notes;
+  const rank = [...notes]
+    .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
+    .findIndex((n) => n.diatonicPitch === tie.diatonicPitch);
+  const head = entry.col.heads[rank];
+  if (!head) return null;
+
+  let dir: 1 | -1;
+  if (entry.col.stemRole === 'up') dir = 1;
+  else if (entry.col.stemRole === 'down') dir = -1;
+  else if (entry.col.stemDir === null) dir = head.staffStep >= 0 ? 1 : -1;
+  else dir = entry.col.stemDir === 'up' ? -1 : 1;
+
+  let x0: number;
+  let x3: number;
+  if (kind === 'outgoing') {
+    let leftEdgeX = entry.x + head.glyph.bbox.maxX;
+    for (const d of entry.col.dots) {
+      if (Math.abs(d.y - head.y) <= 0.6) {
+        leftEdgeX = Math.max(leftEdgeX, entry.x + d.bbox.maxX);
+      }
+    }
+    x0 = leftEdgeX + TIE_SLUR_CONSTANTS.tieHorizontalGap;
+    x3 = Math.max(x0 + 0.8, boundaryX - 0.15);
+  } else {
+    x0 = boundaryX + 0.25;
+    x3 = Math.max(x0 + 0.8, entry.x + head.glyph.bbox.minX - TIE_SLUR_CONSTANTS.tieHorizontalGap);
+  }
+
+  const spanX = x3 - x0;
+  const y0 = head.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
+  const y3 = y0;
+  const archH = Math.max(0.5, Math.min(1.25, 0.42 + 0.08 * spanX));
+  const lift = (4 / 3) * archH;
+
+  const p0: Point = { x: x0, y: y0 };
+  const p3: Point = { x: x3, y: y3 };
+  const p1: Point = { x: x0 + spanX * 0.25, y: y0 + dir * lift };
+  const p2: Point = { x: x0 + spanX * 0.75, y: y3 + dir * lift };
+
+  const pitch = notes.find((n) => n.diatonicPitch === tie.diatonicPitch);
+  const tieTag = pitch?.highlight;
+  const tieColor = resolveHighlightColor(tieTag, palette);
+  const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
+  return bezier ? { ...bezier, role: 'tie', color: tieColor, highlightTag: tieTag } : null;
+}
+
+/**
+ * SYS-04: Cross-system split Slur half or intermediate bridge renderer with full obstacle clearance.
+ */
+export function layoutCrossSystemSlurHalf(
+  kind: 'outgoing' | 'incoming' | 'bridge',
+  entry: { col: ColumnLayout; x: number } | null,
+  startOrEndX: number,
+  beamedStems: readonly LineShape[],
+  metrics: SmuflMetrics,
+  dir: 1 | -1,
+  staffCols: ReadonlyArray<{ col: ColumnLayout; x: number }> = [],
+  tieShapes: readonly BezierCurveShape[] = [],
+  bridgeRange?: readonly [number, number]
+): BezierCurveShape | null {
+  const endT = metrics.engravingDefaults.slurEndpointThickness;
+  const midT = metrics.engravingDefaults.slurMidpointThickness;
+  const halfThick = midT / 2;
+
+  const getAnchor = (e: { col: ColumnLayout; x: number }): Point => {
+    const col = e.col;
+    const headCenterX =
+      e.x +
+      (col.heads.length > 0
+        ? (col.heads[0]!.glyph.bbox.minX + col.heads[0]!.glyph.bbox.maxX) / 2
+        : 0.59);
+    const outerHeadY =
+      col.heads.length > 0
+        ? dir === 1
+          ? col.heads[col.heads.length - 1]!.y
+          : col.heads[0]!.y
+        : 0;
+    const matchingStem =
+      col.stemDir !== null &&
+      ((dir === 1 && col.stemDir === 'up') || (dir === -1 && col.stemDir === 'down'));
+
+    if (matchingStem && col.stemCenterXRel !== null) {
+      const stemX = e.x + col.stemCenterXRel;
+      let stemEndY = outerHeadY + dir * 3.5;
+      if (col.unBeamedStem) {
+        stemEndY = col.unBeamedStem.y2;
+      } else {
+        const bs =
+          beamedStems.find((st) => st.sourceId === col.event.id) ??
+          beamedStems.find((st) => Math.abs(st.x1 - stemX) < 0.05);
+        if (bs) stemEndY = bs.y2;
+      }
+      return { x: stemX, y: stemEndY + dir * TIE_SLUR_CONSTANTS.slurStemClearance };
+    }
+    return { x: headCenterX, y: outerHeadY + dir * TIE_SLUR_CONSTANTS.slurHeadClearance };
+  };
+
+  let p0: Point;
+  let p3: Point;
+  if (kind === 'outgoing' && entry) {
+    p0 = getAnchor(entry);
+    const rightX = Math.max(p0.x + 1.0, startOrEndX - 0.15);
+    p3 = { x: rightX, y: p0.y };
+  } else if (kind === 'incoming' && entry) {
+    p3 = getAnchor(entry);
+    const leftX = Math.min(p3.x - 1.0, startOrEndX + 0.25);
+    p0 = { x: leftX, y: p3.y };
+  } else if (kind === 'bridge' && bridgeRange) {
+    p0 = { x: bridgeRange[0] + 0.25, y: dir * 2.5 };
+    p3 = { x: Math.max(bridgeRange[0] + 1.5, bridgeRange[1] - 0.15), y: dir * 2.5 };
+  } else {
+    return null;
+  }
+
+  // Gather obstacles along the spanned interval [p0.x, p3.x], including ties & notes/stems
+  const obsList: SlurObstacle[] = [];
+  const exemptId = entry?.col.event.id;
+  for (const c of staffCols) {
+    if (c.col.event.id === exemptId) continue;
+    for (const h of c.col.heads) {
+      obsList.push({
+        minX: h.glyph.bbox.minX + c.x,
+        maxX: h.glyph.bbox.maxX + c.x,
+        minY: h.glyph.bbox.minY,
+        maxY: h.glyph.bbox.maxY,
+      });
+    }
+    if (c.col.unBeamedStem) {
+      const s = c.col.unBeamedStem;
+      obsList.push({
+        minX: s.x1 - s.thickness / 2 + c.x,
+        maxX: s.x1 + s.thickness / 2 + c.x,
+        minY: Math.min(s.y1, s.y2),
+        maxY: Math.max(s.y1, s.y2),
+      });
+    }
+  }
+  for (const s of beamedStems) {
+    obsList.push({
+      minX: s.x1 - s.thickness / 2,
+      maxX: s.x1 + s.thickness / 2,
+      minY: Math.min(s.y1, s.y2),
+      maxY: Math.max(s.y1, s.y2),
+    });
+  }
+  for (const t of tieShapes) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const pt of [...t.outer, ...t.inner]) {
+      minX = Math.min(minX, pt.x);
+      maxX = Math.max(maxX, pt.x);
+      minY = Math.min(minY, pt.y);
+      maxY = Math.max(maxY, pt.y);
+    }
+    obsList.push({ minX, maxX, minY, maxY });
+  }
+
+  // Lift open boundary endpoint past any edge obstacles (e.g., incoming tie at start of bar)
+  const nearOpenEdge = (o: SlurObstacle): boolean =>
+    kind === 'incoming'
+      ? o.maxX >= p0.x - 0.1 && o.minX <= p0.x + 3.0
+      : o.maxX >= p3.x - 3.0 && o.minX <= p3.x + 0.1;
+
+  for (const o of obsList) {
+    if (o.maxX < p0.x || o.minX > p3.x || !nearOpenEdge(o)) continue;
+    if (kind === 'incoming') {
+      if (dir === 1 && p0.y < o.maxY + 0.45) p0 = { x: p0.x, y: o.maxY + 0.45 };
+      if (dir === -1 && p0.y > o.minY - 0.45) p0 = { x: p0.x, y: o.minY - 0.45 };
+    } else if (kind === 'outgoing') {
+      if (dir === 1 && p3.y < o.maxY + 0.45) p3 = { x: p3.x, y: o.maxY + 0.45 };
+      if (dir === -1 && p3.y > o.minY - 0.45) p3 = { x: p3.x, y: o.minY - 0.45 };
+    }
+  }
+
+  const buildControls = (a: Point, b: Point, h: number): [Point, Point] => {
+    const vx = b.x - a.x;
+    const vy = b.y - a.y;
+    const L = Math.hypot(vx, vy);
+    const nx = dir * (-vy / L);
+    const ny = dir * (vx / L);
+    const lift = (4 / 3) * h;
+    return [
+      { x: a.x + vx * 0.25 + nx * lift, y: a.y + vy * 0.25 + ny * lift },
+      { x: a.x + vx * 0.75 + nx * lift, y: a.y + vy * 0.75 + ny * lift },
+    ];
+  };
+
+  let archH = Math.max(0.8, Math.min(2.2, 0.55 + 0.14 * Math.hypot(p3.x - p0.x, p3.y - p0.y)));
+  let [p1, p2] = buildControls(p0, p3, archH);
+
+  for (let iter = 0; iter < 6; iter++) {
+    const steps = Math.max(20, Math.ceil(Math.hypot(p3.x - p0.x, p3.y - p0.y) * 6));
+    let maxDeficit = 0;
+    for (let s = 1; s < steps; s++) {
+      const pt = cubicPoint(p0, p1, p2, p3, s / steps);
+      const innerY = pt.y - dir * halfThick;
+      for (const obs of obsList) {
+        if (obs.maxX < p0.x - 0.1 || obs.minX > p3.x + 0.1) continue;
+        if (pt.x >= obs.minX - 0.1 && pt.x <= obs.maxX + 0.1) {
+          const deficit =
+            dir === 1
+              ? obs.maxY + TIE_SLUR_CONSTANTS.slurCollisionPad - innerY
+              : innerY - (obs.minY - TIE_SLUR_CONSTANTS.slurCollisionPad);
+          if (deficit > maxDeficit) maxDeficit = deficit;
+        }
+      }
+    }
+    if (maxDeficit <= 0.01) break;
+    archH += maxDeficit * 1.25;
+    [p1, p2] = buildControls(p0, p3, archH);
+  }
+
+  const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
+  return bezier ? { ...bezier, role: 'slur' } : null;
 }

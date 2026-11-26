@@ -158,6 +158,121 @@ export function buildPreamble(
   return { items, rightEdgeX };
 }
 
+export interface SyncPreambleInput {
+  readonly clef: ClefName;
+  readonly key: KeySignatureIR;
+  readonly time: TimeSignatureIR;
+  readonly showClef: boolean;
+  readonly showKey: boolean;
+  readonly showTime: boolean;
+}
+
+/**
+ * GRAND-01: Synchronized multi-staff preamble column alignment.
+ */
+export function buildSynchronizedPreamble(
+  inputs: readonly SyncPreambleInput[],
+  startX: number,
+  useSystemStartPad: boolean,
+  metrics: SmuflMetrics,
+  compact = false
+): { perStaffItems: GlyphBox[][]; rightEdgeX: number } {
+  const n = inputs.length;
+  const perStaffItems: GlyphBox[][] = Array.from({ length: n }, () => []);
+  const anyShowClef = inputs.some((s) => s.showClef);
+  const anyShowKey = inputs.some((s) => s.showKey && s.key.fifths !== 0);
+  const anyShowTime = inputs.some((s) => s.showTime);
+
+  if (!anyShowClef && !anyShowKey && !anyShowTime) {
+    return { perStaffItems, rightEdgeX: startX };
+  }
+
+  const leftPad = compact ? PREAMBLE_CONSTANTS.compactClefLeftPad : PREAMBLE_CONSTANTS.clefLeftPad;
+  let cursorX = startX + (useSystemStartPad ? leftPad : PREAMBLE_CONSTANTS.inlineBarToChangeGap);
+  let hasPlacedAny = false;
+  let rightEdgeX = startX;
+
+  if (anyShowClef) {
+    let maxClefRight = cursorX;
+    for (let s = 0; s < n; s++) {
+      const inp = inputs[s]!;
+      if (!inp.showClef) continue;
+      const spec = CLEF_SPECS[inp.clef];
+      const m = metrics.glyphs[spec.glyphName];
+      const originX = cursorX - m.bBoxSW[0];
+      const g = makeGlyphBox(spec.glyphName, originX, spec.refStaffStep * 0.5, 'clef', metrics);
+      perStaffItems[s]!.push(g);
+      maxClefRight = Math.max(maxClefRight, g.bbox.maxX);
+    }
+    rightEdgeX = Math.max(rightEdgeX, maxClefRight);
+    cursorX = maxClefRight;
+    hasPlacedAny = true;
+  }
+
+  if (anyShowKey) {
+    if (hasPlacedAny) {
+      cursorX += PREAMBLE_CONSTANTS.clefToKeyGap;
+    }
+    let maxKeyRight = cursorX;
+    for (let s = 0; s < n; s++) {
+      const inp = inputs[s]!;
+      if (!inp.showKey || inp.key.fifths === 0) continue;
+      const isSharp = inp.key.fifths > 0;
+      const count = Math.min(7, Math.abs(inp.key.fifths));
+      const steps = isSharp ? KEY_SHARP_STEPS[inp.clef] : KEY_FLAT_STEPS[inp.clef];
+      const gName: SmuflGlyphName = isSharp ? 'accidentalSharp' : 'accidentalFlat';
+      const m = metrics.glyphs[gName];
+      let kx = cursorX;
+      for (let i = 0; i < count; i++) {
+        const originX = kx - m.bBoxSW[0];
+        const g = makeGlyphBox(gName, originX, steps[i]! * 0.5, 'keyAccidental', metrics);
+        perStaffItems[s]!.push(g);
+        maxKeyRight = Math.max(maxKeyRight, g.bbox.maxX);
+        kx = g.bbox.maxX + PREAMBLE_CONSTANTS.keyAccidentalGap;
+      }
+    }
+    rightEdgeX = Math.max(rightEdgeX, maxKeyRight);
+    cursorX = maxKeyRight;
+    hasPlacedAny = true;
+  }
+
+  if (anyShowTime) {
+    if (hasPlacedAny) {
+      cursorX += PREAMBLE_CONSTANTS.toTimeSigGap;
+    }
+    const perStaffTime = inputs.map((inp) => {
+      if (!inp.showTime) return null;
+      const top = layoutTimeNumber(inp.time.numerator, 1.0, metrics);
+      const bot = layoutTimeNumber(inp.time.denominator, -1.0, metrics);
+      const topW = top.inkMaxX - top.inkMinX;
+      const botW = bot.inkMaxX - bot.inkMinX;
+      return { top, bot, slotW: Math.max(topW, botW) };
+    });
+
+    const maxSlotW = Math.max(...perStaffTime.map((t) => t?.slotW ?? 0));
+    const slotCenter = cursorX + maxSlotW / 2;
+
+    for (let s = 0; s < n; s++) {
+      const t = perStaffTime[s];
+      if (!t) continue;
+      const topShift = slotCenter - (t.top.inkMinX + t.top.inkMaxX) / 2;
+      const botShift = slotCenter - (t.bot.inkMinX + t.bot.inkMaxX) / 2;
+      for (const g of t.top.glyphs) {
+        const placed = makeGlyphBox(g.glyphName, g.x + topShift, g.y, 'timeSig', metrics);
+        perStaffItems[s]!.push(placed);
+        rightEdgeX = Math.max(rightEdgeX, placed.bbox.maxX);
+      }
+      for (const g of t.bot.glyphs) {
+        const placed = makeGlyphBox(g.glyphName, g.x + botShift, g.y, 'timeSig', metrics);
+        perStaffItems[s]!.push(placed);
+        rightEdgeX = Math.max(rightEdgeX, placed.bbox.maxX);
+      }
+    }
+  }
+
+  return { perStaffItems, rightEdgeX };
+}
+
 export function buildLedgerLines(
   heads: readonly PositionedHead[],
   metrics: SmuflMetrics,

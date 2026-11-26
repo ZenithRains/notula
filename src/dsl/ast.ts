@@ -139,6 +139,36 @@ export type AstStatement =
       readonly colorOrRole: string;
       readonly body: readonly AstStatement[];
       readonly span: Span;
+    }
+  | {
+      readonly kind: 'spacer';
+      readonly duration: AstDuration | null;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'break';
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'voiceDir';
+      readonly dir: 'up' | 'down' | 'neutral';
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'polyphony';
+      readonly voices: readonly (readonly AstStatement[])[];
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'staff';
+      readonly id?: string;
+      readonly body: readonly AstStatement[];
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'grandStaff';
+      readonly staves: readonly Extract<AstStatement, { kind: 'staff' }>[];
+      readonly span: Span;
     };
 
 export interface AstDocument {

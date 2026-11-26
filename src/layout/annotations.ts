@@ -305,7 +305,7 @@ export function buildBelowAnnotationLocalItems(
 }
 
 function getItemBBox(item: LayoutItem): BBox {
-  if (item.kind === 'glyph' || item.kind === 'text') {
+  if (item.kind === 'glyph' || item.kind === 'text' || item.kind === 'brace') {
     return item.bbox;
   }
   if (item.kind === 'line') {

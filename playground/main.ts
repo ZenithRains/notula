@@ -1,8 +1,9 @@
-import { BRAVURA_METRICS, compile, renderToString } from '../src/index.js';
+import { BRAVURA_METRICS, compile, compileMicro, renderToString } from '../src/index.js';
 
 interface Preset {
   readonly label: string;
   readonly code: string;
+  readonly wrapWidth?: number;
 }
 
 const PRESETS: readonly Preset[] = [
@@ -73,6 +74,43 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 \\hl secondary { d'8-2( e'8-3^"Passing" } f'8-4 \\hl leading { b'8-5) } c''4^"Cadence"_"V^6_5/V" c''4_"I" |.
 `,
   },
+  {
+    label: '10. SATB 4-Part Chorale (Grand Staff + 2 Voices)',
+    code: `% 4-part chorale: Grand Staff with 2 voices per staff, unison/2nd collisions & Roman numerals
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    << { e'4 g'4 a'4 b'4@leading | c''4 d''4 b'4@leading c''4 | f'4 e'4 d'4 d'4 | e'1 |. } \\\\
+       { c'4 e'4 f'4 g'4 | e'4 f'4 g'4 g'4 | d'4 e'4 c'4 b4@leading | c'1 |. } >>
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    << { g4 c'4 c'4 d'4 | g4 a4 d'4 e'4 | a4 g4 a4 f4 | g1 |. } \\\\
+       { c4_"I" c4_"I^6" f4_"IV" g4_"V" | a4_"vi" d4_"ii^6" g4_"V^7" c4_"I" | d4_"ii" c4_"I^6" f4_"ii^6_5" g,4_"V^7" | c1_"I" |. } >>
+  }
+}
+`,
+  },
+  {
+    label: '11. Responsive System Breaking (8-Bar Piano)',
+    wrapWidth: 72,
+    code: `% 8-bar Grand Staff with automatic DP system breaking and cross-system tie & slur
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key g \\major \\time 3/4
+    \\relative c'' {
+      d4 g,8( a b c) | d4 g,4 g4 | e'8( d c b a g) | fis4( a4 d4~ |
+      d8 b g a b c) | b4( g4 c4) | a8( fis d e fis d) | g2. |.
+    }
+  }
+  \\staff {
+    \\clef bass \\key g \\major \\time 3/4
+    g2 b4 | b4 d'4 b4 | c'2. | d'4 c'4 b4 |
+    g2 e4 | d2 c4 | d2 d4 | g,2. |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
@@ -84,6 +122,8 @@ const zoomRange = document.getElementById('zoomRange') as HTMLInputElement;
 const zoomValue = document.getElementById('zoomValue') as HTMLSpanElement;
 const justifyToggle = document.getElementById('justifyToggle') as HTMLInputElement;
 const targetWidthInput = document.getElementById('targetWidthInput') as HTMLInputElement;
+const wrapToggle = document.getElementById('wrapToggle') as HTMLInputElement;
+const maxWidthInput = document.getElementById('maxWidthInput') as HTMLInputElement;
 const copySvgBtn = document.getElementById('copySvgBtn') as HTMLButtonElement;
 const previewStage = document.getElementById('previewStage') as HTMLDivElement;
 const proseBody = document.getElementById('proseBody') as HTMLDivElement;
@@ -139,6 +179,16 @@ function renderPresets(): void {
       }
       dslInput.value = preset.code;
       lastStaffDsl = preset.code;
+      if (preset.wrapWidth !== undefined) {
+        wrapToggle.checked = true;
+        maxWidthInput.disabled = false;
+        maxWidthInput.value = String(preset.wrapWidth);
+        justifyToggle.checked = false;
+        targetWidthInput.disabled = true;
+      } else {
+        wrapToggle.checked = false;
+        maxWidthInput.disabled = true;
+      }
       renderPresets();
       updateScore();
     });
@@ -151,21 +201,29 @@ function updateScore(): void {
   const pxPerSp = Number(zoomRange.value) || 12;
   zoomValue.textContent = `${pxPerSp} px/sp`;
 
+  const maxWidth =
+    mode === 'display' && wrapToggle.checked ? Number(maxWidthInput.value) : undefined;
   const targetWidth =
-    mode === 'display' && justifyToggle.checked ? Number(targetWidthInput.value) : undefined;
+    mode === 'display' && !wrapToggle.checked && justifyToggle.checked
+      ? Number(targetWidthInput.value)
+      : undefined;
   const res = compile(dslInput.value, {
     mode,
     pxPerSp,
     debug: debugToggle.checked,
     targetWidth,
+    maxWidth,
   });
 
   if (mode === 'micro') {
-    previewStage.innerHTML = `<div style="font-size: 32px; background: #fff; padding: 18px 24px; border: 1px solid var(--border); border-radius: 8px; line-height: 1.5;">Sample inline text ${res.svg} continues smoothly.</div>`;
-    layoutStats.textContent = `mode: micro · width: ${res.layout.width.toFixed(3)} em · y: [${res.layout.minY.toFixed(3)}, ${res.layout.maxY.toFixed(3)}] em`;
+    const micro = compileMicro(dslInput.value);
+    previewStage.innerHTML = `<div style="font-size: 32px; background: #fff; padding: 18px 24px; border: 1px solid var(--border); border-radius: 8px; line-height: 1.5;">Sample inline text ${micro.svg} continues smoothly.</div>`;
+    layoutStats.textContent = `mode: micro · width: ${micro.widthEm.toFixed(3)} em · height: ${micro.heightEm.toFixed(3)} em`;
   } else {
     previewStage.innerHTML = res.svg;
-    layoutStats.textContent = `mode: ${mode} · width: ${res.layout.width.toFixed(2)} sp · y: [${res.layout.minY.toFixed(2)}, ${res.layout.maxY.toFixed(2)}] sp · measures: ${res.ir.measures.length}${res.layout.overflowed ? ' · OVERFLOW' : ''}`;
+    const sysCount = res.layout.systems?.length ?? 1;
+    const sysText = sysCount > 1 ? ` · systems: ${sysCount}` : '';
+    layoutStats.textContent = `mode: ${mode} · width: ${res.layout.width.toFixed(2)} sp · y: [${res.layout.minY.toFixed(2)}, ${res.layout.maxY.toFixed(2)}] sp · measures: ${res.ir.measures.length}${sysText}${res.layout.overflowed ? ' · OVERFLOW' : ''}`;
   }
 
   diagList.innerHTML = '';
@@ -212,9 +270,22 @@ debugToggle.addEventListener('change', updateScore);
 zoomRange.addEventListener('input', updateScore);
 justifyToggle.addEventListener('change', () => {
   targetWidthInput.disabled = !justifyToggle.checked;
+  if (justifyToggle.checked) {
+    wrapToggle.checked = false;
+    maxWidthInput.disabled = true;
+  }
   updateScore();
 });
 targetWidthInput.addEventListener('input', updateScore);
+wrapToggle.addEventListener('change', () => {
+  maxWidthInput.disabled = !wrapToggle.checked;
+  if (wrapToggle.checked) {
+    justifyToggle.checked = false;
+    targetWidthInput.disabled = true;
+  }
+  updateScore();
+});
+maxWidthInput.addEventListener('input', updateScore);
 
 copySvgBtn.addEventListener('click', async () => {
   const svg = previewStage.innerHTML;

@@ -21,9 +21,13 @@ import type {
   PitchIR,
   ScoreIR,
   SlurLinkIR,
+  StaffGroupKind,
+  StaffIR,
   TieLinkIR,
   TimeSignatureIR,
   TupletIR,
+  VoiceIR,
+  VoiceStemRole,
 } from './types.js';
 
 const LETTER_INDEX: Record<PitchLetter, number> = {
@@ -58,6 +62,23 @@ const MAJOR_BASE_FIFTHS: Record<PitchLetter, number> = {
 
 const SHARP_ORDER: readonly PitchLetter[] = ['f', 'c', 'g', 'd', 'a', 'e', 'b'];
 const FLAT_ORDER: readonly PitchLetter[] = ['b', 'e', 'a', 'd', 'g', 'c', 'f'];
+
+const BARLINE_RANK: Readonly<Record<BarlineKind, number>> = {
+  '|': 1,
+  '||': 2,
+  '|:': 3,
+  ':|': 4,
+  '|.': 5,
+  ':|:': 6,
+};
+
+function pickStrongerBarline(
+  a: { barline: BarlineKind; explicit: boolean },
+  b: { barline: BarlineKind; explicit: boolean }
+): { barline: BarlineKind; explicit: boolean } {
+  if (a.explicit !== b.explicit) return a.explicit ? a : b;
+  return BARLINE_RANK[a.barline] >= BARLINE_RANK[b.barline] ? a : b;
+}
 
 export function computeKeyMap(fifths: number): Record<PitchLetter, -1 | 0 | 1> {
   const map: Record<PitchLetter, -1 | 0 | 1> = {
@@ -199,7 +220,6 @@ function computeMeasureBeams(
     if (run.length >= 2) groups.push({ eventIds: run, manual: false });
   };
 
-  // Separate cadenza runs (CAD-01: group contiguous non-tuplet beamable notes by 4, keep tuplets unified) vs metered beats
   const cadenzaIndices: number[] = [];
   const beatBuckets = new Map<number, number[]>();
 
@@ -260,35 +280,82 @@ function computeMeasureBeams(
 
 function resolveNearestOctave(letterIdx: number, explicitDelta: number, prevDiatonic: number): number {
   const prevMod = ((prevDiatonic % 7) + 7) % 7;
-  // Nearest step difference in [-3, +3]
   const diff = (((letterIdx - prevMod + 3) % 7) + 7) % 7 - 3;
   const targetDiatonicBase = prevDiatonic + diff;
   const octBase = Math.round((targetDiatonicBase - letterIdx) / 7);
   return octBase + explicitDelta;
 }
 
-export function analyze(ast: AstDocument): ScoreIR {
-  const diagnostics: Diagnostic[] = [...ast.diagnostics];
+interface IdCounters {
+  event: number;
+  grace: number;
+  tuplet: number;
+}
+
+interface StreamContextConfig {
+  readonly staffId: string;
+  readonly voiceId: string;
+  readonly voiceIndex: number;
+  readonly initialStemRole: VoiceStemRole;
+  readonly startMeasureIndex: number;
+  readonly startClef: ClefName;
+  readonly startKey: KeySignatureIR;
+  readonly startTime: TimeSignatureIR;
+  readonly startDurationDen: BaseDurationDen;
+  readonly startDots: 0 | 1 | 2;
+  readonly startShowClef: boolean;
+  readonly startShowKey: boolean;
+  readonly startShowTime: boolean;
+  readonly startExplicitTimeSeen: boolean;
+  readonly startCadenzaActive: boolean;
+  readonly startRelativeStack: readonly number[];
+  readonly startHighlightStack: readonly string[];
+  readonly counters: IdCounters;
+  readonly allowEmptyMeasureFallback: boolean;
+}
+
+interface VoiceStreamResult {
+  readonly measures: MeasureIR[];
+  readonly ties: TieLinkIR[];
+  readonly slurs: SlurLinkIR[];
+  readonly tuplets: TupletIR[];
+  readonly diagnostics: Diagnostic[];
+  readonly minEventDuration: Rational | null;
+  readonly endClef: ClefName;
+  readonly endKey: KeySignatureIR;
+  readonly endTime: TimeSignatureIR;
+  readonly endDurationDen: BaseDurationDen;
+  readonly endDots: 0 | 1 | 2;
+  readonly endExplicitTimeSeen: boolean;
+  readonly endCadenzaActive: boolean;
+}
+
+function analyzeVoiceStream(
+  stmts: readonly AstStatement[],
+  cfg: StreamContextConfig
+): VoiceStreamResult {
+  const diagnostics: Diagnostic[] = [];
   const measures: MeasureIR[] = [];
   const ties: TieLinkIR[] = [];
   const slurs: SlurLinkIR[] = [];
   const tuplets: TupletIR[] = [];
 
-  let currentClef: ClefName = 'treble';
-  let currentKey: KeySignatureIR = { fifths: 0, mode: 'major' };
-  let currentKeyMap = computeKeyMap(0);
-  let currentTime: TimeSignatureIR = makeTimeSig(4, 4);
+  let currentClef: ClefName = cfg.startClef;
+  let currentKey: KeySignatureIR = cfg.startKey;
+  let currentKeyMap = computeKeyMap(cfg.startKey.fifths);
+  let currentTime: TimeSignatureIR = cfg.startTime;
 
-  let currentDurationDen: BaseDurationDen = 4;
-  let currentDots: 0 | 1 | 2 = 0;
+  let currentDurationDen: BaseDurationDen = cfg.startDurationDen;
+  let currentDots: 0 | 1 | 2 = cfg.startDots;
+  let currentStemRole: VoiceStemRole = cfg.initialStemRole;
 
   let measureClef: ClefName = currentClef;
   let measureKey: KeySignatureIR = currentKey;
   let measureTime: TimeSignatureIR = currentTime;
-  let showClef = true;
-  let showKey = false;
-  let showTime = true;
-  let explicitTimeSeen = false;
+  let showClef = cfg.startShowClef;
+  let showKey = cfg.startShowKey;
+  let showTime = cfg.startShowTime;
+  let explicitTimeSeen = cfg.startExplicitTimeSeen;
   let openingBarline: '|:' | undefined;
 
   let events: MeasureEventIR[] = [];
@@ -297,16 +364,14 @@ export function analyze(ast: AstDocument): ScoreIR {
   let openBeamSpan: Span | null = null;
   let barPos: Rational = ZERO;
   let pendingAutoClose = false;
+  let pendingBreakAfter = false;
   let barState = new Map<number, number>();
-  let eventCounter = 0;
-  let graceCounter = 0;
-  let tupletCounter = 0;
   let minEventDuration: Rational | null = null;
 
-  let cadenzaActive = false;
+  let cadenzaActive = cfg.startCadenzaActive;
   const cadenzaEventIds = new Set<string>();
-  const relativeStack: number[] = [];
-  const highlightStack: string[] = [];
+  const relativeStack: number[] = [...cfg.startRelativeStack];
+  const highlightStack: string[] = [...cfg.startHighlightStack];
 
   interface PendingGraceDraft {
     readonly acciaccatura: boolean;
@@ -330,6 +395,8 @@ export function analyze(ast: AstDocument): ScoreIR {
   let ignoredNestedSlurDepth = 0;
   let lastNoteEventId: string | null = null;
 
+  const currentMeasureGlobalIndex = (): number => cfg.startMeasureIndex + measures.length;
+
   const resetForNextMeasure = (): void => {
     events = [];
     manualBeamRanges = [];
@@ -337,6 +404,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     openBeamSpan = null;
     barPos = ZERO;
     pendingAutoClose = false;
+    pendingBreakAfter = false;
     barState = new Map<number, number>();
     measureClef = currentClef;
     measureKey = currentKey;
@@ -367,8 +435,16 @@ export function analyze(ast: AstDocument): ScoreIR {
     }
 
     const beamGroups = computeMeasureBeams(events, manualBeamRanges, measureTime, cadenzaEventIds);
+    const voice: VoiceIR = {
+      voiceId: cfg.voiceId,
+      voiceIndex: cfg.voiceIndex,
+      stemRole: currentStemRole,
+      events,
+      beamGroups,
+    };
+
     measures.push({
-      index: measures.length,
+      index: currentMeasureGlobalIndex(),
       clef: measureClef,
       key: measureKey,
       time: measureTime,
@@ -376,11 +452,13 @@ export function analyze(ast: AstDocument): ScoreIR {
       showKey,
       showTime,
       openingBarline,
+      voices: [voice],
       events,
       beamGroups,
       barline,
       explicitBarline,
       capacityReached,
+      breakAfter: pendingBreakAfter || undefined,
     });
     resetForNextMeasure();
   };
@@ -416,7 +494,6 @@ export function analyze(ast: AstDocument): ScoreIR {
   };
 
   const dedupChordPitches = (rawPitches: readonly AstPitch[]): AstPitch[] => {
-    // REL-01: resolve relative octaves in input order first, then reset to first pitch
     let resolvedList: AstPitch[];
     if (relativeStack.length > 0 && rawPitches.length > 0) {
       const firstResolved = resolveAstPitch(rawPitches[0]!, true);
@@ -474,7 +551,6 @@ export function analyze(ast: AstDocument): ScoreIR {
       cautionary = p.forcedAccidental === '?' ? true : undefined;
       barState.set(diatonicPitch, p.alter);
     } else if (isCrossBarTied) {
-      // TIE-01: exempt display AND skip barState write so subsequent same-bar notes re-state accidental
       displayedAccidental = null;
     } else if (p.alter !== expectedAlter) {
       displayedAccidental = p.alter;
@@ -546,12 +622,167 @@ export function analyze(ast: AstDocument): ScoreIR {
     }
   };
 
+  const handlePolyphony = (stmt: Extract<AstStatement, { kind: 'polyphony' }>): void => {
+    discardOrphanGrace();
+    flushPendingIfAny();
+
+    let prefixEvents: MeasureEventIR[] = [];
+    let prefixBeatPos = ZERO;
+    if (events.length > 0) {
+      prefixEvents = [...events];
+      prefixBeatPos = barPos;
+      void prefixBeatPos;
+    }
+
+    const branches = stmt.voices.slice(0, 2);
+    if (stmt.voices.length > 2) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'IR_MAX_VOICES_EXCEEDED',
+        message: `At most 2 simultaneous voices per staff are supported in Phase 3 (got ${stmt.voices.length})`,
+        span: stmt.span,
+      });
+    }
+
+    const v1Branch = branches[0] ?? [];
+    const v2Branch = branches[1] ?? [];
+    const baseMeasureIdx = currentMeasureGlobalIndex();
+
+    const sub1 = analyzeVoiceStream(v1Branch, {
+      staffId: cfg.staffId,
+      voiceId: 'v1',
+      voiceIndex: 0,
+      initialStemRole: 'up',
+      startMeasureIndex: baseMeasureIdx,
+      startClef: measureClef,
+      startKey: measureKey,
+      startTime: measureTime,
+      startDurationDen: currentDurationDen,
+      startDots: currentDots,
+      startShowClef: showClef,
+      startShowKey: showKey,
+      startShowTime: showTime,
+      startExplicitTimeSeen: explicitTimeSeen,
+      startCadenzaActive: cadenzaActive,
+      startRelativeStack: relativeStack,
+      startHighlightStack: highlightStack,
+      counters: cfg.counters,
+      allowEmptyMeasureFallback: false,
+    });
+
+    const sub2 = analyzeVoiceStream(v2Branch, {
+      staffId: cfg.staffId,
+      voiceId: 'v2',
+      voiceIndex: 1,
+      initialStemRole: 'down',
+      startMeasureIndex: baseMeasureIdx,
+      startClef: measureClef,
+      startKey: measureKey,
+      startTime: measureTime,
+      startDurationDen: currentDurationDen,
+      startDots: currentDots,
+      startShowClef: false,
+      startShowKey: false,
+      startShowTime: false,
+      startExplicitTimeSeen: explicitTimeSeen,
+      startCadenzaActive: cadenzaActive,
+      startRelativeStack: relativeStack,
+      startHighlightStack: highlightStack,
+      counters: cfg.counters,
+      allowEmptyMeasureFallback: false,
+    });
+
+    diagnostics.push(...sub1.diagnostics, ...sub2.diagnostics);
+    ties.push(...sub1.ties, ...sub2.ties);
+    slurs.push(...sub1.slurs, ...sub2.slurs);
+    tuplets.push(...sub1.tuplets, ...sub2.tuplets);
+    if (sub1.minEventDuration) {
+      minEventDuration = minEventDuration ? minR(minEventDuration, sub1.minEventDuration) : sub1.minEventDuration;
+    }
+    if (sub2.minEventDuration) {
+      minEventDuration = minEventDuration ? minR(minEventDuration, sub2.minEventDuration) : sub2.minEventDuration;
+    }
+
+    if (sub1.measures.length !== sub2.measures.length && branches.length === 2) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'IR_POLYPHONY_MEASURE_MISMATCH',
+        message: `Polyphonic voices have different measure counts (${sub1.measures.length} vs ${sub2.measures.length})`,
+        span: stmt.span,
+      });
+    }
+
+    const totalMerged = Math.max(sub1.measures.length, sub2.measures.length);
+    for (let k = 0; k < totalMerged; k++) {
+      const m1 = sub1.measures[k];
+      const m2 = sub2.measures[k];
+      const refM = m1 ?? m2!;
+
+      const v1Events = k === 0 && prefixEvents.length > 0 ? [...prefixEvents, ...(m1?.events ?? [])] : (m1?.events ?? []);
+      const v2Events = m2?.events ?? [];
+      const v1Beams = m1?.beamGroups ?? [];
+      const v2Beams = m2?.beamGroups ?? [];
+
+      const voices: VoiceIR[] = [
+        {
+          voiceId: 'v1',
+          voiceIndex: 0,
+          stemRole: 'up',
+          events: v1Events,
+          beamGroups: v1Beams,
+        },
+      ];
+      if (branches.length >= 2) {
+        voices.push({
+          voiceId: 'v2',
+          voiceIndex: 1,
+          stemRole: 'down',
+          events: v2Events,
+          beamGroups: v2Beams,
+        });
+      }
+
+      const chosenBar = pickStrongerBarline(
+        { barline: m1?.barline ?? '|', explicit: m1?.explicitBarline ?? false },
+        { barline: m2?.barline ?? '|', explicit: m2?.explicitBarline ?? false }
+      );
+
+      measures.push({
+        index: currentMeasureGlobalIndex(),
+        clef: refM.clef,
+        key: refM.key,
+        time: refM.time,
+        showClef: k === 0 ? refM.showClef || showClef : refM.showClef,
+        showKey: k === 0 ? refM.showKey || showKey : refM.showKey,
+        showTime: k === 0 ? refM.showTime || showTime : refM.showTime,
+        openingBarline: k === 0 ? openingBarline ?? refM.openingBarline : refM.openingBarline,
+        voices,
+        events: [...v1Events, ...v2Events],
+        beamGroups: [...v1Beams, ...v2Beams],
+        barline: chosenBar.barline,
+        explicitBarline: chosenBar.explicit,
+        capacityReached: Boolean((m1?.capacityReached ?? true) && (m2?.capacityReached ?? true)),
+        breakAfter: Boolean(m1?.breakAfter || m2?.breakAfter) || undefined,
+      });
+    }
+
+    currentClef = sub1.endClef;
+    currentKey = sub1.endKey;
+    currentKeyMap = computeKeyMap(currentKey.fifths);
+    currentTime = sub1.endTime;
+    currentDurationDen = sub1.endDurationDen;
+    currentDots = sub1.endDots;
+    explicitTimeSeen = sub1.endExplicitTimeSeen;
+    cadenzaActive = sub1.endCadenzaActive;
+    resetForNextMeasure();
+  };
+
   const processStatements = (
-    stmts: readonly AstStatement[],
+    list: readonly AstStatement[],
     ratioMult: Rational,
     activeTuplets: Array<{ id: string; num: number; den: number; eventIds: string[] }>
   ): void => {
-    for (const stmt of stmts) {
+    for (const stmt of list) {
       switch (stmt.kind) {
         case 'clef': {
           discardOrphanGrace();
@@ -589,7 +820,7 @@ export function analyze(ast: AstDocument): ScoreIR {
           currentKeyMap = computeKeyMap(fifths);
           if (events.length === 0) {
             measureKey = currentKey;
-            showKey = fifths !== 0 || measures.length > 0;
+            showKey = fifths !== 0 || currentMeasureGlobalIndex() > 0;
           } else {
             diagnostics.push({
               severity: 'warning',
@@ -625,7 +856,7 @@ export function analyze(ast: AstDocument): ScoreIR {
           discardOrphanGrace();
           if (stmt.on) {
             cadenzaActive = true;
-            if (measures.length === 0 && events.length === 0 && !explicitTimeSeen) {
+            if (currentMeasureGlobalIndex() === 0 && events.length === 0 && !explicitTimeSeen) {
               showTime = false;
             }
           } else {
@@ -633,6 +864,24 @@ export function analyze(ast: AstDocument): ScoreIR {
             if (events.length > 0 && cmp(barPos, measureTime.measureCapacity) >= 0) {
               pendingAutoClose = true;
             }
+          }
+          break;
+        }
+
+        case 'voiceDir': {
+          currentStemRole = stmt.dir;
+          break;
+        }
+
+        case 'break': {
+          if (pendingAutoClose) {
+            pendingBreakAfter = true;
+            commitMeasure('|', true);
+          } else if (events.length === 0 && measures.length > 0) {
+            const prev = measures[measures.length - 1]!;
+            measures[measures.length - 1] = { ...prev, breakAfter: true };
+          } else {
+            pendingBreakAfter = true;
           }
           break;
         }
@@ -668,6 +917,11 @@ export function analyze(ast: AstDocument): ScoreIR {
           break;
         }
 
+        case 'polyphony': {
+          handlePolyphony(stmt);
+          break;
+        }
+
         case 'highlight': {
           highlightStack.push(stmt.colorOrRole);
           processStatements(stmt.body, ratioMult, activeTuplets);
@@ -683,7 +937,7 @@ export function analyze(ast: AstDocument): ScoreIR {
         case 'relative': {
           const ref = stmt.refPitch
             ? stmt.refPitch.octave * 7 + LETTER_INDEX[stmt.refPitch.letter]
-            : 4 * 7 + 0; // default c' = C4
+            : 4 * 7 + 0;
           relativeStack.push(ref);
           processStatements(stmt.body, ratioMult, activeTuplets);
           relativeStack.pop();
@@ -709,7 +963,7 @@ export function analyze(ast: AstDocument): ScoreIR {
             });
           }
           const tup = {
-            id: `tup-${++tupletCounter}`,
+            id: `tup-${++cfg.counters.tuplet}`,
             num: stmt.num,
             den: stmt.den,
             eventIds: [] as string[],
@@ -726,8 +980,6 @@ export function analyze(ast: AstDocument): ScoreIR {
 
         case 'note':
         case 'chord': {
-          // Deterministic 4-step settlement order (TIE-01):
-          // 1. Flush pendingAutoClose if crossing into a new measure
           flushPendingIfAny();
 
           if (stmt.duration) {
@@ -737,12 +989,11 @@ export function analyze(ast: AstDocument): ScoreIR {
           const dur = mul(durationToRational(currentDurationDen, currentDots), ratioMult);
           minEventDuration = minEventDuration ? minR(minEventDuration, dur) : dur;
 
-          // 2. Process pending grace notes into current measure's barState
           let gracePrefix: GraceEventIR[] | undefined;
           if (pendingGrace.length > 0) {
             gracePrefix = pendingGrace.map((gd) => ({
               kind: 'grace',
-              id: `grc-${++graceCounter}`,
+              id: `grc-${++cfg.counters.grace}`,
               acciaccatura: gd.acciaccatura,
               notes: gd.rawPitches.map((gp) => buildPitchIR(gp, false, gd.highlight)),
               baseDen: gd.baseDen,
@@ -754,16 +1005,15 @@ export function analyze(ast: AstDocument): ScoreIR {
             pendingGrace = [];
           }
 
-          // 3. Resolve host pitches (REL-01 + dedup) and match pendingTie
           const eventHl = stmt.highlight ?? highlightStack[highlightStack.length - 1];
           const rawPitches: readonly AstPitch[] =
             stmt.kind === 'note' ? [resolveAstPitch(stmt.pitch, true)] : dedupChordPitches(stmt.pitches);
-          const evId = `ev-${++eventCounter}`;
+          const evId = `ev-${++cfg.counters.event}`;
 
           const matchedTieKeys = new Set<string>();
           let isCrossBarTie = false;
           if (pendingTie) {
-            isCrossBarTie = pendingTie.fromMeasureIndex < measures.length;
+            isCrossBarTie = pendingTie.fromMeasureIndex < currentMeasureGlobalIndex();
             let matchedAny = false;
             for (const tp of pendingTie.pitches) {
               for (const hp of rawPitches) {
@@ -791,7 +1041,6 @@ export function analyze(ast: AstDocument): ScoreIR {
             pendingTie = null;
           }
 
-          // 4. Resolve host accidentals (cross-bar tied pitch skips barState write)
           const notes = rawPitches.map((hp) => {
             const hpDp = hp.octave * 7 + LETTER_INDEX[hp.letter];
             const isTied = matchedTieKeys.has(`${hpDp}:${hp.alter}`);
@@ -829,8 +1078,9 @@ export function analyze(ast: AstDocument): ScoreIR {
             annotations,
             gracePrefix,
             tupletIds: tupIds,
-            voiceId: 'v1',
-            staffId: 's1',
+            voiceId: cfg.voiceId,
+            staffId: cfg.staffId,
+            stemRole: currentStemRole !== 'neutral' ? currentStemRole : undefined,
             span: stmt.span,
           };
           events.push(ev);
@@ -838,7 +1088,6 @@ export function analyze(ast: AstDocument): ScoreIR {
           if (cadenzaActive) cadenzaEventIds.add(evId);
           barPos = add(barPos, dur);
 
-          // Handle slur start/end postfixes (SLUR-01)
           if (stmt.slurStart) {
             if (activeSlurStartId !== null) {
               diagnostics.push({
@@ -879,11 +1128,10 @@ export function analyze(ast: AstDocument): ScoreIR {
             }
           }
 
-          // Store outgoing tie
           if (stmt.tie) {
             pendingTie = {
               fromEventId: evId,
-              fromMeasureIndex: measures.length,
+              fromMeasureIndex: currentMeasureGlobalIndex(),
               pitches: notes,
               span: stmt.span,
             };
@@ -926,7 +1174,7 @@ export function analyze(ast: AstDocument): ScoreIR {
           const dur = mul(durationToRational(currentDurationDen, currentDots), ratioMult);
           minEventDuration = minEventDuration ? minR(minEventDuration, dur) : dur;
 
-          const evId = `ev-${++eventCounter}`;
+          const evId = `ev-${++cfg.counters.event}`;
           const tupIds = activeTuplets.length > 0 ? activeTuplets.map((t) => t.id) : undefined;
           for (const t of activeTuplets) t.eventIds.push(evId);
 
@@ -951,8 +1199,63 @@ export function analyze(ast: AstDocument): ScoreIR {
             beamCount: 0,
             annotations: restAnnotations,
             tupletIds: tupIds,
-            voiceId: 'v1',
-            staffId: 's1',
+            voiceId: cfg.voiceId,
+            staffId: cfg.staffId,
+            stemRole: currentStemRole !== 'neutral' ? currentStemRole : undefined,
+            span: stmt.span,
+          });
+          barPos = add(barPos, dur);
+
+          if (!cadenzaActive) {
+            const capCmp = cmp(barPos, measureTime.measureCapacity);
+            if (capCmp === 0) {
+              pendingAutoClose = true;
+            } else if (capCmp > 0) {
+              diagnostics.push({
+                severity: 'warning',
+                code: 'IR_MEASURE_OVERFLOW',
+                message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
+                span: stmt.span,
+              });
+              commitMeasure('|', false);
+            }
+          }
+          break;
+        }
+
+        case 'spacer': {
+          discardOrphanGrace();
+          if (pendingTie) {
+            diagnostics.push({
+              severity: 'warning',
+              code: 'IR_UNMATCHED_TIE',
+              message: 'Tie "~" cannot connect into a spacer rest',
+              span: pendingTie.span,
+            });
+            pendingTie = null;
+          }
+          flushPendingIfAny();
+
+          if (stmt.duration) {
+            currentDurationDen = stmt.duration.baseDen;
+            currentDots = stmt.duration.dots;
+          }
+          const dur = mul(durationToRational(currentDurationDen, currentDots), ratioMult);
+          const evId = `ev-${++cfg.counters.event}`;
+          const tupIds = activeTuplets.length > 0 ? activeTuplets.map((t) => t.id) : undefined;
+          for (const t of activeTuplets) t.eventIds.push(evId);
+
+          events.push({
+            kind: 'spacer',
+            id: evId,
+            baseDen: currentDurationDen,
+            dots: currentDots,
+            duration: dur,
+            beatStart: barPos,
+            beamCount: 0,
+            tupletIds: tupIds,
+            voiceId: cfg.voiceId,
+            staffId: cfg.staffId,
             span: stmt.span,
           });
           barPos = add(barPos, dur);
@@ -1034,13 +1337,23 @@ export function analyze(ast: AstDocument): ScoreIR {
           openBeamSpan = null;
           break;
         }
+
+        case 'staff':
+        case 'grandStaff': {
+          diagnostics.push({
+            severity: 'error',
+            code: 'IR_NESTED_STAFF_BLOCK',
+            message: `\\${stmt.kind} cannot be nested inside a voice stream`,
+            span: stmt.span,
+          });
+          break;
+        }
       }
     }
   };
 
-  processStatements(ast.statements, ONE, []);
+  processStatements(stmts, ONE, []);
 
-  // EOF cleanups
   discardOrphanGrace();
   const trailingTie = pendingTie as PendingTie | null;
   if (trailingTie) {
@@ -1065,9 +1378,9 @@ export function analyze(ast: AstDocument): ScoreIR {
 
   if (pendingAutoClose || events.length > 0) {
     commitMeasure('|', cadenzaActive || pendingAutoClose || eq(barPos, measureTime.measureCapacity));
-  } else if (measures.length === 0) {
+  } else if (measures.length === 0 && cfg.allowEmptyMeasureFallback) {
     measures.push({
-      index: 0,
+      index: currentMeasureGlobalIndex(),
       clef: measureClef,
       key: measureKey,
       time: measureTime,
@@ -1075,6 +1388,15 @@ export function analyze(ast: AstDocument): ScoreIR {
       showKey,
       showTime,
       openingBarline,
+      voices: [
+        {
+          voiceId: cfg.voiceId,
+          voiceIndex: cfg.voiceIndex,
+          stemRole: currentStemRole,
+          events: [],
+          beamGroups: [],
+        },
+      ],
       events: [],
       beamGroups: [],
       barline: '|',
@@ -1088,7 +1410,177 @@ export function analyze(ast: AstDocument): ScoreIR {
     ties,
     slurs,
     tuplets,
-    minEventDuration: minEventDuration ?? rational(1, 8),
+    diagnostics,
+    minEventDuration,
+    endClef: currentClef,
+    endKey: currentKey,
+    endTime: currentTime,
+    endDurationDen: currentDurationDen,
+    endDots: currentDots,
+    endExplicitTimeSeen: explicitTimeSeen,
+    endCadenzaActive: cadenzaActive,
+  };
+}
+
+function analyzeSingleStaffStatements(
+  stmts: readonly AstStatement[],
+  staffId: string,
+  staffIndex: number,
+  counters: IdCounters
+): { staff: StaffIR; diagnostics: Diagnostic[]; minEventDuration: Rational | null } {
+  const res = analyzeVoiceStream(stmts, {
+    staffId,
+    voiceId: 'v1',
+    voiceIndex: 0,
+    initialStemRole: 'neutral',
+    startMeasureIndex: 0,
+    startClef: 'treble',
+    startKey: { fifths: 0, mode: 'major' },
+    startTime: makeTimeSig(4, 4),
+    startDurationDen: 4,
+    startDots: 0,
+    startShowClef: true,
+    startShowKey: false,
+    startShowTime: true,
+    startExplicitTimeSeen: false,
+    startCadenzaActive: false,
+    startRelativeStack: [],
+    startHighlightStack: [],
+    counters,
+    allowEmptyMeasureFallback: true,
+  });
+
+  return {
+    staff: {
+      id: staffId,
+      index: staffIndex,
+      measures: res.measures,
+      ties: res.ties,
+      slurs: res.slurs,
+      tuplets: res.tuplets,
+    },
+    diagnostics: res.diagnostics,
+    minEventDuration: res.minEventDuration,
+  };
+}
+
+export function analyze(ast: AstDocument): ScoreIR {
+  const diagnostics: Diagnostic[] = [...ast.diagnostics];
+  const counters: IdCounters = { event: 0, grace: 0, tuplet: 0 };
+
+  const grandNode = ast.statements.find(
+    (s): s is Extract<AstStatement, { kind: 'grandStaff' }> => s.kind === 'grandStaff'
+  );
+  const topStaves = ast.statements.filter(
+    (s): s is Extract<AstStatement, { kind: 'staff' }> => s.kind === 'staff'
+  );
+
+  let groupKind: StaffGroupKind = 'single';
+  let staffNodes: readonly Extract<AstStatement, { kind: 'staff' }>[] = [];
+
+  if (grandNode) {
+    groupKind = 'grandStaff';
+    staffNodes = grandNode.staves;
+  } else if (topStaves.length > 0) {
+    groupKind = topStaves.length > 1 ? 'stacked' : 'single';
+    staffNodes = topStaves;
+  }
+
+  let staves: StaffIR[];
+  let globalMinDuration: Rational | null = null;
+
+  if (staffNodes.length > 0) {
+    staves = staffNodes.map((st, idx) => {
+      const staffId = st.id ?? `s${idx + 1}`;
+      const res = analyzeSingleStaffStatements(st.body, staffId, idx, counters);
+      diagnostics.push(...res.diagnostics);
+      if (res.minEventDuration) {
+        globalMinDuration = globalMinDuration
+          ? minR(globalMinDuration, res.minEventDuration)
+          : res.minEventDuration;
+      }
+      return res.staff;
+    });
+
+    // Synchronize measure count, breakAfter, openingBarline, and barline strength across staves
+    const maxMeasures = Math.max(...staves.map((s) => s.measures.length));
+    const hasMismatch = staves.some((s) => s.measures.length !== maxMeasures);
+    if (hasMismatch) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'IR_STAFF_MEASURE_MISMATCH',
+        message: `Staves have unequal measure counts (${staves.map((s) => s.measures.length).join(' vs ')}); shorter staves padded`,
+        span: staffNodes[0]!.span,
+      });
+    }
+
+    const paddedStaves: StaffIR[] = staves.map((s) => {
+      if (s.measures.length >= maxMeasures) return s;
+      const last = s.measures[s.measures.length - 1]!;
+      const padded = [...s.measures];
+      while (padded.length < maxMeasures) {
+        padded.push({
+          index: padded.length,
+          clef: last.clef,
+          key: last.key,
+          time: last.time,
+          showClef: false,
+          showKey: false,
+          showTime: false,
+          voices: [{ voiceId: 'v1', voiceIndex: 0, stemRole: 'neutral', events: [], beamGroups: [] }],
+          events: [],
+          beamGroups: [],
+          barline: '|',
+          explicitBarline: false,
+          capacityReached: true,
+        });
+      }
+      return { ...s, measures: padded };
+    });
+
+    const syncedMeasuresByStaff: MeasureIR[][] = paddedStaves.map((s) => [...s.measures]);
+    for (let mIdx = 0; mIdx < maxMeasures; mIdx++) {
+      let chosenBar = { barline: '|' as BarlineKind, explicit: false };
+      let anyBreak = false;
+      let sharedOpening: '|:' | undefined;
+      for (const sMeasures of syncedMeasuresByStaff) {
+        const m = sMeasures[mIdx]!;
+        chosenBar = pickStrongerBarline(chosenBar, { barline: m.barline, explicit: m.explicitBarline });
+        if (m.breakAfter) anyBreak = true;
+        if (m.openingBarline) sharedOpening = m.openingBarline;
+      }
+      for (let sIdx = 0; sIdx < syncedMeasuresByStaff.length; sIdx++) {
+        const prev = syncedMeasuresByStaff[sIdx]![mIdx]!;
+        syncedMeasuresByStaff[sIdx]![mIdx] = {
+          ...prev,
+          barline: chosenBar.barline,
+          explicitBarline: chosenBar.explicit,
+          openingBarline: sharedOpening,
+          breakAfter: anyBreak || undefined,
+        };
+      }
+    }
+
+    staves = paddedStaves.map((s, idx) => ({
+      ...s,
+      measures: syncedMeasuresByStaff[idx]!,
+    }));
+  } else {
+    const res = analyzeSingleStaffStatements(ast.statements, 's1', 0, counters);
+    diagnostics.push(...res.diagnostics);
+    globalMinDuration = res.minEventDuration;
+    staves = [res.staff];
+  }
+
+  const primary = staves[0]!;
+  return {
+    groupKind,
+    staves,
+    measures: primary.measures,
+    ties: primary.ties,
+    slurs: primary.slurs,
+    tuplets: primary.tuplets,
+    minEventDuration: globalMinDuration ?? rational(1, 8),
     diagnostics,
   };
 }

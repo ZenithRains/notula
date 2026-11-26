@@ -126,6 +126,27 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
   }
   parts.push('  </g>');
 
+  // Layer 3b: Grand Staff Braces
+  parts.push(`  <g class="notula-braces" fill="${escapeXml(color)}">`);
+  for (const item of tree.items) {
+    if (item.kind !== 'brace') continue;
+    const [to0, to1, to2, to3] = item.topOuter;
+    const [, bo1, bo2, bo3] = item.botOuter;
+    const [, bi1, bi2, bi3] = item.botInner;
+    const [, ti1, ti2, ti3] = item.topInner;
+    const d = [
+      `M ${ptStr(to0)}`,
+      `C ${ptStr(to1)} ${ptStr(to2)} ${ptStr(to3)}`,
+      `C ${ptStr(bo1)} ${ptStr(bo2)} ${ptStr(bo3)}`,
+      `C ${ptStr(bi1)} ${ptStr(bi2)} ${ptStr(bi3)}`,
+      `C ${ptStr(ti1)} ${ptStr(ti2)} ${ptStr(ti3)} Z`,
+    ].join(' ');
+    parts.push(
+      `    <path class="notula-brace" d="${d}"${item.color ? ` fill="${escapeXml(item.color)}"` : ''} />`
+    );
+  }
+  parts.push('  </g>');
+
   // Layer 4: SMuFL Glyphs
   parts.push(`  <g class="notula-glyphs" fill="${escapeXml(color)}">`);
   for (const item of tree.items) {
@@ -178,7 +199,7 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
     }
 
     for (const item of tree.items) {
-      if (item.kind === 'glyph' || item.kind === 'text') {
+      if (item.kind === 'glyph' || item.kind === 'text' || item.kind === 'brace') {
         const bx = toSvgX(item.bbox.minX);
         const by = toSvgY(item.bbox.maxY);
         const bw = (item.bbox.maxX - item.bbox.minX) * pxPerSp;
@@ -201,8 +222,9 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
       const cx = toSvgX(col.x);
       const rl = toSvgX(col.rodLeft);
       const rr = toSvgX(col.rodRight);
-      const ryTop = toSvgY(3.2);
-      const ryBot = toSvgY(-3.2);
+      const scy = col.staffCenterY ?? 0;
+      const ryTop = toSvgY(scy + 3.2);
+      const ryBot = toSvgY(scy - 3.2);
       parts.push(
         `    <line x1="${fmt(cx)}" y1="${fmt(ryTop)}" x2="${fmt(cx)}" y2="${fmt(ryBot)}" stroke="rgba(99,102,241,0.45)" stroke-width="0.8" />`
       );

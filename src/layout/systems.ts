@@ -1,0 +1,1170 @@
+import { cmp, ZERO, sub, type Rational, rational } from '../core/rational.js';
+import type { BarlineKind } from '../dsl/ast.js';
+import type {
+  BeamGroupIR,
+  MeasureEventIR,
+  MeasureIR,
+  NoteOrChordEventIR,
+  RestEventIR,
+  ScoreIR,
+  StaffIR,
+} from '../ir/types.js';
+import { BRAVURA_METRICS, type SmuflMetrics } from '../metrics/bravura-metrics.js';
+import { layoutAnnotations, PEDAGOGY_CONSTANTS } from './annotations.js';
+import { chooseGroupStemDirection, layoutBeamGroup } from './beaming.js';
+import { layoutGracePrefix } from './grace.js';
+import { buildGrandStaffBrace, resolveVoicePairCollision } from './polyphony.js';
+import {
+  buildBarlineShapes,
+  buildConnectedBarlineShapes,
+  computeIdealSpace,
+  computeLedgerRodExtra,
+  computeOpticalDelta,
+  computeSMin,
+  resolveScoreDMin,
+  SPACING_CONSTANTS,
+} from './spacing.js';
+import {
+  buildSynchronizedPreamble,
+  diatonicToStaffStep,
+  PREAMBLE_CONSTANTS,
+  type SyncPreambleInput,
+} from './staff.js';
+import { layoutNoteColumn, layoutRestColumn } from './stems-chords.js';
+import {
+  layoutCrossSystemSlurHalf,
+  layoutCrossSystemTieHalf,
+  layoutSlurs,
+  layoutTies,
+} from './ties-slurs.js';
+import { layoutTuplets } from './tuplets.js';
+import {
+  shiftItemX,
+  shiftItemY,
+  type BBox,
+  type ColumnLayout,
+  type DebugColumnInfo,
+  type GlyphBox,
+  type LayoutItem,
+  type LayoutOptions,
+  type LayoutTree,
+  type LineShape,
+  type PolygonShape,
+  type SystemBounds,
+} from './types.js';
+
+export const SYSTEM_CONSTANTS = {
+  grandStaffMarginLeft: 1.5,
+  braceGapToBarline: 0.4,
+  minInterStaffDistance: 10.0,
+  interStaffInkClearance: 1.4,
+  defaultSystemGap: 3.5,
+  raggedLastRatio: 0.65,
+} as const;
+
+function ratKey(r: Rational): string {
+  return `${r.num}/${r.den}`;
+}
+
+interface BuiltColSlot {
+  readonly staffIdx: number;
+  readonly voiceIdx: number;
+  readonly col: ColumnLayout;
+}
+
+interface MeasureBeatSlice {
+  readonly time: Rational;
+  readonly slots: readonly BuiltColSlot[];
+  readonly maxSpacerEnd: Rational;
+}
+
+interface PreparedMeasureStaff {
+  readonly measure: MeasureIR;
+  readonly beatSlices: Map<string, ColumnLayout[]>;
+  readonly allEventsSpanEnd: Rational;
+}
+
+interface PreparedStaff {
+  readonly staff: StaffIR;
+  readonly measures: PreparedMeasureStaff[];
+}
+
+function measureEndFromEvents(m: MeasureIR): Rational {
+  let maxEnd: Rational = ZERO;
+  for (const ev of m.events) {
+    const end: Rational = {
+      num: ev.beatStart.num * ev.duration.den + ev.duration.num * ev.beatStart.den,
+      den: ev.beatStart.den * ev.duration.den,
+    };
+    if (cmp(end, maxEnd) > 0) maxEnd = end;
+  }
+  return maxEnd.num > 0 ? maxEnd : m.time.measureCapacity;
+}
+
+function buildPreparedStaves(
+  ir: ScoreIR,
+  metrics: SmuflMetrics,
+  palette?: Readonly<Record<string, string>>
+): PreparedStaff[] {
+  return ir.staves.map((staff) => {
+    const measures: PreparedMeasureStaff[] = staff.measures.map((m) => {
+      const hasTwoVoices =
+        m.voices.length >= 2 && m.voices.some((v, idx) => idx > 0 && v.events.length > 0);
+      const beamedStemDir = new Map<string, 'up' | 'down'>();
+      const beamedIds = new Set<string>();
+
+      for (const v of m.voices) {
+        const evMap = new Map(v.events.map((e) => [e.id, e] as const));
+        const forcedDir =
+          hasTwoVoices && v.voiceIndex === 0
+            ? 'up'
+            : hasTwoVoices && v.voiceIndex === 1
+              ? 'down'
+              : undefined;
+
+        for (const bg of v.beamGroups) {
+          const noteEvs = bg.eventIds
+            .map((id) => evMap.get(id))
+            .filter((e): e is NoteOrChordEventIR => e !== undefined && e.kind === 'notes');
+          if (noteEvs.length >= 2) {
+            const dir =
+              forcedDir ??
+              (v.stemRole === 'up' || v.stemRole === 'down'
+                ? v.stemRole
+                : chooseGroupStemDirection(noteEvs, (dp) => diatonicToStaffStep(dp, m.clef)));
+            for (const ev of noteEvs) {
+              beamedIds.add(ev.id);
+              beamedStemDir.set(ev.id, dir);
+            }
+          }
+        }
+      }
+
+      // Build local columns grouped by (voiceIndex, beatStart)
+      const voiceBuckets = new Map<string, { v1?: ColumnLayout; v2?: ColumnLayout }>();
+
+      for (const v of m.voices) {
+        const defaultRole =
+          hasTwoVoices && v.voiceIndex === 0
+            ? 'up'
+            : hasTwoVoices && v.voiceIndex === 1
+              ? 'down'
+              : v.stemRole;
+
+        for (const ev of v.events) {
+          if (ev.kind === 'spacer') continue;
+          const role =
+            hasTwoVoices && v.voiceIndex === 0
+              ? 'up'
+              : hasTwoVoices && v.voiceIndex === 1
+                ? 'down'
+                : (ev as NoteOrChordEventIR | RestEventIR).stemRole ?? defaultRole;
+
+          let col: ColumnLayout;
+          if (ev.kind === 'rest') {
+            col = layoutRestColumn(ev, m.index, metrics, role);
+          } else {
+            const baseCol = layoutNoteColumn(
+              ev,
+              m.index,
+              m.clef,
+              metrics,
+              beamedIds.has(ev.id),
+              beamedStemDir.get(ev.id),
+              palette,
+              role
+            );
+            if (ev.gracePrefix && ev.gracePrefix.length > 0) {
+              const graceRes = layoutGracePrefix(ev.gracePrefix, baseCol.leftExtent, m.clef, metrics);
+              col = {
+                ...baseCol,
+                graceItems: graceRes.items,
+                leftExtent: Math.min(baseCol.leftExtent, graceRes.leftExtent),
+              };
+            } else {
+              col = baseCol;
+            }
+          }
+
+          col = { ...col, voiceIndex: v.voiceIndex };
+          const key = ratKey(ev.beatStart);
+          const bucket = voiceBuckets.get(key) ?? {};
+          if (v.voiceIndex === 0) bucket.v1 = col;
+          else bucket.v2 = col;
+          voiceBuckets.set(key, bucket);
+        }
+      }
+
+      const beatSlices = new Map<string, ColumnLayout[]>();
+      for (const [k, bucket] of voiceBuckets.entries()) {
+        if (bucket.v1 && bucket.v2) {
+          const resolved = resolveVoicePairCollision(bucket.v1, bucket.v2, metrics);
+          beatSlices.set(k, [resolved.v1, resolved.v2]);
+        } else if (bucket.v1) {
+          beatSlices.set(k, [bucket.v1]);
+        } else if (bucket.v2) {
+          beatSlices.set(k, [bucket.v2]);
+        }
+      }
+
+      return {
+        measure: m,
+        beatSlices,
+        allEventsSpanEnd: measureEndFromEvents(m),
+      };
+    });
+
+    return { staff, measures };
+  });
+}
+
+interface PlacedSliceEntry {
+  readonly staffIdx: number;
+  readonly col: ColumnLayout;
+  readonly x: number;
+  readonly springWidth: number;
+}
+
+interface SolvedBarline {
+  readonly measureIdx: number;
+  readonly leftX: number;
+  readonly kind: BarlineKind;
+  readonly suppress: boolean;
+}
+
+interface SolvedSystemGeometry {
+  readonly startM: number;
+  readonly endM: number;
+  readonly naturalWidth: number;
+  readonly finalWidth: number;
+  readonly totalSpringWeight: number;
+  readonly overflowed: boolean;
+  readonly preambleItemsByStaff: GlyphBox[][];
+  readonly preambleRightByStaff: number[];
+  readonly openingBarlines: Array<{ leftX: number; kind: '|:' }>;
+  readonly placedColumns: PlacedSliceEntry[];
+  readonly barlines: SolvedBarline[];
+  readonly staffRightX: number;
+}
+
+function buildMeasureSlices(
+  preparedStaves: readonly PreparedStaff[],
+  mIdx: number
+): MeasureBeatSlice[] {
+  const timeMap = new Map<string, { time: Rational; slots: BuiltColSlot[]; maxSpacerEnd: Rational }>();
+
+  for (let s = 0; s < preparedStaves.length; s++) {
+    const pm = preparedStaves[s]!.measures[mIdx]!;
+    for (const ev of pm.measure.events) {
+      const k = ratKey(ev.beatStart);
+      if (!timeMap.has(k)) {
+        timeMap.set(k, { time: ev.beatStart, slots: [], maxSpacerEnd: ev.beatStart });
+      }
+      const entry = timeMap.get(k)!;
+      const evEnd = {
+        num: ev.beatStart.num * ev.duration.den + ev.duration.num * ev.beatStart.den,
+        den: ev.beatStart.den * ev.duration.den,
+      };
+      if (cmp(evEnd, entry.maxSpacerEnd) > 0) entry.maxSpacerEnd = evEnd;
+    }
+
+    for (const [k, cols] of pm.beatSlices.entries()) {
+      const entry = timeMap.get(k)!;
+      for (const col of cols) {
+        entry.slots.push({ staffIdx: s, voiceIdx: col.voiceIndex ?? 0, col });
+      }
+    }
+  }
+
+  return Array.from(timeMap.values()).sort((a, b) => cmp(a.time, b.time));
+}
+
+function solveSystemMeasures(
+  preparedStaves: readonly PreparedStaff[],
+  startM: number,
+  endM: number,
+  totalMeasureCount: number,
+  staffStartX: number,
+  dMin: Rational,
+  sMin: number,
+  metrics: SmuflMetrics,
+  options: {
+    readonly isCompact: boolean;
+    readonly hideTimeSig: boolean;
+    readonly suppressFinalImplicitBarline: boolean;
+    readonly targetWidth?: number;
+  }
+): SolvedSystemGeometry {
+  const staffCount = preparedStaves.length;
+  const preambleItemsByStaff: GlyphBox[][] = Array.from({ length: staffCount }, () => []);
+  const preambleRightByStaff = new Array<number>(staffCount).fill(staffStartX);
+  const openingBarlines: Array<{ leftX: number; kind: '|:' }> = [];
+  const barlines: SolvedBarline[] = [];
+
+  interface SlicePlacement {
+    readonly measureIdx: number;
+    readonly x: number;
+    readonly springWidth: number;
+    readonly slots: readonly BuiltColSlot[];
+  }
+  const slicePlacements: SlicePlacement[] = [];
+  const springSlots: Array<{ index: number; weight: number }> = [];
+
+  const lastBelowByStaff = new Array<{ x: number; relMaxX: number } | null>(staffCount).fill(null);
+  const preBarlineGap = options.isCompact ? 0.45 : SPACING_CONSTANTS.preBarlineGap;
+  let cursorX = staffStartX;
+
+  for (let mIdx = startM; mIdx <= endM; mIdx++) {
+    const isSystemStart = mIdx === startM;
+    const isScoreInitial = mIdx === 0;
+    const preInputs: SyncPreambleInput[] = preparedStaves.map((ps) => {
+      const m = ps.measures[mIdx]!.measure;
+      const showClef = isSystemStart ? true : m.showClef;
+      const showKey = isSystemStart ? m.key.fifths !== 0 : m.showKey;
+      const showTime = m.showTime && !options.hideTimeSig;
+      return {
+        clef: m.clef,
+        key: m.key,
+        time: m.time,
+        showClef,
+        showKey,
+        showTime,
+      };
+    });
+
+    const anyPreamble = preInputs.some((p) => p.showClef || p.showKey || (p.showTime && !options.hideTimeSig));
+    if (anyPreamble) {
+      const pre = buildSynchronizedPreamble(
+        preInputs,
+        cursorX,
+        isSystemStart || isScoreInitial,
+        metrics,
+        options.isCompact
+      );
+      for (let s = 0; s < staffCount; s++) {
+        preambleItemsByStaff[s]!.push(...pre.perStaffItems[s]!);
+      }
+      const gap =
+        isSystemStart || isScoreInitial
+          ? options.isCompact
+            ? PREAMBLE_CONSTANTS.compactPreambleToFirstNoteGap
+            : PREAMBLE_CONSTANTS.preambleToFirstNoteGap
+          : PREAMBLE_CONSTANTS.inlineChangeToNoteGap;
+      cursorX = pre.rightEdgeX + gap;
+    } else if (!isSystemStart) {
+      cursorX += options.isCompact ? 0.65 : SPACING_CONSTANTS.postBarlineGap;
+    }
+
+    const refMeasure = preparedStaves[0]!.measures[mIdx]!.measure;
+    if (refMeasure.openingBarline) {
+      openingBarlines.push({ leftX: cursorX, kind: refMeasure.openingBarline });
+      const openBuilt = buildBarlineShapes(refMeasure.openingBarline, cursorX, metrics);
+      cursorX = openBuilt.rightEdgeX + SPACING_CONSTANTS.postBarlineGap;
+    }
+
+    if (isSystemStart) {
+      for (let s = 0; s < staffCount; s++) {
+        preambleRightByStaff[s] = Math.max(staffStartX, cursorX - PREAMBLE_CONSTANTS.preambleToFirstNoteGap);
+      }
+    }
+
+    const slices = buildMeasureSlices(preparedStaves, mIdx);
+    const hasPolyOrMulti =
+      staffCount > 1 ||
+      preparedStaves.some((ps) => {
+        const m = ps.measures[mIdx]!.measure;
+        return m.voices.length >= 2 && m.voices.some((v, idx) => idx > 0 && v.events.length > 0);
+      });
+
+    if (slices.length === 0) {
+      cursorX += SPACING_CONSTANTS.emptyMeasureMinWidth;
+    } else {
+      // Track latest placed column per staff & per lane within this measure
+      const activeByLane = new Map<string, { col: ColumnLayout; x: number }>();
+
+      for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+        const slice = slices[sIdx]!;
+        let x: number;
+        let springW: number;
+
+        if (sIdx === 0) {
+          let minLeft = Infinity;
+          for (const sl of slice.slots) {
+            minLeft = Math.min(minLeft, sl.col.leftExtent);
+          }
+          if (!Number.isFinite(minLeft)) minLeft = 0;
+          x = cursorX - minLeft;
+
+          const firstDur =
+            slices.length > 1
+              ? sub(slices[1]!.time, slice.time)
+              : sub(
+                  preparedStaves[0]!.measures[mIdx]!.allEventsSpanEnd,
+                  slice.time
+                );
+          springW = computeIdealSpace(firstDur, dMin, sMin);
+
+          for (const sl of slice.slots) {
+            if (sl.col.belowLabelLocal && x + sl.col.belowLabelLocal.minX < staffStartX + 0.2) {
+              x = staffStartX + 0.2 - sl.col.belowLabelLocal.minX;
+            }
+          }
+        } else {
+          const prevSlice = slices[sIdx - 1]!;
+          const prevSliceX = slicePlacements[slicePlacements.length - 1]!.x;
+          const dt = sub(slice.time, prevSlice.time);
+          const ideal = computeIdealSpace(dt, dMin, sMin);
+
+          let optical = 0;
+          if (!hasPolyOrMulti && prevSlice.slots.length === 1 && slice.slots.length === 1) {
+            optical = computeOpticalDelta(prevSlice.slots[0]!.col.stemDir, slice.slots[0]!.col.stemDir);
+          }
+          springW = Math.max(sMin * 0.5, ideal + optical);
+
+          let reqX = prevSliceX + springW;
+          for (const currSlot of slice.slots) {
+            // Check clearance against all recently placed columns on the SAME staff
+            for (const [laneKey, prevPlaced] of activeByLane.entries()) {
+              const laneStaff = Number.parseInt(laneKey.split(':')[0]!, 10);
+              if (laneStaff !== currSlot.staffIdx) continue;
+              const inkRod =
+                prevPlaced.col.rightExtent - currSlot.col.leftExtent + SPACING_CONSTANTS.minInterColumnGap;
+              const ledgerRod = computeLedgerRodExtra(prevPlaced.col, currSlot.col);
+              const rodReq = prevPlaced.x + Math.max(inkRod, ledgerRod);
+              if (rodReq > reqX) reqX = rodReq;
+            }
+          }
+          x = reqX;
+        }
+
+        // PED-04 cross-column & cross-bar below-label Rod per staff
+        for (const sl of slice.slots) {
+          const prevBelow = lastBelowByStaff[sl.staffIdx];
+          if (sl.col.belowLabelLocal && prevBelow) {
+            const minXForLabel =
+              prevBelow.x +
+              prevBelow.relMaxX -
+              sl.col.belowLabelLocal.minX +
+              PEDAGOGY_CONSTANTS.textColumnGap;
+            if (x < minXForLabel) x = minXForLabel;
+          }
+        }
+
+        if (sIdx > 0) {
+          springSlots.push({ index: slicePlacements.length, weight: springW });
+        }
+        slicePlacements.push({ measureIdx: mIdx, x, springWidth: springW, slots: slice.slots });
+
+        for (const sl of slice.slots) {
+          activeByLane.set(`${sl.staffIdx}:${sl.voiceIdx}`, { col: sl.col, x });
+          if (sl.col.belowLabelLocal) {
+            lastBelowByStaff[sl.staffIdx] = { x, relMaxX: sl.col.belowLabelLocal.maxX };
+          }
+        }
+      }
+
+      const lastSlice = slices[slices.length - 1]!;
+      const lastSliceX = slicePlacements[slicePlacements.length - 1]!.x;
+      let maxMeasureEnd = ZERO;
+      for (const ps of preparedStaves) {
+        const end = ps.measures[mIdx]!.allEventsSpanEnd;
+        if (cmp(end, maxMeasureEnd) > 0) maxMeasureEnd = end;
+      }
+      const tailDur = cmp(maxMeasureEnd, lastSlice.time) > 0
+        ? sub(maxMeasureEnd, lastSlice.time)
+        : rational(1, 4);
+      const lastDurIdeal = computeIdealSpace(tailDur, dMin, sMin);
+
+      let maxRightAfterLast = -Infinity;
+      for (const sl of lastSlice.slots) {
+        maxRightAfterLast = Math.max(maxRightAfterLast, lastSliceX + sl.col.rightExtent);
+      }
+      if (!Number.isFinite(maxRightAfterLast)) maxRightAfterLast = lastSliceX;
+      const minEndAfterLast = maxRightAfterLast + preBarlineGap;
+      cursorX = options.isCompact
+        ? minEndAfterLast
+        : Math.max(minEndAfterLast, lastSliceX + lastDurIdeal);
+    }
+
+    const isScoreLast = mIdx === totalMeasureCount - 1;
+    const suppressBar =
+      options.suppressFinalImplicitBarline && isScoreLast && refMeasure.barline === '|';
+    if (suppressBar) {
+      barlines.push({ measureIdx: mIdx, leftX: cursorX, kind: refMeasure.barline, suppress: true });
+    } else {
+      const barInfo = buildBarlineShapes(refMeasure.barline, cursorX, metrics);
+      barlines.push({ measureIdx: mIdx, leftX: cursorX, kind: refMeasure.barline, suppress: false });
+      cursorX = barInfo.rightEdgeX;
+    }
+  }
+
+  const naturalWidth = cursorX;
+  const totalSpringWeight = springSlots.reduce((acc, s) => acc + s.weight, 0);
+  let overflowed = false;
+  const targetW = options.targetWidth;
+
+  if (targetW !== undefined && Number.isFinite(targetW) && targetW > 0) {
+    if (naturalWidth > targetW + 1e-6) {
+      overflowed = true;
+    } else if (targetW > naturalWidth && springSlots.length > 0 && totalSpringWeight > 0) {
+      const extra = targetW - naturalWidth;
+      const slotMap = new Map<number, number>();
+      for (const s of springSlots) {
+        slotMap.set(s.index, (extra * s.weight) / totalSpringWeight);
+      }
+      const extraShift = new Array<number>(slicePlacements.length).fill(0);
+      let running = 0;
+      for (let i = 0; i < slicePlacements.length; i++) {
+        running += slotMap.get(i) ?? 0;
+        extraShift[i] = running;
+      }
+      for (let i = 0; i < slicePlacements.length; i++) {
+        slicePlacements[i] = {
+          ...slicePlacements[i]!,
+          x: slicePlacements[i]!.x + extraShift[i]!,
+        };
+      }
+      for (let bIdx = 0; bIdx < barlines.length; bIdx++) {
+        const mIdx = barlines[bIdx]!.measureIdx;
+        let lastSliceIdx = -1;
+        for (let i = 0; i < slicePlacements.length; i++) {
+          if (slicePlacements[i]!.measureIdx <= mIdx) lastSliceIdx = i;
+        }
+        const shift = lastSliceIdx >= 0 ? extraShift[lastSliceIdx]! : 0;
+        barlines[bIdx] = { ...barlines[bIdx]!, leftX: barlines[bIdx]!.leftX + shift };
+      }
+      if (barlines.length > 0 && slicePlacements.length > 0) {
+        const lastBar = barlines[barlines.length - 1]!;
+        if (!lastBar.suppress) {
+          const built = buildBarlineShapes(lastBar.kind, lastBar.leftX, metrics);
+          const rem = targetW - built.rightEdgeX;
+          if (rem > 0) {
+            barlines[barlines.length - 1] = { ...lastBar, leftX: lastBar.leftX + rem };
+          }
+        }
+      }
+    }
+  }
+
+  let staffRightX = cursorX;
+  for (const bp of barlines) {
+    if (bp.suppress) continue;
+    const built = buildBarlineShapes(bp.kind, bp.leftX, metrics);
+    staffRightX = Math.max(staffRightX, built.rightEdgeX);
+  }
+
+  const placedColumns: PlacedSliceEntry[] = [];
+  for (const sp of slicePlacements) {
+    for (const sl of sp.slots) {
+      placedColumns.push({
+        staffIdx: sl.staffIdx,
+        col: sl.col,
+        x: sp.x,
+        springWidth: sp.springWidth,
+      });
+    }
+  }
+
+  return {
+    startM,
+    endM,
+    naturalWidth,
+    finalWidth: staffRightX,
+    totalSpringWeight,
+    overflowed,
+    preambleItemsByStaff,
+    preambleRightByStaff,
+    openingBarlines,
+    placedColumns,
+    barlines,
+    staffRightX,
+  };
+}
+
+interface SystemPlan {
+  readonly startM: number;
+  readonly endM: number;
+  readonly targetWidth?: number;
+}
+
+function partitionMeasuresIntoSystems(
+  preparedStaves: readonly PreparedStaff[],
+  staffStartX: number,
+  dMin: Rational,
+  sMin: number,
+  metrics: SmuflMetrics,
+  options: {
+    readonly isCompact: boolean;
+    readonly hideTimeSig: boolean;
+    readonly suppressFinalImplicitBarline: boolean;
+    readonly targetWidth?: number;
+    readonly maxWidth?: number;
+  }
+): SystemPlan[] {
+  const M = preparedStaves[0]!.measures.length;
+  const refMeasures = preparedStaves[0]!.measures.map((pm) => pm.measure);
+  const hasExplicitBreak = refMeasures.some((m) => m.breakAfter);
+  const maxW = options.maxWidth !== undefined && Number.isFinite(options.maxWidth) && options.maxWidth > 0
+    ? options.maxWidth
+    : undefined;
+
+  if (maxW === undefined && !hasExplicitBreak) {
+    return [{ startM: 0, endM: M - 1, targetWidth: options.targetWidth }];
+  }
+
+  if (maxW === undefined) {
+    const out: SystemPlan[] = [];
+    let s = 0;
+    for (let i = 0; i < M; i++) {
+      if (refMeasures[i]!.breakAfter || i === M - 1) {
+        out.push({ startM: s, endM: i, targetWidth: options.targetWidth });
+        s = i + 1;
+      }
+    }
+    return out;
+  }
+
+  // Exact O(M^2) DP single-page system breaker (SYS-02)
+  const dpCost = new Array<number>(M + 1).fill(Infinity);
+  const dpNext = new Array<number>(M + 1).fill(M);
+  const natWidthCache = new Map<string, { w: number; springW: number }>();
+
+  const measureSpanDry = (i: number, j: number): { w: number; springW: number } => {
+    const key = `${i}:${j}`;
+    const hit = natWidthCache.get(key);
+    if (hit) return hit;
+    const solved = solveSystemMeasures(preparedStaves, i, j, M, staffStartX, dMin, sMin, metrics, {
+      isCompact: options.isCompact,
+      hideTimeSig: options.hideTimeSig,
+      suppressFinalImplicitBarline: options.suppressFinalImplicitBarline,
+    });
+    const res = { w: solved.naturalWidth, springW: solved.totalSpringWeight };
+    natWidthCache.set(key, res);
+    return res;
+  };
+
+  dpCost[M] = 0;
+  for (let i = M - 1; i >= 0; i--) {
+    for (let j = i; j < M; j++) {
+      if (j > i && refMeasures[j - 1]!.breakAfter) break;
+      const dry = measureSpanDry(i, j);
+      if (j > i && dry.w > maxW) break;
+
+      const isLast = j === M - 1;
+      const fillRatio = dry.w / maxW;
+      const spare = Math.max(0, maxW - dry.w);
+      const stretchRatio = spare / Math.max(1, dry.springW);
+      const singlePenalty = i === j && M > 1 ? 12 : 0;
+
+      let lineCost: number;
+      if (!isLast) {
+        lineCost =
+          100 * (1 - fillRatio) * (1 - fillRatio) +
+          25 * stretchRatio * stretchRatio +
+          singlePenalty;
+      } else {
+        const underBalanced = Math.max(0, 0.72 - fillRatio);
+        lineCost =
+          40 * underBalanced * underBalanced +
+          10 * stretchRatio * stretchRatio +
+          (i === j && M > 2 ? 12 : 0);
+      }
+
+      const candidate = lineCost + dpCost[j + 1]!;
+      if (candidate < dpCost[i]!) {
+        dpCost[i] = candidate;
+        dpNext[i] = j + 1;
+      }
+    }
+  }
+
+  const plans: SystemPlan[] = [];
+  let cur = 0;
+  while (cur < M) {
+    const nxt = dpNext[cur]!;
+    const endM = Math.max(cur, nxt - 1);
+    const isLast = endM === M - 1;
+    const dry = measureSpanDry(cur, endM);
+    const justifyLast = isLast && dry.w >= SYSTEM_CONSTANTS.raggedLastRatio * maxW;
+    plans.push({
+      startM: cur,
+      endM,
+      targetWidth: !isLast || justifyLast || dry.w > maxW ? maxW : undefined,
+    });
+    cur = endM + 1;
+  }
+
+  return plans;
+}
+
+function measureItemsVerticalEnvelope(
+  items: readonly LayoutItem[],
+  staffThickness: number
+): { minY: number; maxY: number } {
+  let minY = -2.0 - staffThickness / 2;
+  let maxY = 2.0 + staffThickness / 2;
+  for (const item of items) {
+    if (item.kind === 'glyph' || item.kind === 'text' || item.kind === 'brace') {
+      minY = Math.min(minY, item.bbox.minY);
+      maxY = Math.max(maxY, item.bbox.maxY);
+    } else if (item.kind === 'line') {
+      const ht = item.thickness / 2;
+      minY = Math.min(minY, item.y1 - ht, item.y2 - ht);
+      maxY = Math.max(maxY, item.y1 + ht, item.y2 + ht);
+    } else if (item.kind === 'polygon') {
+      for (const pt of item.points) {
+        minY = Math.min(minY, pt.y);
+        maxY = Math.max(maxY, pt.y);
+      }
+    } else {
+      for (const pt of [...item.outer, ...item.inner]) {
+        minY = Math.min(minY, pt.y);
+        maxY = Math.max(maxY, pt.y);
+      }
+    }
+  }
+  return { minY, maxY };
+}
+
+function computeItemsFullBBox(
+  items: readonly LayoutItem[],
+  staffRightX: number,
+  staffThickness: number
+): { totalWidth: number; minY: number; maxY: number } {
+  let totalWidth = staffRightX;
+  const env = measureItemsVerticalEnvelope(items, staffThickness);
+  for (const item of items) {
+    if (item.kind === 'glyph' || item.kind === 'text' || item.kind === 'brace') {
+      totalWidth = Math.max(totalWidth, item.bbox.maxX);
+    } else if (item.kind === 'line') {
+      totalWidth = Math.max(totalWidth, item.x1, item.x2);
+    }
+  }
+  return { totalWidth, minY: env.minY, maxY: env.maxY };
+}
+
+export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {}): LayoutTree {
+  const metrics = options.metrics ?? BRAVURA_METRICS;
+  const mode = options.mode === 'compact' ? 'compact' : 'display';
+  const isCompact = mode === 'compact';
+  const hideTimeSig = options.hideTimeSig ?? isCompact;
+  const suppressFinalImplicitBarline = options.suppressFinalImplicitBarline ?? isCompact;
+  const systemGap = options.systemGap ?? SYSTEM_CONSTANTS.defaultSystemGap;
+
+  const dMin = resolveScoreDMin(ir.minEventDuration);
+  const sMin = computeSMin(dMin);
+
+  const staffStartX =
+    ir.groupKind === 'grandStaff' ? SYSTEM_CONSTANTS.grandStaffMarginLeft : 0;
+  const preparedStaves = buildPreparedStaves(ir, metrics, options.palette);
+  const totalMeasures = preparedStaves[0]!.measures.length;
+
+  const plans = partitionMeasuresIntoSystems(preparedStaves, staffStartX, dMin, sMin, metrics, {
+    isCompact,
+    hideTimeSig,
+    suppressFinalImplicitBarline,
+    targetWidth: options.targetWidth,
+    maxWidth: options.maxWidth,
+  });
+
+  const solvedSystems = plans.map((plan) =>
+    solveSystemMeasures(
+      preparedStaves,
+      plan.startM,
+      plan.endM,
+      totalMeasures,
+      staffStartX,
+      dMin,
+      sMin,
+      metrics,
+      {
+        isCompact,
+        hideTimeSig,
+        suppressFinalImplicitBarline,
+        targetWidth: plan.targetWidth,
+      }
+    )
+  );
+
+  // Map every event to its system & system-local X for cross-system tie/slur lookup
+  const eventSystemLookup = new Map<
+    string,
+    { systemIdx: number; staffIdx: number; col: ColumnLayout; x: number }
+  >();
+  solvedSystems.forEach((sys, sysIdx) => {
+    for (const pc of sys.placedColumns) {
+      eventSystemLookup.set(pc.col.event.id, {
+        systemIdx: sysIdx,
+        staffIdx: pc.staffIdx,
+        col: pc.col,
+        x: pc.x,
+      });
+    }
+  });
+
+  const staffThickness = metrics.engravingDefaults.staffLineThickness;
+  const thinThickness = metrics.engravingDefaults.thinBarlineThickness;
+  const staffCount = ir.staves.length;
+
+  interface StaffSystemLocal {
+    readonly items: LayoutItem[];
+    readonly minY: number;
+    readonly maxY: number;
+    readonly anchors: Array<{ x: number; y: number; label: string }>;
+    readonly debugCols: Array<{
+      eventId: string;
+      time: Rational;
+      x: number;
+      rodLeft: number;
+      rodRight: number;
+      springWidth: number;
+    }>;
+  }
+
+  const allItems: LayoutItem[] = [];
+  const allAnchors: Array<{ x: number; y: number; label: string }> = [];
+  const allDebugCols: DebugColumnInfo[] = [];
+  const systemBounds: SystemBounds[] = [];
+
+  let anyOverflowed = false;
+  let globalMaxWidth = 0;
+  let prevSysAbsMinY = Infinity;
+  let prevSysBottomStaffAbsY = Infinity;
+
+  for (let sysIdx = 0; sysIdx < solvedSystems.length; sysIdx++) {
+    const sys = solvedSystems[sysIdx]!;
+    if (sys.overflowed) anyOverflowed = true;
+
+    const staffLocals: StaffSystemLocal[] = [];
+
+    for (let sIdx = 0; sIdx < staffCount; sIdx++) {
+      const staffIr = ir.staves[sIdx]!;
+      const columnsById = new Map<string, { col: ColumnLayout; x: number }>();
+      const staffCols: Array<{ col: ColumnLayout; x: number }> = [];
+      const colItems: LayoutItem[] = [];
+      const anchors: Array<{ x: number; y: number; label: string }> = [];
+      const debugCols: StaffSystemLocal['debugCols'] = [];
+
+      for (const pc of sys.placedColumns) {
+        if (pc.staffIdx !== sIdx) continue;
+        const { col, x, springWidth } = pc;
+        const placed = { col, x };
+        columnsById.set(col.event.id, placed);
+        staffCols.push(placed);
+
+        for (const gi of col.graceItems) colItems.push(shiftItemX(gi, x));
+        for (const ll of col.ledgerLines) colItems.push(shiftItemX(ll, x));
+        for (const h of col.heads) colItems.push(shiftItemX(h.glyph, x));
+        for (const acc of col.accidentals) colItems.push(shiftItemX(acc, x));
+        for (const d of col.dots) colItems.push(shiftItemX(d, x));
+        if (col.restGlyph) colItems.push(shiftItemX(col.restGlyph, x));
+        if (col.unBeamedStem) colItems.push(shiftItemX(col.unBeamedStem, x));
+        if (col.unBeamedFlag) colItems.push(shiftItemX(col.unBeamedFlag, x));
+
+        for (const a of col.anchors) {
+          anchors.push({ x: a.x + x, y: a.y, label: a.label });
+        }
+        debugCols.push({
+          eventId: col.event.id,
+          time: col.event.beatStart,
+          x,
+          rodLeft: x + col.leftExtent,
+          rodRight: x + col.rightExtent,
+          springWidth,
+        });
+      }
+
+      const staffLines: LayoutItem[] = [-2, -1, 0, 1, 2].map((y) => ({
+        kind: 'line',
+        x1: staffStartX,
+        y1: y,
+        x2: sys.staffRightX,
+        y2: y,
+        thickness: staffThickness,
+        role: 'staffLine',
+      }));
+
+      // Per-staff barlines only when single staff or unjoined stacked staves
+      const localBarlineItems: LayoutItem[] = [];
+      if (ir.groupKind !== 'grandStaff') {
+        for (const ob of sys.openingBarlines) {
+          const built = buildBarlineShapes(ob.kind, ob.leftX, metrics);
+          localBarlineItems.push(...built.shapes, ...built.dots);
+        }
+        for (const bp of sys.barlines) {
+          if (bp.suppress) continue;
+          const built = buildBarlineShapes(bp.kind, bp.leftX, metrics);
+          localBarlineItems.push(...built.shapes, ...built.dots);
+        }
+      }
+
+      const sysBeamGroups: BeamGroupIR[] = [];
+      const beamPolygons: PolygonShape[] = [];
+      const beamedStems: LineShape[] = [];
+      for (let mIdx = sys.startM; mIdx <= sys.endM; mIdx++) {
+        for (const bg of staffIr.measures[mIdx]!.beamGroups) {
+          sysBeamGroups.push(bg);
+          const res = layoutBeamGroup(bg, columnsById, metrics, options.palette);
+          beamedStems.push(...res.stems);
+          beamPolygons.push(...res.polygons);
+        }
+      }
+
+      const sysTuplets = staffIr.tuplets.filter((t) =>
+        t.eventIds.some((id) => columnsById.has(id))
+      );
+      const tupletRes = layoutTuplets(
+        sysTuplets,
+        sysBeamGroups,
+        columnsById,
+        beamPolygons,
+        beamedStems,
+        metrics
+      );
+
+      // Ties: intra-system + SYS-04 split halves
+      const sameSysTies = staffIr.ties.filter(
+        (t) => columnsById.has(t.fromEventId) && columnsById.has(t.toEventId)
+      );
+      const tieShapes = layoutTies(sameSysTies, columnsById, metrics, options.palette);
+      for (const t of staffIr.ties) {
+        const f = eventSystemLookup.get(t.fromEventId);
+        const to = eventSystemLookup.get(t.toEventId);
+        if (!f || !to || f.systemIdx === to.systemIdx) continue;
+        if (f.systemIdx === sysIdx) {
+          const half = layoutCrossSystemTieHalf(
+            t,
+            'outgoing',
+            { col: f.col, x: f.x },
+            sys.staffRightX,
+            metrics,
+            options.palette
+          );
+          if (half) tieShapes.push(half);
+        } else if (to.systemIdx === sysIdx) {
+          const half = layoutCrossSystemTieHalf(
+            t,
+            'incoming',
+            { col: to.col, x: to.x },
+            sys.preambleRightByStaff[sIdx]!,
+            metrics,
+            options.palette
+          );
+          if (half) tieShapes.push(half);
+        }
+      }
+
+      // Slurs: intra-system + SYS-04 split halves
+      const sameSysSlurs = staffIr.slurs.filter(
+        (sl) => columnsById.has(sl.fromEventId) && columnsById.has(sl.toEventId)
+      );
+      const slurShapes = layoutSlurs(
+        sameSysSlurs,
+        staffCols,
+        beamPolygons,
+        beamedStems,
+        tupletRes.boxes,
+        metrics
+      );
+      for (const sl of staffIr.slurs) {
+        const f = eventSystemLookup.get(sl.fromEventId);
+        const to = eventSystemLookup.get(sl.toEventId);
+        if (!f || !to || f.systemIdx === to.systemIdx) continue;
+        const dir: 1 | -1 =
+          f.col.stemRole === 'up'
+            ? 1
+            : f.col.stemRole === 'down'
+              ? -1
+              : f.col.stemDir === 'up' && to.col.stemDir === 'up'
+                ? -1
+                : 1;
+        if (f.systemIdx === sysIdx) {
+          const half = layoutCrossSystemSlurHalf(
+            'outgoing',
+            { col: f.col, x: f.x },
+            sys.staffRightX,
+            beamedStems,
+            metrics,
+            dir,
+            staffCols,
+            tieShapes
+          );
+          if (half) slurShapes.push(half);
+        } else if (to.systemIdx === sysIdx) {
+          const half = layoutCrossSystemSlurHalf(
+            'incoming',
+            { col: to.col, x: to.x },
+            sys.preambleRightByStaff[sIdx]!,
+            beamedStems,
+            metrics,
+            dir,
+            staffCols,
+            tieShapes
+          );
+          if (half) slurShapes.push(half);
+        } else if (sysIdx > f.systemIdx && sysIdx < to.systemIdx) {
+          const bridge = layoutCrossSystemSlurHalf(
+            'bridge',
+            null,
+            sys.staffRightX,
+            beamedStems,
+            metrics,
+            dir,
+            staffCols,
+            tieShapes,
+            [sys.preambleRightByStaff[sIdx]!, sys.staffRightX]
+          );
+          if (bridge) slurShapes.push(bridge);
+        }
+      }
+
+      const preAnnotationItems: LayoutItem[] = [
+        ...staffLines,
+        ...localBarlineItems,
+        ...sys.preambleItemsByStaff[sIdx]!,
+        ...colItems,
+        ...beamedStems,
+        ...beamPolygons,
+        ...tupletRes.lines,
+        ...tupletRes.glyphs,
+        ...tieShapes,
+        ...slurShapes,
+      ];
+
+      const annRes = layoutAnnotations(staffCols, preAnnotationItems, options.palette, metrics);
+      const staffItems: LayoutItem[] = [
+        ...preAnnotationItems,
+        ...annRes.fingerings,
+        ...annRes.belowItems,
+        ...annRes.aboveItems,
+      ];
+      const env = measureItemsVerticalEnvelope(staffItems, staffThickness);
+
+      staffLocals.push({
+        items: staffItems,
+        minY: env.minY,
+        maxY: env.maxY,
+        anchors,
+        debugCols,
+      });
+    }
+
+    // GRAND-02: Compute local vertical center offsets across staves in this system
+    const localStaffOffsets = new Array<number>(staffCount).fill(0);
+    for (let sIdx = 1; sIdx < staffCount; sIdx++) {
+      const topEnv = staffLocals[sIdx - 1]!;
+      const botEnv = staffLocals[sIdx]!;
+      const dist = Math.max(
+        SYSTEM_CONSTANTS.minInterStaffDistance,
+        -topEnv.minY + botEnv.maxY + SYSTEM_CONSTANTS.interStaffInkClearance
+      );
+      localStaffOffsets[sIdx] = localStaffOffsets[sIdx - 1]! - dist;
+    }
+
+    const sysItemsLocal: LayoutItem[] = [];
+    for (let sIdx = 0; sIdx < staffCount; sIdx++) {
+      const yOff = localStaffOffsets[sIdx]!;
+      for (const it of staffLocals[sIdx]!.items) {
+        sysItemsLocal.push(yOff === 0 ? it : shiftItemY(it, yOff));
+      }
+    }
+
+    // GRAND-03: Grand staff brace, left connector line, and continuous connected barlines
+    if (staffCount >= 2) {
+      const yTop = localStaffOffsets[0]! + 2.0 + staffThickness / 2;
+      const yBot = localStaffOffsets[staffCount - 1]! - 2.0 - staffThickness / 2;
+      const leftConnX = staffStartX + thinThickness / 2;
+      sysItemsLocal.push({
+        kind: 'line',
+        x1: leftConnX,
+        y1: yBot,
+        x2: leftConnX,
+        y2: yTop,
+        thickness: thinThickness,
+        role: 'barline',
+      });
+
+      if (ir.groupKind === 'grandStaff') {
+        sysItemsLocal.push(
+          buildGrandStaffBrace(
+            staffStartX - SYSTEM_CONSTANTS.braceGapToBarline,
+            yTop,
+            yBot
+          )
+        );
+        for (const ob of sys.openingBarlines) {
+          const built = buildConnectedBarlineShapes(ob.kind, ob.leftX, localStaffOffsets, metrics);
+          sysItemsLocal.push(...built.shapes, ...built.dots);
+        }
+        for (const bp of sys.barlines) {
+          if (bp.suppress) continue;
+          const built = buildConnectedBarlineShapes(bp.kind, bp.leftX, localStaffOffsets, metrics);
+          sysItemsLocal.push(...built.shapes, ...built.dots);
+        }
+      }
+    }
+
+    const sysEnvLocal = measureItemsVerticalEnvelope(sysItemsLocal, staffThickness);
+
+    // SYS-05: Compute system global Y offset
+    let sysOffsetY = 0;
+    if (sysIdx > 0) {
+      const candidateByGap = prevSysAbsMinY - systemGap - sysEnvLocal.maxY;
+      const candidateByStaffFloor = prevSysBottomStaffAbsY - SYSTEM_CONSTANTS.minInterStaffDistance;
+      sysOffsetY = Math.min(candidateByGap, candidateByStaffFloor);
+    }
+
+    for (const it of sysItemsLocal) {
+      allItems.push(sysOffsetY === 0 ? it : shiftItemY(it, sysOffsetY));
+    }
+
+    for (let sIdx = 0; sIdx < staffCount; sIdx++) {
+      const absStaffY = localStaffOffsets[sIdx]! + sysOffsetY;
+      for (const a of staffLocals[sIdx]!.anchors) {
+        allAnchors.push({ x: a.x, y: a.y + absStaffY, label: a.label });
+      }
+      for (const c of staffLocals[sIdx]!.debugCols) {
+        allDebugCols.push({
+          ...c,
+          staffCenterY: absStaffY,
+        });
+      }
+    }
+
+    const sysAbsMinY = sysEnvLocal.minY + sysOffsetY;
+    const sysAbsMaxY = sysEnvLocal.maxY + sysOffsetY;
+    const absStaffYs = localStaffOffsets.map((y) => y + sysOffsetY);
+    const measureIndices: number[] = [];
+    for (let m = sys.startM; m <= sys.endM; m++) measureIndices.push(m);
+
+    systemBounds.push({
+      index: sysIdx,
+      measureIndices,
+      width: sys.finalWidth,
+      minY: sysAbsMinY,
+      maxY: sysAbsMaxY,
+      staffCenterYs: absStaffYs,
+    });
+
+    globalMaxWidth = Math.max(globalMaxWidth, sys.finalWidth);
+    prevSysAbsMinY = sysAbsMinY;
+    prevSysBottomStaffAbsY = absStaffYs[absStaffYs.length - 1]!;
+  }
+
+  const bounds = computeItemsFullBBox(allItems, globalMaxWidth, staffThickness);
+
+  return {
+    width: bounds.totalWidth,
+    minY: bounds.minY,
+    maxY: bounds.maxY,
+    overflowed: anyOverflowed,
+    mode,
+    staffId: ir.staves[0]!.id,
+    systems: systemBounds,
+    items: allItems,
+    debug: {
+      anchors: allAnchors,
+      columns: allDebugCols,
+    },
+  };
+}

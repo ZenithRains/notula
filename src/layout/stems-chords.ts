@@ -1,5 +1,5 @@
 import type { BaseDurationDen, ClefName } from '../dsl/ast.js';
-import type { NoteOrChordEventIR, PitchIR, RestEventIR } from '../ir/types.js';
+import type { NoteOrChordEventIR, PitchIR, RestEventIR, VoiceStemRole } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { layoutChordAccidentals } from './accidentals.js';
 import { buildBelowAnnotationLocalItems, resolveHighlightColor } from './annotations.js';
@@ -104,18 +104,28 @@ export function allocateChordDotSteps(sortedStepsDesc: readonly number[]): numbe
 export function layoutRestColumn(
   event: RestEventIR,
   measureIndex: number,
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  stemRole: VoiceStemRole = 'neutral'
 ): ColumnLayout {
   const gName = restGlyphForBaseDen(event.baseDen);
-  const restY = event.baseDen === 1 ? 1.0 : 0.0;
+  let restY = event.baseDen === 1 ? 1.0 : 0.0;
+  if (stemRole === 'up') {
+    restY = event.baseDen <= 2 ? 2.0 : 1.5;
+  } else if (stemRole === 'down') {
+    if (event.baseDen === 1) restY = -1.0;
+    else if (event.baseDen === 2) restY = -2.0;
+    else restY = -1.5;
+  }
   const restGlyph = makeGlyphBox(gName, 0, restY, 'rest', metrics, 1, event.id);
 
   const dots: GlyphBox[] = [];
   if (event.dots > 0) {
     const dotWidth = metrics.glyphs.augmentationDot.width;
     let dotX = restGlyph.bbox.maxX + 0.4;
+    const dotStep = Math.round(restY * 2);
+    const dotY = (dotStep % 2 === 0 ? dotStep + 1 : dotStep) * 0.5;
     for (let i = 0; i < event.dots; i++) {
-      dots.push(makeGlyphBox('augmentationDot', dotX, 0.5, 'dot', metrics, 1, event.id));
+      dots.push(makeGlyphBox('augmentationDot', dotX, dotY, 'dot', metrics, 1, event.id));
       dotX += dotWidth + 0.35;
     }
   }
@@ -136,6 +146,7 @@ export function layoutRestColumn(
   return {
     event,
     measureIndex,
+    stemRole,
     isBeamed: false,
     stemDir: null,
     stemCenterXRel: null,
@@ -161,7 +172,8 @@ export function layoutNoteColumn(
   metrics: SmuflMetrics,
   isBeamed: boolean,
   forcedStemDir?: 'up' | 'down',
-  palette?: Readonly<Record<string, string>>
+  palette?: Readonly<Record<string, string>>,
+  stemRole: VoiceStemRole = 'neutral'
 ): ColumnLayout {
   const noteheadName = noteheadGlyphForBaseDen(event.baseDen);
   const headMetric = metrics.glyphs[noteheadName];
@@ -175,8 +187,9 @@ export function layoutNoteColumn(
     .sort((a, b) => a.step - b.step);
 
   const steps = sortedNotes.map((n) => n.step);
+  const roleDir = stemRole === 'up' || stemRole === 'down' ? stemRole : undefined;
   const stemDir: 'up' | 'down' | null =
-    event.baseDen === 1 ? null : forcedStemDir ?? chooseStemDirection(steps);
+    event.baseDen === 1 ? null : forcedStemDir ?? roleDir ?? chooseStemDirection(steps);
 
   // CHORD-01: Second-interval displacement
   const displaced = new Array<boolean>(sortedNotes.length).fill(false);
@@ -319,6 +332,7 @@ export function layoutNoteColumn(
         role: 'stem',
         color: sharedColor,
         highlightTag: sharedTag,
+        sourceId: event.id,
       };
     }
   }
@@ -398,6 +412,7 @@ export function layoutNoteColumn(
   return {
     event,
     measureIndex,
+    stemRole,
     isBeamed,
     stemDir,
     stemCenterXRel,

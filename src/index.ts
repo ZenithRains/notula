@@ -47,6 +47,8 @@ export function compile(source: string, options: RenderOptions = {}): CompileRes
     const micro = compileMicro(source, options);
     const emptyAst: AstDocument = { statements: [], diagnostics: [] };
     const emptyIr: ScoreIR = {
+      groupKind: 'single',
+      staves: [],
       measures: [],
       ties: [],
       slurs: [],

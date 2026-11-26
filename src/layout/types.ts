@@ -1,5 +1,5 @@
 import type { Rational } from '../core/rational.js';
-import type { MeasureEventIR } from '../ir/types.js';
+import type { NoteOrChordEventIR, RestEventIR, VoiceStemRole } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 
 export interface Point {
@@ -60,6 +60,7 @@ export interface LineShape {
     | 'microLine';
   readonly color?: string;
   readonly highlightTag?: string;
+  readonly sourceId?: string;
 }
 
 export interface PolygonShape {
@@ -79,6 +80,17 @@ export interface BezierCurveShape {
   readonly highlightTag?: string;
 }
 
+export interface BraceShape {
+  readonly kind: 'brace';
+  readonly role: 'brace';
+  readonly topOuter: readonly [Point, Point, Point, Point];
+  readonly topInner: readonly [Point, Point, Point, Point];
+  readonly botOuter: readonly [Point, Point, Point, Point];
+  readonly botInner: readonly [Point, Point, Point, Point];
+  readonly bbox: BBox;
+  readonly color?: string;
+}
+
 export interface TextBox {
   readonly kind: 'text';
   readonly text: string;
@@ -94,15 +106,31 @@ export interface TextBox {
   readonly bbox: BBox;
 }
 
-export type LayoutItem = GlyphBox | LineShape | PolygonShape | BezierCurveShape | TextBox;
+export type LayoutItem =
+  | GlyphBox
+  | LineShape
+  | PolygonShape
+  | BezierCurveShape
+  | BraceShape
+  | TextBox;
 
 export interface DebugColumnInfo {
   readonly eventId: string;
   readonly time: Rational;
   readonly x: number;
+  readonly staffCenterY?: number;
   readonly rodLeft: number;
   readonly rodRight: number;
   readonly springWidth: number;
+}
+
+export interface SystemBounds {
+  readonly index: number;
+  readonly measureIndices: readonly number[];
+  readonly width: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly staffCenterYs: readonly number[];
 }
 
 export interface LayoutTree {
@@ -112,6 +140,7 @@ export interface LayoutTree {
   readonly overflowed: boolean;
   readonly mode?: 'display' | 'compact' | 'micro';
   readonly staffId?: string;
+  readonly systems?: readonly SystemBounds[];
   readonly items: readonly LayoutItem[];
   readonly debug: {
     readonly anchors: readonly { readonly x: number; readonly y: number; readonly label: string }[];
@@ -124,6 +153,8 @@ export type EmbedMode = 'display' | 'compact' | 'micro';
 export interface LayoutOptions {
   readonly metrics?: SmuflMetrics;
   readonly targetWidth?: number; // block justified width in sp
+  readonly maxWidth?: number; // responsive single-page system break width in sp
+  readonly systemGap?: number; // vertical clearance between consecutive systems in sp (default 3.5)
   readonly hideTimeSig?: boolean;
   readonly mode?: EmbedMode;
   readonly palette?: Readonly<Record<string, string>>;
@@ -146,8 +177,10 @@ export interface BelowLabelSpec {
 }
 
 export interface ColumnLayout {
-  readonly event: MeasureEventIR;
+  readonly event: NoteOrChordEventIR | RestEventIR;
   readonly measureIndex: number;
+  readonly voiceIndex?: number;
+  readonly stemRole?: VoiceStemRole;
   readonly isBeamed: boolean;
   readonly stemDir: 'up' | 'down' | null;
   readonly stemCenterXRel: number | null;
@@ -234,6 +267,27 @@ export function shiftItemX<T extends LayoutItem>(item: T, dx: number): T {
       points: item.points.map((pt) => ({ x: pt.x + dx, y: pt.y })),
     };
   }
+  if (item.kind === 'brace') {
+    const shift4 = (pts: readonly [Point, Point, Point, Point]): readonly [Point, Point, Point, Point] => [
+      { x: pts[0].x + dx, y: pts[0].y },
+      { x: pts[1].x + dx, y: pts[1].y },
+      { x: pts[2].x + dx, y: pts[2].y },
+      { x: pts[3].x + dx, y: pts[3].y },
+    ];
+    return {
+      ...item,
+      topOuter: shift4(item.topOuter),
+      topInner: shift4(item.topInner),
+      botOuter: shift4(item.botOuter),
+      botInner: shift4(item.botInner),
+      bbox: {
+        minX: item.bbox.minX + dx,
+        minY: item.bbox.minY,
+        maxX: item.bbox.maxX + dx,
+        maxY: item.bbox.maxY,
+      },
+    };
+  }
   return {
     ...item,
     outer: [
@@ -287,6 +341,27 @@ export function shiftItemY<T extends LayoutItem>(item: T, dy: number): T {
     return {
       ...item,
       points: item.points.map((pt) => ({ x: pt.x, y: pt.y + dy })),
+    };
+  }
+  if (item.kind === 'brace') {
+    const shift4 = (pts: readonly [Point, Point, Point, Point]): readonly [Point, Point, Point, Point] => [
+      { x: pts[0].x, y: pts[0].y + dy },
+      { x: pts[1].x, y: pts[1].y + dy },
+      { x: pts[2].x, y: pts[2].y + dy },
+      { x: pts[3].x, y: pts[3].y + dy },
+    ];
+    return {
+      ...item,
+      topOuter: shift4(item.topOuter),
+      topInner: shift4(item.topInner),
+      botOuter: shift4(item.botOuter),
+      botInner: shift4(item.botInner),
+      bbox: {
+        minX: item.bbox.minX,
+        minY: item.bbox.minY + dy,
+        maxX: item.bbox.maxX,
+        maxY: item.bbox.maxY + dy,
+      },
     };
   }
   return {

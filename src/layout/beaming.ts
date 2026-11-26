@@ -428,6 +428,7 @@ export function layoutBeamGroup(
       role: 'stem',
       color: colColor,
       highlightTag: colTag,
+      sourceId: c.event.id,
     };
   });
 

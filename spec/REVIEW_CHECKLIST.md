@@ -41,6 +41,13 @@
 | `PED-04` | `spec/09-pedagogy-annotations.md` | 上方标签 `1.35 sp`（间隙 `0.65` / 错层 `1.45`），下方和声 `1.45 sp`（基线低于 `-2.2` 再降 `1.55 sp`，横距 `0.45 sp`） | 纯函数字体宽估算误差导致极宽罗马数字与相邻音符碰撞风险 | 教学排版视觉校验 |
 | `EMB-02` | `spec/10-embedding-modes.md` | `Compact-Inline` 紧凑留白：`clefLeftPad = 0.40`, `preambleToFirstNoteGap = 0.70`, `preBarlineGap = 0.45`, `emPerSp = 0.22 em` | 压缩前导后首音带低音升降号时的贴紧感 | 正文混排视觉校验 |
 | `EMB-03` | `spec/10-embedding-modes.md` | `Micro-Inline` 高度 `1.45 em`，音名配变音 `scale = 0.65` | 不同中文字号/英文字号混排时基线垂直对齐（`vertical-align: -0.25em`） | 网页正文混排实拍 |
+| `POLY-03` | `spec/11-polyphony-grandstaff.md` | 同度合并条件；二度 `v2` 右移 `headW - stemThickness`；交叉/逆向二度 `v1` 右移 `v2HeadMaxX + 0.15`；未合并同度右移 `v1HeadMaxX + 0.10` | 全/二分/四分混用与附点兼容时二度或同度位移视觉平衡 | Gould p. 46–52 / Ross p. 142–147 |
+| `POLY-04` | `spec/11-polyphony-grandstaff.md` | 跨声部变音记号共用全障碍集，外缘避让净空 `accColumnGap = 0.18 sp` | 两声部皆含多重变化音时水平总宽度溢出控制 | Gould p. 80–82 |
+| `POLY-06` | `spec/11-polyphony-grandstaff.md` | `v1` 休止符 `y = +2.0 / +1.5 sp`，`v2` 休止符 `y = -1.0 / -2.0 / -1.5 sp`，冲突步进 `1.0 sp` | 大跨度旋律下休止符外推高度及辅助线清晰度 | Gould p. 161–164 |
+| `GRAND-02` | `spec/11-polyphony-grandstaff.md` | 最小谱表中心距 `10.0 sp`，冲突时按 `-staffMinY[s-1] + staffMaxY[s] + 1.4 sp` 撑开 | 加线密集区、中央行分析标注与圆滑线间距 | Gould p. 499 |
+| `GRAND-03` | `spec/11-polyphony-grandstaff.md` | 参数化双 S 贝塞尔花括弧：`staffStartX = 1.50 sp`, `braceWidth = 1.05 sp`, `braceGap = 0.40 sp` | 弧肚极值饱满度与细尖收尾美观度实拍校验 | Ross p. 166–169 / Gould p. 498 |
+| `SYS-02` | `spec/12-system-breaking.md` | DP 断行行代价（单小节惩罚 `12`，末行 `0.65 * maxWidth` ragged-last-line 阈值） | 稀疏末行视觉美感与极窄容器回退策略 | Gourlay (1987) |
+| `SYS-05` | `spec/12-system-breaking.md` | 系统垂直净空 `systemGap = 3.5 sp`，相邻系统邻谱中心距地板 `10.0 sp` | 多行大谱表之间呼吸感与页面纵长平衡 | Gould p. 488–490 |
 
 ---
 
