@@ -7,11 +7,11 @@ import {
 } from '../src/index.js';
 
 describe('Phase 4: Zero-Font Standalone SVG Path Emission', () => {
-  it('contains valid extracted SVG paths for all 79 Bravura SMuFL glyphs', () => {
+  it('contains valid extracted SVG paths for all 96 Bravura SMuFL glyphs', () => {
     const names = Object.keys(BRAVURA_METRICS.glyphs);
-    expect(names).toHaveLength(79);
+    expect(names).toHaveLength(96);
     expect(BRAVURA_GLYPH_PATHS.unitsPerEm).toBe(1000);
-    expect(BRAVURA_GLYPH_PATHS.glyphCount).toBe(79);
+    expect(BRAVURA_GLYPH_PATHS.glyphCount).toBe(96);
 
     for (const name of names) {
       const d = BRAVURA_GLYPH_PATHS.paths[name as keyof typeof BRAVURA_GLYPH_PATHS.paths];

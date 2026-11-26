@@ -25,6 +25,8 @@ export type GlyphRole =
   | 'dot'
   | 'tupletDigit'
   | 'repeatDot'
+  | 'articulation'
+  | 'dynamic'
   | 'fingering'
   | 'figbass'
   | 'microNote'
@@ -176,6 +178,19 @@ export interface BelowLabelSpec {
   readonly maxY: number;
 }
 
+export interface DynamicLocalSpec {
+  readonly glyphName: SmuflGlyphName;
+  readonly placement: 'above' | 'below';
+  readonly leftInkRel: number;
+  readonly rightInkRel: number;
+  readonly minYRel: number;
+  readonly maxYRel: number;
+  readonly anchorOffsetX: number;
+  readonly eventId: string;
+  readonly color?: string;
+  readonly highlightTag?: string;
+}
+
 export interface ColumnLayout {
   readonly event: NoteOrChordEventIR | RestEventIR;
   readonly measureIndex: number;
@@ -193,6 +208,7 @@ export interface ColumnLayout {
   readonly unBeamedFlag: GlyphBox | null;
   readonly graceItems: readonly LayoutItem[];
   readonly belowLabelLocal?: BelowLabelSpec | null;
+  readonly dynamicLocal?: DynamicLocalSpec | null;
   readonly leftExtent: number;
   readonly rightExtent: number;
   readonly anchors: readonly { readonly x: number; readonly y: number; readonly label: string }[];

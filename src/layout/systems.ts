@@ -33,7 +33,20 @@ import type {
   StaffIR,
 } from '../ir/types.js';
 import { BRAVURA_METRICS, type SmuflMetrics } from '../metrics/bravura-metrics.js';
-import { layoutAnnotations, PEDAGOGY_CONSTANTS } from './annotations.js';
+import {
+  layoutFingerings,
+  layoutTextAnnotations,
+  PEDAGOGY_CONSTANTS,
+  resolveHighlightColor,
+} from './annotations.js';
+import {
+  ARTICULATION_CONSTANTS,
+  buildDynamicLocalSpec,
+  layoutDynamics,
+  layoutInnerArticulations,
+  layoutOuterArticulations,
+  type DynamicAnchorInput,
+} from './articulations.js';
 import { chooseGroupStemDirection, layoutBeamGroup } from './beaming.js';
 import { layoutGracePrefix } from './grace.js';
 import { buildGrandStaffBrace, resolveVoicePairCollision } from './polyphony.js';
@@ -71,6 +84,7 @@ import {
   type BBox,
   type ColumnLayout,
   type DebugColumnInfo,
+  type DynamicLocalSpec,
   type GlyphBox,
   type LayoutItem,
   type LayoutOptions,
@@ -99,21 +113,54 @@ interface BuiltColSlot {
   readonly col: ColumnLayout;
 }
 
+interface SpacerDynamicSlot {
+  readonly staffIdx: number;
+  readonly spec: DynamicLocalSpec;
+}
+
 interface MeasureBeatSlice {
   readonly time: Rational;
   readonly slots: readonly BuiltColSlot[];
+  readonly spacerDynamics: readonly SpacerDynamicSlot[];
   readonly maxSpacerEnd: Rational;
 }
 
 interface PreparedMeasureStaff {
   readonly measure: MeasureIR;
   readonly beatSlices: Map<string, ColumnLayout[]>;
+  readonly spacerDynamicsByBeat: ReadonlyMap<string, DynamicLocalSpec>;
   readonly allEventsSpanEnd: Rational;
 }
 
 interface PreparedStaff {
   readonly staff: StaffIR;
   readonly measures: PreparedMeasureStaff[];
+}
+
+function attachDynamicLocal(
+  col: ColumnLayout,
+  palette: Readonly<Record<string, string>> | undefined,
+  metrics: SmuflMetrics
+): ColumnLayout {
+  if (!col.event.dynamic) return col;
+  const evHl = col.event.kind === 'notes' ? col.event.highlight : undefined;
+  const color = resolveHighlightColor(evHl, palette);
+  return {
+    ...col,
+    dynamicLocal: buildDynamicLocalSpec(col.event.dynamic, col.event.id, color, evHl, metrics),
+  };
+}
+
+function dynamicAnchorRelX(col: ColumnLayout | undefined, metrics: SmuflMetrics): number {
+  if (col) {
+    if (col.heads.length > 0) {
+      return (col.heads[0]!.glyph.bbox.minX + col.heads[0]!.glyph.bbox.maxX) / 2;
+    }
+    if (col.restGlyph) {
+      return (col.restGlyph.bbox.minX + col.restGlyph.bbox.maxX) / 2;
+    }
+  }
+  return metrics.glyphs.noteheadBlack.width / 2;
 }
 
 function measureEndFromEvents(m: MeasureIR): Rational {
@@ -174,6 +221,7 @@ function buildPreparedStaves(
 
       // Build local columns grouped by (voiceIndex, beatStart)
       const voiceBuckets = new Map<string, { v1?: ColumnLayout; v2?: ColumnLayout }>();
+      const spacerDynamicsByBeat = new Map<string, DynamicLocalSpec>();
 
       for (const v of m.voices) {
         const defaultRole =
@@ -184,7 +232,15 @@ function buildPreparedStaves(
               : v.stemRole;
 
         for (const ev of v.events) {
-          if (ev.kind === 'spacer') continue;
+          if (ev.kind === 'spacer') {
+            if (ev.dynamic && !spacerDynamicsByBeat.has(ratKey(ev.beatStart))) {
+              spacerDynamicsByBeat.set(
+                ratKey(ev.beatStart),
+                buildDynamicLocalSpec(ev.dynamic, ev.id, undefined, undefined, metrics)
+              );
+            }
+            continue;
+          }
           const role =
             hasTwoVoices && v.voiceIndex === 0
               ? 'up'
@@ -231,17 +287,21 @@ function buildPreparedStaves(
       for (const [k, bucket] of voiceBuckets.entries()) {
         if (bucket.v1 && bucket.v2) {
           const resolved = resolveVoicePairCollision(bucket.v1, bucket.v2, metrics);
-          beatSlices.set(k, [resolved.v1, resolved.v2]);
+          beatSlices.set(k, [
+            attachDynamicLocal(resolved.v1, palette, metrics),
+            attachDynamicLocal(resolved.v2, palette, metrics),
+          ]);
         } else if (bucket.v1) {
-          beatSlices.set(k, [bucket.v1]);
+          beatSlices.set(k, [attachDynamicLocal(bucket.v1, palette, metrics)]);
         } else if (bucket.v2) {
-          beatSlices.set(k, [bucket.v2]);
+          beatSlices.set(k, [attachDynamicLocal(bucket.v2, palette, metrics)]);
         }
       }
 
       return {
         measure: m,
         beatSlices,
+        spacerDynamicsByBeat,
         allEventsSpanEnd: measureEndFromEvents(m),
       };
     });
@@ -264,6 +324,12 @@ interface SolvedBarline {
   readonly suppress: boolean;
 }
 
+interface PlacedDynamicAnchor {
+  readonly staffIdx: number;
+  readonly anchorX: number;
+  readonly spec: DynamicLocalSpec;
+}
+
 interface SolvedSystemGeometry {
   readonly startM: number;
   readonly endM: number;
@@ -275,6 +341,7 @@ interface SolvedSystemGeometry {
   readonly preambleInkRightByStaff: number[];
   readonly openingBarlines: Array<{ leftX: number; kind: '|:' }>;
   readonly placedColumns: PlacedSliceEntry[];
+  readonly placedDynamics: readonly PlacedDynamicAnchor[];
   readonly barlines: SolvedBarline[];
   readonly staffRightX: number;
 }
@@ -357,14 +424,17 @@ function buildMeasureSlices(
   preparedStaves: readonly PreparedStaff[],
   mIdx: number
 ): MeasureBeatSlice[] {
-  const timeMap = new Map<string, { time: Rational; slots: BuiltColSlot[]; maxSpacerEnd: Rational }>();
+  const timeMap = new Map<
+    string,
+    { time: Rational; slots: BuiltColSlot[]; spacerDynamics: SpacerDynamicSlot[]; maxSpacerEnd: Rational }
+  >();
 
   for (let s = 0; s < preparedStaves.length; s++) {
     const pm = preparedStaves[s]!.measures[mIdx]!;
     for (const ev of pm.measure.events) {
       const k = ratKey(ev.beatStart);
       if (!timeMap.has(k)) {
-        timeMap.set(k, { time: ev.beatStart, slots: [], maxSpacerEnd: ev.beatStart });
+        timeMap.set(k, { time: ev.beatStart, slots: [], spacerDynamics: [], maxSpacerEnd: ev.beatStart });
       }
       const entry = timeMap.get(k)!;
       const evEnd = safeAddR(ev.beatStart, ev.duration);
@@ -375,6 +445,15 @@ function buildMeasureSlices(
       const entry = timeMap.get(k)!;
       for (const col of cols) {
         entry.slots.push({ staffIdx: s, voiceIdx: col.voiceIndex ?? 0, col });
+      }
+    }
+
+    for (const [k, spec] of pm.spacerDynamicsByBeat.entries()) {
+      const entry = timeMap.get(k);
+      if (!entry) continue;
+      const hasColDyn = entry.slots.some((sl) => sl.staffIdx === s && sl.col.dynamicLocal);
+      if (!hasColDyn) {
+        entry.spacerDynamics.push({ staffIdx: s, spec });
       }
     }
   }
@@ -405,18 +484,27 @@ function solveSystemMeasures(
   const openingBarlines: Array<{ leftX: number; kind: '|:' }> = [];
   const barlines: SolvedBarline[] = [];
 
+  interface SliceDynamicRef {
+    readonly staffIdx: number;
+    readonly anchorRelX: number;
+    readonly spec: DynamicLocalSpec;
+  }
+
   interface SlicePlacement {
     readonly measureIdx: number;
     readonly x: number;
     readonly springWidth: number;
     readonly slots: readonly BuiltColSlot[];
+    readonly dynamics: readonly SliceDynamicRef[];
   }
   const slicePlacements: SlicePlacement[] = [];
   const springSlots: Array<{ index: number; weight: number }> = [];
 
   const lastBelowByStaff = new Array<{ x: number; relMaxX: number } | null>(staffCount).fill(null);
+  const lastDynByStaffSide = new Map<string, { anchorX: number; rightInkRel: number }>();
   const preBarlineGap = options.isCompact ? 0.45 : SPACING_CONSTANTS.preBarlineGap;
   let cursorX = staffStartX;
+  let prevBarRightX = staffStartX;
 
   for (let mIdx = startM; mIdx <= endM; mIdx++) {
     const isSystemStart = mIdx === startM;
@@ -436,6 +524,7 @@ function solveSystemMeasures(
       };
     });
 
+    let measurePreambleRightX: number | undefined;
     const anyPreamble = preInputs.some((p) => p.showClef || p.showKey || (p.showTime && !options.hideTimeSig));
     if (anyPreamble) {
       const pre = buildSynchronizedPreamble(
@@ -445,6 +534,7 @@ function solveSystemMeasures(
         metrics,
         options.isCompact
       );
+      measurePreambleRightX = pre.rightEdgeX;
       for (let s = 0; s < staffCount; s++) {
         preambleItemsByStaff[s]!.push(...pre.perStaffItems[s]!);
       }
@@ -606,16 +696,78 @@ function solveSystemMeasures(
           }
         }
 
+        // Dynamic horizontal rods (columns + spacers) across columns, barlines, and system edges
+        const sliceDynamics: SliceDynamicRef[] = [];
+        for (const sl of slice.slots) {
+          if (sl.col.dynamicLocal) {
+            sliceDynamics.push({
+              staffIdx: sl.staffIdx,
+              anchorRelX: dynamicAnchorRelX(sl.col, metrics),
+              spec: sl.col.dynamicLocal,
+            });
+          }
+        }
+        for (const sd of slice.spacerDynamics) {
+          const matchCol = slice.slots.find((sl) => sl.staffIdx === sd.staffIdx)?.col;
+          sliceDynamics.push({
+            staffIdx: sd.staffIdx,
+            anchorRelX: dynamicAnchorRelX(matchCol, metrics),
+            spec: sd.spec,
+          });
+        }
+
+        const leftBaseBound =
+          mIdx === startM ? staffStartX + 0.2 : prevBarRightX + 0.2;
+        const dynLeftBound =
+          openBuiltRightEdgeX !== undefined
+            ? Math.max(leftBaseBound, openBuiltRightEdgeX + 0.2)
+            : leftBaseBound;
+
+        for (const dyn of sliceDynamics) {
+          const staffLeftInk =
+            mIdx === startM
+              ? (preambleInkRightByStaff[dyn.staffIdx] ?? staffStartX)
+              : measurePreambleRightX !== undefined
+                ? measurePreambleRightX
+                : prevBarRightX;
+          const effDynLeftBound = Math.max(dynLeftBound, staffLeftInk + 0.2);
+          const minXForLeft = effDynLeftBound - dyn.anchorRelX - dyn.spec.leftInkRel;
+          if (x < minXForLeft) x = minXForLeft;
+
+          const prevDyn = lastDynByStaffSide.get(`${dyn.staffIdx}:${dyn.spec.placement}`);
+          if (prevDyn) {
+            const minXForDyn =
+              prevDyn.anchorX +
+              prevDyn.rightInkRel -
+              dyn.spec.leftInkRel +
+              ARTICULATION_CONSTANTS.dynamicHorizontalGap -
+              dyn.anchorRelX;
+            if (x < minXForDyn) x = minXForDyn;
+          }
+        }
+
         if (sIdx > 0) {
           springSlots.push({ index: slicePlacements.length, weight: springW });
         }
-        slicePlacements.push({ measureIdx: mIdx, x, springWidth: springW, slots: slice.slots });
+        slicePlacements.push({
+          measureIdx: mIdx,
+          x,
+          springWidth: springW,
+          slots: slice.slots,
+          dynamics: sliceDynamics,
+        });
 
         for (const sl of slice.slots) {
           activeByLane.set(`${sl.staffIdx}:${sl.voiceIdx}`, { col: sl.col, x });
           if (sl.col.belowLabelLocal) {
             lastBelowByStaff[sl.staffIdx] = { x, relMaxX: sl.col.belowLabelLocal.maxX };
           }
+        }
+        for (const dyn of sliceDynamics) {
+          lastDynByStaffSide.set(`${dyn.staffIdx}:${dyn.spec.placement}`, {
+            anchorX: x + dyn.anchorRelX,
+            rightInkRel: dyn.spec.rightInkRel,
+          });
         }
       }
 
@@ -632,6 +784,7 @@ function solveSystemMeasures(
       const lastDurIdeal = computeIdealSpace(tailDur, dMin, sMin);
 
       let maxRightAfterLast = -Infinity;
+      let maxDynRightWithGap = -Infinity;
       for (const sl of lastSlice.slots) {
         maxRightAfterLast = Math.max(maxRightAfterLast, lastSliceX + sl.col.rightExtent);
       }
@@ -652,6 +805,11 @@ function solveSystemMeasures(
             );
           }
         }
+        for (const dyn of sp.dynamics) {
+          const dynRight = sp.x + dyn.anchorRelX + dyn.spec.rightInkRel;
+          maxRightAfterLast = Math.max(maxRightAfterLast, dynRight);
+          maxDynRightWithGap = Math.max(maxDynRightWithGap, dynRight + preBarlineGap);
+        }
       }
       if (!Number.isFinite(maxRightAfterLast)) maxRightAfterLast = lastSliceX;
       // Compute closing barline dot overhang when repeat dots sit left of the main line (e.g. ':|' or ':|:')
@@ -661,7 +819,8 @@ function solveSystemMeasures(
           : 0;
       const minEndAfterLast = Math.max(
         maxRightAfterLast + repeatBarDotAllowance,
-        lastSliceX + Math.max(...lastSlice.slots.map((s) => s.col.rightExtent), 0) + preBarlineGap
+        lastSliceX + Math.max(...lastSlice.slots.map((s) => s.col.rightExtent), 0) + preBarlineGap,
+        maxDynRightWithGap
       );
       cursorX = options.isCompact
         ? minEndAfterLast
@@ -678,6 +837,7 @@ function solveSystemMeasures(
       barlines.push({ measureIdx: mIdx, leftX: cursorX, kind: refMeasure.barline, suppress: false });
       cursorX = barInfo.rightEdgeX;
     }
+    prevBarRightX = cursorX;
   }
 
   const naturalWidth = cursorX;
@@ -736,6 +896,7 @@ function solveSystemMeasures(
   }
 
   const placedColumns: PlacedSliceEntry[] = [];
+  const placedDynamics: PlacedDynamicAnchor[] = [];
   for (const sp of slicePlacements) {
     for (const sl of sp.slots) {
       placedColumns.push({
@@ -743,6 +904,13 @@ function solveSystemMeasures(
         col: sl.col,
         x: sp.x,
         springWidth: sp.springWidth,
+      });
+    }
+    for (const dyn of sp.dynamics) {
+      placedDynamics.push({
+        staffIdx: dyn.staffIdx,
+        anchorX: sp.x + dyn.anchorRelX,
+        spec: dyn.spec,
       });
     }
   }
@@ -758,6 +926,7 @@ function solveSystemMeasures(
     preambleInkRightByStaff,
     openingBarlines,
     placedColumns,
+    placedDynamics,
     barlines,
     staffRightX,
   };
@@ -1139,18 +1308,6 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         }
       }
 
-      const sysTuplets = staffIr.tuplets.filter((t) =>
-        t.eventIds.some((id) => columnsById.has(id))
-      );
-      const tupletRes = layoutTuplets(
-        sysTuplets,
-        sysBeamGroups,
-        columnsById,
-        beamPolygons,
-        beamedStems,
-        metrics
-      );
-
       // Compute leftmost closing barline ink X so outgoing ties/slurs never cross :| repeat dots
       let closingBarlineLeftInkX = sys.staffRightX;
       const lastBar = sys.barlines[sys.barlines.length - 1];
@@ -1217,7 +1374,30 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         }
       }
 
-      // Slurs: intra-system + SYS-04 split halves
+      // Stage A: Inner Articulations (staccato, tenuto)
+      const preInnerItems: LayoutItem[] = [
+        ...colItems,
+        ...beamedStems,
+        ...beamPolygons,
+        ...tieShapes,
+      ];
+      const stageA = layoutInnerArticulations(staffCols, preInnerItems, options.palette, metrics);
+
+      // Tuplets (clearing Stage A inner articulations)
+      const sysTuplets = staffIr.tuplets.filter((t) =>
+        t.eventIds.some((id) => columnsById.has(id))
+      );
+      const tupletRes = layoutTuplets(
+        sysTuplets,
+        sysBeamGroups,
+        columnsById,
+        beamPolygons,
+        beamedStems,
+        metrics,
+        stageA.boxes.map((b) => b.bbox)
+      );
+
+      // Slurs: intra-system + SYS-04 split halves (non-exempt inner articulation clearance)
       const sameSysSlurs = staffIr.slurs.filter(
         (sl) => columnsById.has(sl.fromEventId) && columnsById.has(sl.toEventId)
       );
@@ -1227,7 +1407,8 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         beamPolygons,
         beamedStems,
         tupletRes.boxes,
-        metrics
+        metrics,
+        stageA.boxes
       );
       const staffOrderedCols = allColsByStaff[sIdx]!;
       for (const sl of staffIr.slurs) {
@@ -1247,7 +1428,9 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
             metrics,
             dir,
             staffCols,
-            tieShapes
+            tieShapes,
+            undefined,
+            stageA.boxes
           );
           if (half) slurShapes.push(half);
         } else if (to.systemIdx === sysIdx) {
@@ -1259,7 +1442,9 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
             metrics,
             dir,
             staffCols,
-            tieShapes
+            tieShapes,
+            undefined,
+            stageA.boxes
           );
           if (half) slurShapes.push(half);
         } else if (sysIdx > f.systemIdx && sysIdx < to.systemIdx) {
@@ -1272,31 +1457,56 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
             dir,
             staffCols,
             tieShapes,
-            [sys.preambleInkRightByStaff[sIdx]!, closingBarlineLeftInkX]
+            [sys.preambleInkRightByStaff[sIdx]!, closingBarlineLeftInkX],
+            stageA.boxes
           );
           if (bridge) slurShapes.push(bridge);
         }
       }
 
-      const preAnnotationItems: LayoutItem[] = [
+      // Stage B: Outer Articulations (accent, marcato, fermata)
+      const postSlurItems: LayoutItem[] = [
+        ...preInnerItems,
+        ...stageA.items,
+        ...tupletRes.lines,
+        ...tupletRes.glyphs,
+        ...slurShapes,
+      ];
+      const stageB = layoutOuterArticulations(staffCols, postSlurItems, options.palette, metrics);
+
+      const postOuterItems: LayoutItem[] = [
         ...staffLines,
         ...localBarlineItems,
         ...sys.preambleItemsByStaff[sIdx]!,
-        ...colItems,
-        ...beamedStems,
-        ...beamPolygons,
-        ...tupletRes.lines,
-        ...tupletRes.glyphs,
-        ...tieShapes,
-        ...slurShapes,
+        ...postSlurItems,
+        ...stageB.items,
       ];
 
-      const annRes = layoutAnnotations(staffCols, preAnnotationItems, options.palette, metrics);
+      // Fingerings -> Dynamics -> Text Annotations (Roman numerals & above labels)
+      const fingRes = layoutFingerings(staffCols, postOuterItems, options.palette, metrics);
+      const staffDynAnchors: DynamicAnchorInput[] = sys.placedDynamics
+        .filter((d) => d.staffIdx === sIdx)
+        .map((d) => ({ spec: d.spec, anchorX: d.anchorX }));
+      const dynItems = layoutDynamics(
+        staffDynAnchors,
+        [...postOuterItems, ...fingRes.fingerings],
+        options.palette,
+        metrics
+      );
+      const textAnnRes = layoutTextAnnotations(
+        staffCols,
+        [...postOuterItems, ...fingRes.fingerings, ...dynItems],
+        fingRes.colFingeringBounds,
+        options.palette,
+        metrics
+      );
+
       const staffItems: LayoutItem[] = [
-        ...preAnnotationItems,
-        ...annRes.fingerings,
-        ...annRes.belowItems,
-        ...annRes.aboveItems,
+        ...postOuterItems,
+        ...fingRes.fingerings,
+        ...dynItems,
+        ...textAnnRes.belowItems,
+        ...textAnnRes.aboveItems,
       ];
       const env = measureItemsVerticalEnvelope(staffItems, staffThickness);
 

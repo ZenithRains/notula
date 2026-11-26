@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎（`AUD-01`–`AUD-02`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎（`AUD-01`–`AUD-03`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -62,9 +62,42 @@
 ## AUD-02：轻量零资源 Web Audio 合成播放器（`NotulaPlayer`）
 - **置信度**：`[STANDARD]`
 - **设计要求**：
-  - 纯 Web Audio API 合成（零 MP3 / SoundFont 加载）：支持 `'piano'`（基频三角波 + 柔和二倍泛音 + 动态低通滤波器 + 柔和 ADSR + 主通道限幅压缩器）、`'triangle'` 与 `'sine'`。
+  - 纯 Web Audio API 合成（零 MP3 / SoundFont 加载）：支持 `'piano'`（基频三角波 + 柔和二倍泛音 + 动态低通滤波器 + 比例包络 ADSR + 主通道限幅压缩器）、`'triangle'` 与 `'sine'`。
+  - **比例包络、短时值保真与 `fp` 二段衰减**：
+    - `dur = Math.max(0.004, ev.durationSec * (ev.sustainVelocity === undefined ? 0.96 : 1))`（严禁强制 `40 ms` 最低时长，确保 600 BPM 32 分跳音保留清脆短促听感）；
+    - `attack = Math.min(0.008, dur * 0.25)`，`release = Math.min(0.06, Math.max(0.004, dur * 0.28))`，`peakGain = Math.min(0.32, 0.24 * velocity)`；
+    - 当 `ev.sustainVelocity !== undefined`（如 `\fp`）时，在 `dropTime = Math.min(startTime + dur, startTime + attack + Math.min(0.04, dur * 0.25))` 快速线性降至 `sustainGain = Math.min(0.32, 0.24 * ev.sustainVelocity)`，随后指数衰减至 `Math.max(0.0005, sustainGain * 0.85)`；
+    - 常规音符延音衰减终点采用比例地板 `Math.max(0.0005, peakGain * 0.45)`（替代固定 `0.015` 下限），使 `ppp`/`pp` 保持轻柔动态对比。
   - **音量与速度安全夹紧**：`options.volume` 经 `Number.isFinite` 校验并夹紧至 `[0.02, 1]`（默认 `0.35`），并将夹紧后的合法 `bpm` 传入 `buildPlaybackTimeline`。
   - 提供完整生命周期控制：`play()`, `stop()`, `isPlaying()`, `onEvent(activeEventIds, elapsedSec)`, `onEnd()`；随时调用 `stop()` 立即平滑静音并清理全部定时器与振荡器节点。
+
+---
+
+## AUD-03：奏法时值门控、力度状态机、共用延长音时钟与起首倚音前置
+- **置信度**：`[STANDARD]`（局部经验权重 `[VERIFY-BOOK]`）
+- **规则出处**：MIDI 力度映射习惯、记谱反复回放语义与多谱表同步时钟原则。
+- **数学定义**：
+  1. **全谱共用延长音时钟（Shared Score-Wide Fermata Clock）**：
+     - 遍历展开后的每个播放小节出现次序 `occIdx`，收集**所有谱表与所有声部**中携带 `fermata` 的音符、和弦与**休止符**事件；
+     - 在每个触发事件的有理释放时刻 `release = beatStart + duration` **正前方**插入延长音保持量 `holdSec = 0.5 * eventWrittenDurSec`（同一 `occIdx` 内若多个谱表/声部在相同有理释放点同时带有延长音，取 `max(holdSec)`；不同释放点逐次累加）；
+     - 全部小节起始时间、音符起音时间、发声结束时间与 `totalDurationSec` 一律经此共用时钟映射，确保多声部与大谱表严格同步（例如 120 BPM 下上方 `c'2\fermata` 配下方四分音符 `c4 d4 e4 f4`，下方起音时刻严格为 `0, 0.5, 1.5, 2.0 s`）；且事件自身的 `fermata` 覆盖本段上的 `staccato` / `marcato` 缩短门控。
+  2. **起首倚音前置（Opening Grace Pre-Roll）**：
+     - 倚音按 `graceStart = hostStartSec - totalGrace` 排布（取消 `Math.max(0, ...)` 硬截断）；若全谱存在任意 `startSec < 0` 的倚音，计算 `minRawStart` 并将全谱所有事件的 `startSec` 与 `totalDurationSec` 统一前移 `-minRawStart`，保证多音起首倚音（如 `\grace { d16 e16 } c4`）顺序不重叠且多谱表第 0 拍保持严格对齐；倚音力度随当前宿主稳态力度缩放（`Math.max(0.10, steadyVel * 0.76)`）。
+  3. **分谱表时序拍位切片力度状态机与反复回跳恢复**：
+     - 对每张谱表按展开次序 `occIdx` 与升序有理拍位切片 `beatStart` 顺序扫描全部事件（包含 `rest` 与 `spacer`）；
+     - 进入反复片段起点时保存当前谱表稳态力度 `savedSteadyVel`，遇向后反复回跳（`:|` / `:|:` 第一遍结束）时恢复 `savedSteadyVel`，彻底防止第一遍末尾的 `\f` 泄漏至第二遍未标注开头的段落；
+     - **稳态力度映射表**（默认 `mf = 0.72`）：`ppp: 0.24`、`pp: 0.34`、`p: 0.46`、`mp: 0.59`、`mf: 0.72`、`f: 0.84`、`ff: 0.94`、`fff: 1.00`；
+     - **`\sfz`**：仅对当前拍位新起音计算瞬态力度 `Math.min(1.0, Math.max(0.92, steadyVel + 0.22))`，**不改变** `steadyVel`；
+     - **`\fp`**：起音 `velocity = 0.88`，写出 `AudioNoteEvent.sustainVelocity = 0.46`，并将后续事件 `steadyVel` 更新为 `0.46`（`p`）。
+  4. **延音线链首尾分离映射与 `4 ms` 时值地板**：
+     - 起音力度增益仅取自延音线链**首段**（`accent: * 1.20`、`marcato: * 1.30`，整体夹紧 `<= 1.0`）；
+     - 时值门控倍率仅取自延音线链**末段**（`fermata: 1.00` > `staccato + tenuto: 0.75` > `staccato: 0.50` > `marcato: 0.70` > `tenuto / unmarked: 1.00`），且仅作用于末段映射时长：$$\text{soundingDur} = \text{priorMappedDur} + \text{terminalMappedDur} \times \text{gate}$$
+       （例如 120 BPM 下 `c'4-> ~ c'4-.` 在 `1.0 s` 记谱跨度上发声 `0.5 + 0.5 * 0.5 = 0.75 s`）；
+     - 音符最短时长地板由 `0.03 s` 下调至 **`MIN_NOTE_DURATION_SEC = 0.004 s`（4 ms）**，保证 600 BPM 下 32 分跳音（`6.25 ms`）与普通 32 分音（`12.5 ms`）保持可区分时长。
+- **可测不变量（Invariants）**：
+  - `ppp..fff` 严格单调递增；`\sfz` 后接无标记音符恢复此前 `steadyVel`；`\fp` 后接无标记音符稳定为 `0.46`；`|: c'2 d'2 | e'2 f'2\f :|` 第二遍 `c'2` 力度为 `0.72`。
+  - 120 BPM 下 `c'2\fermata d'2` 配下方 `c4 d4 e4 f4` 时，下方音符 `startSec` 精确为 `[0, 0.5, 1.5, 2.0]`。
+  - 600 BPM 下 `c'32-.` 产出 `durationSec === 0.00625 s`（`< 0.03 s` 且 `>= 0.004 s`）。
 
 ---
 

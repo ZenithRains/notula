@@ -64,7 +64,8 @@ export function layoutTuplets(
   columnsById: ReadonlyMap<string, { col: ColumnLayout; x: number }>,
   beams: readonly PolygonShape[],
   beamedStems: readonly LineShape[],
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  extraObstacles: readonly BBox[] = []
 ): TupletLayoutResult {
   const glyphs: GlyphBox[] = [];
   const lines: LineShape[] = [];
@@ -151,17 +152,64 @@ export function layoutTuplets(
       const reqY0 = extY + dir * clearance - slope * (colX - x0);
       lineY0 = dir === 1 ? Math.max(lineY0, reqY0) : Math.min(lineY0, reqY0);
     }
+    for (const obs of extraObstacles) {
+      if (obs.maxX < x0 - 0.1 || obs.minX > x1 + 0.1) continue;
+      if (dir === 1 && obs.maxY <= 0 && obs.maxY < lineY0 - clearance) continue;
+      if (dir === -1 && obs.minY >= 0 && obs.minY > lineY0 + clearance) continue;
+      const sampleX = Math.max(x0, Math.min(x1, slope >= 0 ? obs.minX : obs.maxX));
+      const extY = dir === 1 ? obs.maxY : obs.minY;
+      const reqY0 = extY + dir * clearance - slope * (sampleX - x0);
+      lineY0 = dir === 1 ? Math.max(lineY0, reqY0) : Math.min(lineY0, reqY0);
+    }
     if (dir === 1) {
       lineY0 = Math.max(lineY0, 2.25);
     } else {
       lineY0 = Math.min(lineY0, -2.25);
     }
 
-    const midX = (x0 + x1) / 2;
-    const midY = lineY0 + slope * (midX - x0);
+    if (!exactBeamMatch && extraObstacles.length > 0) {
+      const yAtProbe = (x: number): number => lineY0 + slope * (x - x0);
+      for (const hookX of [x0, x1]) {
+        for (const obs of extraObstacles) {
+          if (
+            obs.maxX < hookX - bracketThickness / 2 - 0.05 ||
+            obs.minX > hookX + bracketThickness / 2 + 0.05
+          ) {
+            continue;
+          }
+          if (dir === 1) {
+            const hookTipY = yAtProbe(hookX) - TUPLET_CONSTANTS.hookLength - bracketThickness / 2;
+            const reqTipY = obs.maxY + 0.25;
+            if (hookTipY < reqTipY && obs.minY < yAtProbe(hookX) + bracketThickness / 2) {
+              lineY0 += reqTipY - hookTipY;
+            }
+          } else {
+            const hookTipY = yAtProbe(hookX) + TUPLET_CONSTANTS.hookLength + bracketThickness / 2;
+            const reqTipY = obs.minY - 0.25;
+            if (hookTipY > reqTipY && obs.maxY > yAtProbe(hookX) - bracketThickness / 2) {
+              lineY0 -= hookTipY - reqTipY;
+            }
+          }
+        }
+      }
+    }
 
+    const midX = (x0 + x1) / 2;
     const numPack = buildTupletNumeralGlyphs(tup.num, tup.den, metrics);
     const inkW = numPack.inkMaxX - numPack.inkMinX;
+    const numHalfH = (numPack.inkMaxY - numPack.inkMinY) / 2;
+    const numMinX = midX - inkW / 2;
+    const numMaxX = midX + inkW / 2;
+    for (const obs of extraObstacles) {
+      if (obs.maxX < numMinX - 0.1 || obs.minX > numMaxX + 0.1) continue;
+      const midYNow = lineY0 + slope * (midX - x0);
+      if (dir === 1 && midYNow - numHalfH < obs.maxY + 0.25 && midYNow + numHalfH > obs.minY - 0.25) {
+        lineY0 += obs.maxY + 0.25 - (midYNow - numHalfH);
+      } else if (dir === -1 && midYNow + numHalfH > obs.minY - 0.25 && midYNow - numHalfH < obs.maxY + 0.25) {
+        lineY0 -= midYNow + numHalfH - (obs.minY - 0.25);
+      }
+    }
+    const midY = lineY0 + slope * (midX - x0);
     const shiftX = midX - (numPack.inkMinX + numPack.inkMaxX) / 2;
     const shiftY = midY - (numPack.inkMinY + numPack.inkMaxY) / 2;
 

@@ -15,6 +15,7 @@ import {
 } from '../core/rational.js';
 import type {
   Alteration,
+  ArticulationAst,
   AstDocument,
   AstPitch,
   AstStatement,
@@ -22,12 +23,16 @@ import type {
   BaseDurationDen,
   ClefName,
   Diagnostic,
+  DynamicAst,
   PitchLetter,
   Span,
   TimeSignatureSymbol,
 } from '../dsl/ast.js';
 import type {
+  ArticulationIR,
+  ArticulationKind,
   BeamGroupIR,
+  DynamicIR,
   GraceEventIR,
   KeySignatureIR,
   MeasureEventIR,
@@ -95,6 +100,74 @@ const BARLINE_RANK: Readonly<Record<BarlineKind, number>> = {
   '|.': 5,
   ':|:': 6,
 };
+
+const ARTICULATION_ORDER: Readonly<Record<ArticulationKind, number>> = {
+  staccato: 0,
+  tenuto: 1,
+  accent: 2,
+  marcato: 3,
+  fermata: 4,
+};
+
+function normalizeArticulations(
+  raw: readonly ArticulationAst[] | undefined,
+  diagnostics: Diagnostic[]
+): ArticulationIR[] | undefined {
+  if (!raw || raw.length === 0) return undefined;
+  const byKind = new Map<ArticulationKind, ArticulationIR>();
+  for (const item of raw) {
+    const existing = byKind.get(item.kind);
+    if (!existing) {
+      byKind.set(item.kind, { kind: item.kind, placement: item.placement });
+      continue;
+    }
+    if (existing.placement !== 'auto' && item.placement !== 'auto' && existing.placement !== item.placement) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'IR_CONFLICTING_ARTICULATION',
+        message: `Conflicting placement for articulation "${item.kind}"; keeping first occurrence (${existing.placement})`,
+        span: item.span,
+      });
+    } else if (existing.placement === 'auto' && item.placement !== 'auto') {
+      byKind.set(item.kind, { kind: item.kind, placement: item.placement });
+    }
+  }
+  const list = Array.from(byKind.values()).sort(
+    (a, b) => ARTICULATION_ORDER[a.kind] - ARTICULATION_ORDER[b.kind]
+  );
+  return list.length > 0 ? list : undefined;
+}
+
+function normalizeDynamics(
+  raw: readonly DynamicAst[] | undefined,
+  diagnostics: Diagnostic[]
+): DynamicIR | undefined {
+  if (!raw || raw.length === 0) return undefined;
+  let chosen: DynamicIR = { kind: raw[0]!.kind, placement: raw[0]!.placement };
+  for (let i = 1; i < raw.length; i++) {
+    const item = raw[i]!;
+    if (item.kind !== chosen.kind) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'IR_CONFLICTING_DYNAMIC',
+        message: `Multiple conflicting dynamics ("\\${chosen.kind}" vs "\\${item.kind}") on the same event; keeping "\\${chosen.kind}"`,
+        span: item.span,
+      });
+      continue;
+    }
+    if (chosen.placement !== 'auto' && item.placement !== 'auto' && chosen.placement !== item.placement) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'IR_CONFLICTING_DYNAMIC',
+        message: `Conflicting placement for dynamic "\\${item.kind}"; keeping first occurrence (${chosen.placement})`,
+        span: item.span,
+      });
+    } else if (chosen.placement === 'auto' && item.placement !== 'auto') {
+      chosen = { kind: chosen.kind, placement: item.placement };
+    }
+  }
+  return chosen;
+}
 
 function pickStrongerBarline(
   a: { barline: BarlineKind; explicit: boolean },
@@ -732,6 +805,14 @@ function analyzeVoiceStream(
 
     for (const st of body) {
       if (st.kind === 'note') {
+        if ((st.articulations && st.articulations.length > 0) || (st.dynamics && st.dynamics.length > 0)) {
+          diagnostics.push({
+            severity: 'warning',
+            code: 'IR_UNSUPPORTED_GRACE_MARK',
+            message: 'Articulations and dynamics on grace notes are not supported in MVP and were ignored',
+            span: st.span,
+          });
+        }
         if (st.duration) {
           gDen = st.duration.baseDen;
           gDots = st.duration.dots;
@@ -758,6 +839,14 @@ function analyzeVoiceStream(
           span: st.span,
         });
       } else if (st.kind === 'chord') {
+        if ((st.articulations && st.articulations.length > 0) || (st.dynamics && st.dynamics.length > 0)) {
+          diagnostics.push({
+            severity: 'warning',
+            code: 'IR_UNSUPPORTED_GRACE_MARK',
+            message: 'Articulations and dynamics on grace chords are not supported in MVP and were ignored',
+            span: st.span,
+          });
+        }
         if (st.duration) {
           gDen = st.duration.baseDen;
           gDots = st.duration.dots;
@@ -941,8 +1030,52 @@ function analyzeVoiceStream(
       const refKey = refM?.key ?? measureKey;
       const refTime = refM?.time ?? measureTime;
 
-      const v1Events = k === 0 && prefixEvents.length > 0 ? [...prefixEvents, ...(m1?.events ?? [])] : (m1?.events ?? []);
-      const v2Events = m2?.events ?? [];
+      let v1Events = k === 0 && prefixEvents.length > 0 ? [...prefixEvents, ...(m1?.events ?? [])] : (m1?.events ?? []);
+      let v2Events = m2?.events ?? [];
+
+      // Collapse or warn on simultaneous dynamics across v1 and v2 on the same staff
+      const v1DynIdxByBeat = new Map<string, number>();
+      v1Events.forEach((ev, idx) => {
+        if (ev.dynamic) {
+          v1DynIdxByBeat.set(`${ev.beatStart.num}/${ev.beatStart.den}`, idx);
+        }
+      });
+      if (v1DynIdxByBeat.size > 0 && v2Events.some((ev) => ev.dynamic !== undefined)) {
+        const nextV1 = [...v1Events];
+        v2Events = v2Events.map((ev) => {
+          if (!ev.dynamic) return ev;
+          const bKey = `${ev.beatStart.num}/${ev.beatStart.den}`;
+          const v1Idx = v1DynIdxByBeat.get(bKey);
+          if (v1Idx === undefined) return ev;
+          const v1Ev = nextV1[v1Idx]!;
+          const v1Dyn = v1Ev.dynamic!;
+          const v2Dyn = ev.dynamic;
+          if (v1Dyn.kind !== v2Dyn.kind) {
+            diagnostics.push({
+              severity: 'warning',
+              code: 'IR_CONFLICTING_DYNAMIC',
+              message: `Simultaneous conflicting dynamics ("\\${v1Dyn.kind}" vs "\\${v2Dyn.kind}") on the same staff; keeping "\\${v1Dyn.kind}"`,
+              span: ev.span,
+            });
+          } else if (
+            v1Dyn.placement !== 'auto' &&
+            v2Dyn.placement !== 'auto' &&
+            v1Dyn.placement !== v2Dyn.placement
+          ) {
+            diagnostics.push({
+              severity: 'warning',
+              code: 'IR_CONFLICTING_DYNAMIC',
+              message: `Simultaneous conflicting dynamic placements for "\\${v1Dyn.kind}" on the same staff; keeping ${v1Dyn.placement}`,
+              span: ev.span,
+            });
+          } else if (v1Dyn.placement === 'auto' && v2Dyn.placement !== 'auto') {
+            nextV1[v1Idx] = { ...v1Ev, dynamic: v2Dyn };
+          }
+          const { dynamic: _removed, ...rest } = ev;
+          return rest as MeasureEventIR;
+        });
+        v1Events = nextV1;
+      }
       let effPartialCap =
         k === 0 && !partialRejectedInBranch
           ? (prefixEvents.length > 0
@@ -1441,6 +1574,9 @@ function analyzeVoiceStream(
               }
             : undefined;
 
+          const articulations = normalizeArticulations(stmt.articulations, diagnostics);
+          const dynamic = normalizeDynamics(stmt.dynamics, diagnostics);
+
           const ev: NoteOrChordEventIR = {
             kind: 'notes',
             id: evId,
@@ -1452,6 +1588,8 @@ function analyzeVoiceStream(
             beamCount: beamCountForBaseDen(currentDurationDen),
             highlight: eventHl,
             annotations,
+            articulations,
+            dynamic,
             gracePrefix,
             tupletIds: tupIds,
             voiceId: cfg.voiceId,
@@ -1593,6 +1731,9 @@ function analyzeVoiceStream(
               }
             : undefined;
 
+          const restArticulations = normalizeArticulations(stmt.articulations, diagnostics);
+          const restDynamic = normalizeDynamics(stmt.dynamics, diagnostics);
+
           events.push({
             kind: 'rest',
             id: evId,
@@ -1602,6 +1743,8 @@ function analyzeVoiceStream(
             beatStart: barPos,
             beamCount: 0,
             annotations: restAnnotations,
+            articulations: restArticulations,
+            dynamic: restDynamic,
             tupletIds: tupIds,
             voiceId: cfg.voiceId,
             staffId: cfg.staffId,
@@ -1677,6 +1820,8 @@ function analyzeVoiceStream(
           const tupIds = activeTuplets.length > 0 ? activeTuplets.map((t) => t.id) : undefined;
           for (const t of activeTuplets) t.eventIds.push(evId);
 
+          const spacerDynamic = normalizeDynamics(stmt.dynamics, diagnostics);
+
           events.push({
             kind: 'spacer',
             id: evId,
@@ -1685,6 +1830,7 @@ function analyzeVoiceStream(
             duration: dur,
             beatStart: barPos,
             beamCount: 0,
+            dynamic: spacerDynamic,
             tupletIds: tupIds,
             voiceId: cfg.voiceId,
             staffId: cfg.staffId,

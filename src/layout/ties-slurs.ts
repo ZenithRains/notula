@@ -264,27 +264,90 @@ interface SlurObstacle {
   readonly eventId?: string;
 }
 
-export function layoutSlurs(
-  slurs: readonly SlurLinkIR[],
-  columnsInOrder: ReadonlyArray<{ col: ColumnLayout; x: number }>,
-  beams: readonly PolygonShape[],
+interface InnerArticulationBox {
+  readonly bbox: BBox;
+  readonly eventId: string;
+  readonly side: 'above' | 'below';
+}
+
+function buildSlurControls(a: Point, b: Point, dir: 1 | -1, h: number): [Point, Point] {
+  const vx = b.x - a.x;
+  const vy = b.y - a.y;
+  const L = Math.hypot(vx, vy);
+  const nx = dir * (-vy / L);
+  const ny = dir * (vx / L);
+  const lift = (4 / 3) * h;
+  return [
+    { x: a.x + vx * 0.25 + nx * lift, y: a.y + vy * 0.25 + ny * lift },
+    { x: a.x + vx * 0.75 + nx * lift, y: a.y + vy * 0.75 + ny * lift },
+  ];
+}
+
+function resolveSlurEndpointAnchor(
+  entry: { col: ColumnLayout; x: number },
+  dir: 1 | -1,
   beamedStems: readonly LineShape[],
-  tupletBoxes: readonly BBox[],
-  metrics: SmuflMetrics
-): BezierCurveShape[] {
-  if (slurs.length === 0) return [];
-  const endT = metrics.engravingDefaults.slurEndpointThickness;
-  const midT = metrics.engravingDefaults.slurMidpointThickness;
+  innerArticulationBoxes: readonly InnerArticulationBox[],
+  endT: number
+): Point {
+  const col = entry.col;
+  const headCenterX =
+    entry.x +
+    (col.heads.length > 0
+      ? (col.heads[0]!.glyph.bbox.minX + col.heads[0]!.glyph.bbox.maxX) / 2
+      : 0.59);
+  const outerHeadY =
+    col.heads.length > 0
+      ? dir === 1
+        ? col.heads[col.heads.length - 1]!.y
+        : col.heads[0]!.y
+      : 0;
+  const matchingStem =
+    col.stemDir !== null &&
+    ((dir === 1 && col.stemDir === 'up') || (dir === -1 && col.stemDir === 'down'));
 
-  const idxById = new Map<string, number>();
-  columnsInOrder.forEach((c, i) => idxById.set(c.col.event.id, i));
+  let anchor: Point;
+  if (matchingStem && col.stemCenterXRel !== null) {
+    const stemX = entry.x + col.stemCenterXRel;
+    let stemEndY = outerHeadY + dir * 3.5;
+    if (col.unBeamedStem) {
+      stemEndY = col.unBeamedStem.y2;
+    } else {
+      const bs =
+        beamedStems.find((st) => st.sourceId === col.event.id) ??
+        beamedStems.find((st) => Math.abs(st.x1 - stemX) < 0.05);
+      if (bs) stemEndY = bs.y2;
+    }
+    anchor = { x: stemX, y: stemEndY + dir * TIE_SLUR_CONSTANTS.slurStemClearance };
+  } else {
+    anchor = { x: headCenterX, y: outerHeadY + dir * TIE_SLUR_CONSTANTS.slurHeadClearance };
+  }
 
-  // Build global obstacle list
-  const allObstacles: SlurObstacle[] = [];
-  for (const entry of columnsInOrder) {
+  const slurSide: 'above' | 'below' = dir === 1 ? 'above' : 'below';
+  let liftedY = anchor.y;
+  for (const box of innerArticulationBoxes) {
+    if (box.eventId === col.event.id && box.side === slurSide) {
+      if (dir === 1) {
+        liftedY = Math.max(liftedY, box.bbox.maxY + TIE_SLUR_CONSTANTS.slurCollisionPad + endT / 2);
+      } else {
+        liftedY = Math.min(liftedY, box.bbox.minY - TIE_SLUR_CONSTANTS.slurCollisionPad - endT / 2);
+      }
+    }
+  }
+  return { x: anchor.x, y: liftedY };
+}
+
+function collectColumnSlurObstacles(
+  cols: ReadonlyArray<{ col: ColumnLayout; x: number }>,
+  beamedStems: readonly LineShape[],
+  exemptId?: string
+): SlurObstacle[] {
+  const out: SlurObstacle[] = [];
+  for (const entry of cols) {
     const id = entry.col.event.id;
+    if (exemptId && id === exemptId) continue;
     for (const h of entry.col.heads) {
-      allObstacles.push({
+      out.push({
         minX: h.glyph.bbox.minX + entry.x,
         maxX: h.glyph.bbox.maxX + entry.x,
         minY: h.glyph.bbox.minY,
@@ -293,7 +356,7 @@ export function layoutSlurs(
       });
     }
     for (const ll of entry.col.ledgerLines) {
-      allObstacles.push({
+      out.push({
         minX: ll.x1 + entry.x,
         maxX: ll.x2 + entry.x,
         minY: ll.y1 - ll.thickness / 2,
@@ -303,7 +366,7 @@ export function layoutSlurs(
     }
     for (const gi of entry.col.graceItems) {
       if (gi.kind === 'glyph') {
-        allObstacles.push({
+        out.push({
           minX: gi.bbox.minX + entry.x,
           maxX: gi.bbox.maxX + entry.x,
           minY: gi.bbox.minY,
@@ -311,7 +374,7 @@ export function layoutSlurs(
         });
       } else if (gi.kind === 'line') {
         const ht = gi.thickness / 2;
-        allObstacles.push({
+        out.push({
           minX: Math.min(gi.x1, gi.x2) + entry.x,
           maxX: Math.max(gi.x1, gi.x2) + entry.x,
           minY: Math.min(gi.y1, gi.y2) - ht,
@@ -321,7 +384,7 @@ export function layoutSlurs(
     }
     if (entry.col.unBeamedStem) {
       const s = entry.col.unBeamedStem;
-      allObstacles.push({
+      out.push({
         minX: s.x1 - s.thickness / 2 + entry.x,
         maxX: s.x1 + s.thickness / 2 + entry.x,
         minY: Math.min(s.y1, s.y2),
@@ -331,13 +394,111 @@ export function layoutSlurs(
     }
   }
   for (const s of beamedStems) {
-    allObstacles.push({
+    out.push({
       minX: s.x1 - s.thickness / 2,
       maxX: s.x1 + s.thickness / 2,
       minY: Math.min(s.y1, s.y2),
       maxY: Math.max(s.y1, s.y2),
     });
   }
+  return out;
+}
+
+function liftSlurCurveOverObstacles(
+  p0Init: Point,
+  p3Init: Point,
+  dir: 1 | -1,
+  archInit: number,
+  endT: number,
+  midT: number,
+  allObstacles: readonly SlurObstacle[],
+  exemptA?: string,
+  exemptB?: string
+): { p0: Point; p1: Point; p2: Point; p3: Point; archH: number } {
+  let p0 = p0Init;
+  let p3 = p3Init;
+  let archH = archInit;
+  let [p1, p2] = buildSlurControls(p0, p3, dir, archH);
+  const ctrlHalfT = ((midT - 0.25 * endT) / 0.75) / 2;
+  const endHalfT = endT / 2;
+
+  for (let iter = 0; iter < 16; iter++) {
+    const vx = p3.x - p0.x;
+    const vy = p3.y - p0.y;
+    const span = Math.hypot(vx, vy);
+    if (span <= 1e-4) break;
+    const nx = dir * (-vy / span);
+    const ny = dir * (vx / span);
+    const polyMinX = Math.min(p0.x, p1.x, p2.x, p3.x) - 0.15;
+    const polyMaxX = Math.max(p0.x, p1.x, p2.x, p3.x) + 0.15;
+    const steps = Math.max(96, Math.ceil(span * 16), Math.ceil((polyMaxX - polyMinX) * 16));
+    let maxDeficit = 0;
+    let leftDeficit = 0;
+    let rightDeficit = 0;
+    let midDeficit = 0;
+
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const u = 1 - t;
+      const pt = cubicPoint(p0, p1, p2, p3, t);
+      const halfT = endHalfT * (u * u * u + t * t * t) + ctrlHalfT * (3 * u * t);
+      const innerPt = { x: pt.x - nx * halfT, y: pt.y - ny * halfT };
+      const probeY = dir === 1 ? Math.min(pt.y, innerPt.y) : Math.max(pt.y, innerPt.y);
+
+      for (const obs of allObstacles) {
+        if ((exemptA && obs.eventId === exemptA) || (exemptB && obs.eventId === exemptB)) continue;
+        if (obs.maxX < polyMinX || obs.minX > polyMaxX) continue;
+        const hitsX =
+          (pt.x >= obs.minX - 0.1 && pt.x <= obs.maxX + 0.1) ||
+          (innerPt.x >= obs.minX - 0.1 && innerPt.x <= obs.maxX + 0.1);
+        if (!hitsX) continue;
+        const deficit =
+          dir === 1
+            ? obs.maxY + TIE_SLUR_CONSTANTS.slurCollisionPad - probeY
+            : probeY - (obs.minY - TIE_SLUR_CONSTANTS.slurCollisionPad);
+        if (deficit > 0) {
+          if (deficit > maxDeficit) maxDeficit = deficit;
+          if (t <= 0.35 && deficit > leftDeficit) leftDeficit = deficit;
+          if (t >= 0.65 && deficit > rightDeficit) rightDeficit = deficit;
+          if (t > 0.12 && t < 0.88 && deficit > midDeficit) midDeficit = deficit;
+        }
+      }
+    }
+
+    if (maxDeficit <= 0.01) break;
+    if (leftDeficit > 0) p0 = { x: p0.x, y: p0.y + dir * leftDeficit * 0.9 };
+    if (rightDeficit > 0) p3 = { x: p3.x, y: p3.y + dir * rightDeficit * 0.9 };
+    if (midDeficit > 0) {
+      const nyScale = Math.max(0.35, Math.abs(vx) / span);
+      archH += (midDeficit * 1.35) / nyScale;
+      if (leftDeficit === 0 && rightDeficit === 0) {
+        p0 = { x: p0.x, y: p0.y + dir * midDeficit * 0.25 };
+        p3 = { x: p3.x, y: p3.y + dir * midDeficit * 0.25 };
+      }
+    }
+    [p1, p2] = buildSlurControls(p0, p3, dir, archH);
+  }
+
+  return { p0, p1, p2, p3, archH };
+}
+
+export function layoutSlurs(
+  slurs: readonly SlurLinkIR[],
+  columnsInOrder: ReadonlyArray<{ col: ColumnLayout; x: number }>,
+  beams: readonly PolygonShape[],
+  beamedStems: readonly LineShape[],
+  tupletBoxes: readonly BBox[],
+  metrics: SmuflMetrics,
+  innerArticulationBoxes: readonly InnerArticulationBox[] = []
+): BezierCurveShape[] {
+  if (slurs.length === 0) return [];
+  const endT = metrics.engravingDefaults.slurEndpointThickness;
+  const midT = metrics.engravingDefaults.slurMidpointThickness;
+
+  const idxById = new Map<string, number>();
+  columnsInOrder.forEach((c, i) => idxById.set(c.col.event.id, i));
+
+  const allObstacles = collectColumnSlurObstacles(columnsInOrder, beamedStems);
   for (const b of beams) {
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const pt of b.points) {
@@ -350,6 +511,10 @@ export function layoutSlurs(
   }
   for (const tb of tupletBoxes) {
     allObstacles.push(tb);
+  }
+  // Inner articulations are NEVER exempted on endpoint notes
+  for (const innerBox of innerArticulationBoxes) {
+    allObstacles.push(innerBox.bbox);
   }
 
   const shapes: BezierCurveShape[] = [];
@@ -378,108 +543,22 @@ export function layoutSlurs(
 
     const startEntry = columnsInOrder[startIdx]!;
     const endEntry = columnsInOrder[endIdx]!;
+    const p0Raw = resolveSlurEndpointAnchor(startEntry, dir, beamedStems, innerArticulationBoxes, endT);
+    const p3Raw = resolveSlurEndpointAnchor(endEntry, dir, beamedStems, innerArticulationBoxes, endT);
+    if (p3Raw.x - p0Raw.x <= 0.25) continue;
 
-    const getAnchor = (entry: { col: ColumnLayout; x: number }): Point => {
-      const col = entry.col;
-      const headCenterX =
-        entry.x +
-        (col.heads.length > 0
-          ? (col.heads[0]!.glyph.bbox.minX + col.heads[0]!.glyph.bbox.maxX) / 2
-          : 0.59);
-
-      // Find outer head Y on the slur side
-      const outerHeadY =
-        col.heads.length > 0
-          ? dir === 1
-            ? col.heads[col.heads.length - 1]!.y
-            : col.heads[0]!.y
-          : 0;
-
-      // If stem points on the same side as slur, anchor above/below stem tip
-      const matchingStem =
-        col.stemDir !== null &&
-        ((dir === 1 && col.stemDir === 'up') || (dir === -1 && col.stemDir === 'down'));
-
-      if (matchingStem && col.stemCenterXRel !== null) {
-        const stemX = entry.x + col.stemCenterXRel;
-        let stemEndY = outerHeadY + dir * 3.5;
-        if (col.unBeamedStem) {
-          stemEndY = col.unBeamedStem.y2;
-        } else {
-          const bs =
-            beamedStems.find((st) => st.sourceId === col.event.id) ??
-            beamedStems.find((st) => Math.abs(st.x1 - stemX) < 0.05);
-          if (bs) stemEndY = bs.y2;
-        }
-        return { x: stemX, y: stemEndY + dir * TIE_SLUR_CONSTANTS.slurStemClearance };
-      }
-
-      return { x: headCenterX, y: outerHeadY + dir * TIE_SLUR_CONSTANTS.slurHeadClearance };
-    };
-
-    let p0 = getAnchor(startEntry);
-    let p3 = getAnchor(endEntry);
-    if (p3.x - p0.x <= 0.25) continue;
-
-    let archH = Math.max(0.85, Math.min(2.8, 0.65 + 0.14 * Math.hypot(p3.x - p0.x, p3.y - p0.y)));
-    const halfThick = midT / 2;
-
-    const buildControls = (a: Point, b: Point, h: number): [Point, Point] => {
-      const vx = b.x - a.x;
-      const vy = b.y - a.y;
-      const L = Math.hypot(vx, vy);
-      const nx = dir * (-vy / L);
-      const ny = dir * (vx / L);
-      const lift = (4 / 3) * h;
-      return [
-        { x: a.x + vx * 0.25 + nx * lift, y: a.y + vy * 0.25 + ny * lift },
-        { x: a.x + vx * 0.75 + nx * lift, y: a.y + vy * 0.75 + ny * lift },
-      ];
-    };
-
-    let [p1, p2] = buildControls(p0, p3, archH);
-
-    // SLUR-03: Dense sampling & chord-rebuilding obstacle lift loop (maxIter = 8)
-    for (let iter = 0; iter < 8; iter++) {
-      const polyMinX = Math.min(p0.x, p1.x, p2.x, p3.x);
-      const polyMaxX = Math.max(p0.x, p1.x, p2.x, p3.x);
-      const localObs = allObstacles.filter(
-        (o) =>
-          o.eventId !== slur.fromEventId &&
-          o.eventId !== slur.toEventId &&
-          o.maxX >= polyMinX &&
-          o.minX <= polyMaxX
-      );
-
-      const span = Math.hypot(p3.x - p0.x, p3.y - p0.y);
-      const steps = Math.max(24, Math.ceil(span * 8));
-      let maxDeficit = 0;
-
-      for (let s = 1; s < steps; s++) {
-        const t = s / steps;
-        const pt = cubicPoint(p0, p1, p2, p3, t);
-        const innerY = pt.y - dir * halfThick;
-        for (const obs of localObs) {
-          if (pt.x >= obs.minX - 0.1 && pt.x <= obs.maxX + 0.1) {
-            const deficit =
-              dir === 1
-                ? obs.maxY + TIE_SLUR_CONSTANTS.slurCollisionPad - innerY
-                : innerY - (obs.minY - TIE_SLUR_CONSTANTS.slurCollisionPad);
-            if (deficit > maxDeficit) {
-              maxDeficit = deficit;
-            }
-          }
-        }
-      }
-
-      if (maxDeficit <= 0.01) break;
-
-      // Rebuild P1, P2 along updated chord so chord-projection monotonicity is preserved
-      archH += maxDeficit * 1.35;
-      p0 = { x: p0.x, y: p0.y + dir * maxDeficit * 0.3 };
-      p3 = { x: p3.x, y: p3.y + dir * maxDeficit * 0.3 };
-      [p1, p2] = buildControls(p0, p3, archH);
-    }
+    const archInit = Math.max(0.85, Math.min(2.8, 0.65 + 0.14 * Math.hypot(p3Raw.x - p0Raw.x, p3Raw.y - p0Raw.y)));
+    const { p0, p1, p2, p3 } = liftSlurCurveOverObstacles(
+      p0Raw,
+      p3Raw,
+      dir,
+      archInit,
+      endT,
+      midT,
+      allObstacles,
+      slur.fromEventId,
+      slur.toEventId
+    );
 
     const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
     if (bezier) {
@@ -595,54 +674,21 @@ export function layoutCrossSystemSlurHalf(
   dir: 1 | -1,
   staffCols: ReadonlyArray<{ col: ColumnLayout; x: number }> = [],
   tieShapes: readonly BezierCurveShape[] = [],
-  bridgeRange?: readonly [number, number]
+  bridgeRange?: readonly [number, number],
+  innerArticulationBoxes: ReadonlyArray<{ bbox: BBox; eventId: string; side: 'above' | 'below' }> = []
 ): BezierCurveShape | null {
   const endT = metrics.engravingDefaults.slurEndpointThickness;
   const midT = metrics.engravingDefaults.slurMidpointThickness;
-  const halfThick = midT / 2;
-
-  const getAnchor = (e: { col: ColumnLayout; x: number }): Point => {
-    const col = e.col;
-    const headCenterX =
-      e.x +
-      (col.heads.length > 0
-        ? (col.heads[0]!.glyph.bbox.minX + col.heads[0]!.glyph.bbox.maxX) / 2
-        : 0.59);
-    const outerHeadY =
-      col.heads.length > 0
-        ? dir === 1
-          ? col.heads[col.heads.length - 1]!.y
-          : col.heads[0]!.y
-        : 0;
-    const matchingStem =
-      col.stemDir !== null &&
-      ((dir === 1 && col.stemDir === 'up') || (dir === -1 && col.stemDir === 'down'));
-
-    if (matchingStem && col.stemCenterXRel !== null) {
-      const stemX = e.x + col.stemCenterXRel;
-      let stemEndY = outerHeadY + dir * 3.5;
-      if (col.unBeamedStem) {
-        stemEndY = col.unBeamedStem.y2;
-      } else {
-        const bs =
-          beamedStems.find((st) => st.sourceId === col.event.id) ??
-          beamedStems.find((st) => Math.abs(st.x1 - stemX) < 0.05);
-        if (bs) stemEndY = bs.y2;
-      }
-      return { x: stemX, y: stemEndY + dir * TIE_SLUR_CONSTANTS.slurStemClearance };
-    }
-    return { x: headCenterX, y: outerHeadY + dir * TIE_SLUR_CONSTANTS.slurHeadClearance };
-  };
 
   let p0: Point;
   let p3: Point;
   if (kind === 'outgoing' && entry) {
-    p0 = getAnchor(entry);
+    p0 = resolveSlurEndpointAnchor(entry, dir, beamedStems, innerArticulationBoxes, endT);
     const rightX = boundaryInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
     if (rightX - p0.x <= 0.25) return null;
     p3 = { x: rightX, y: p0.y };
   } else if (kind === 'incoming' && entry) {
-    p3 = getAnchor(entry);
+    p3 = resolveSlurEndpointAnchor(entry, dir, beamedStems, innerArticulationBoxes, endT);
     const leftX = boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
     if (p3.x - leftX <= 0.25) return null;
     p0 = { x: leftX, y: p3.y };
@@ -657,36 +703,7 @@ export function layoutCrossSystemSlurHalf(
   }
 
   // Gather obstacles along the spanned interval [p0.x, p3.x], including ties & notes/stems
-  const obsList: SlurObstacle[] = [];
-  const exemptId = entry?.col.event.id;
-  for (const c of staffCols) {
-    if (c.col.event.id === exemptId) continue;
-    for (const h of c.col.heads) {
-      obsList.push({
-        minX: h.glyph.bbox.minX + c.x,
-        maxX: h.glyph.bbox.maxX + c.x,
-        minY: h.glyph.bbox.minY,
-        maxY: h.glyph.bbox.maxY,
-      });
-    }
-    if (c.col.unBeamedStem) {
-      const s = c.col.unBeamedStem;
-      obsList.push({
-        minX: s.x1 - s.thickness / 2 + c.x,
-        maxX: s.x1 + s.thickness / 2 + c.x,
-        minY: Math.min(s.y1, s.y2),
-        maxY: Math.max(s.y1, s.y2),
-      });
-    }
-  }
-  for (const s of beamedStems) {
-    obsList.push({
-      minX: s.x1 - s.thickness / 2,
-      maxX: s.x1 + s.thickness / 2,
-      minY: Math.min(s.y1, s.y2),
-      maxY: Math.max(s.y1, s.y2),
-    });
-  }
+  const obsList = collectColumnSlurObstacles(staffCols, beamedStems, entry?.col.event.id);
   for (const t of tieShapes) {
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const pt of [...t.outer, ...t.inner]) {
@@ -696,6 +713,10 @@ export function layoutCrossSystemSlurHalf(
       maxY = Math.max(maxY, pt.y);
     }
     obsList.push({ minX, maxX, minY, maxY });
+  }
+  // Inner articulations are NEVER exempted on endpoint notes
+  for (const innerBox of innerArticulationBoxes) {
+    obsList.push(innerBox.bbox);
   }
 
   // Lift open boundary endpoint past any edge obstacles (e.g., incoming tie at start of bar)
@@ -716,82 +737,39 @@ export function layoutCrossSystemSlurHalf(
     }
   }
 
-  const buildControls = (a: Point, b: Point, h: number): [Point, Point] => {
-    const vx = b.x - a.x;
-    const vy = b.y - a.y;
-    const L = Math.hypot(vx, vy);
-    const nx = dir * (-vy / L);
-    const ny = dir * (vx / L);
-    const lift = (4 / 3) * h;
-    return [
-      { x: a.x + vx * 0.25 + nx * lift, y: a.y + vy * 0.25 + ny * lift },
-      { x: a.x + vx * 0.75 + nx * lift, y: a.y + vy * 0.75 + ny * lift },
-    ];
-  };
-
   let archH = Math.max(0.8, Math.min(2.2, 0.55 + 0.14 * Math.hypot(p3.x - p0.x, p3.y - p0.y)));
-  if (kind === 'outgoing') {
-    const vx = p3.x - p0.x;
-    const vy = p3.y - p0.y;
-    const L = Math.hypot(vx, vy);
-    if (L > 1e-4) {
-      const nx = dir * (-vy / L);
-      const maxXAtEnd = p3.x + Math.abs(nx) * (endT / 2);
+  const clampOpenEndpoints = (a: Point, b: Point): [Point, Point] => {
+    const L = Math.hypot(b.x - a.x, b.y - a.y);
+    if (L <= 1e-4) return [a, b];
+    const halfBevel = Math.abs(dir * (-(b.y - a.y) / L)) * (endT / 2);
+    let na = a;
+    let nb = b;
+    if (kind === 'outgoing') {
       const limitX = boundaryInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
-      if (maxXAtEnd > limitX) {
-        p3 = { x: p3.x - (maxXAtEnd - limitX), y: p3.y };
-      }
-    }
-  } else if (kind === 'incoming') {
-    const vx = p3.x - p0.x;
-    const vy = p3.y - p0.y;
-    const L = Math.hypot(vx, vy);
-    if (L > 1e-4) {
-      const nx = dir * (-vy / L);
-      const minXAtStart = p0.x - Math.abs(nx) * (endT / 2);
+      if (nb.x + halfBevel > limitX) nb = { x: limitX - halfBevel, y: nb.y };
+    } else if (kind === 'incoming') {
       const limitX = boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
-      if (minXAtStart < limitX) {
-        p0 = { x: p0.x + (limitX - minXAtStart), y: p0.y };
-      }
-    }
-  } else if (kind === 'bridge' && bridgeRange) {
-    const vx = p3.x - p0.x;
-    const vy = p3.y - p0.y;
-    const L = Math.hypot(vx, vy);
-    if (L > 1e-4) {
-      const nx = dir * (-vy / L);
-      const halfBevel = Math.abs(nx) * (endT / 2);
+      if (na.x - halfBevel < limitX) na = { x: limitX + halfBevel, y: na.y };
+    } else if (kind === 'bridge' && bridgeRange) {
       const minLeft = bridgeRange[0] + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
       const maxRight = bridgeRange[1] - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
-      if (p0.x - halfBevel < minLeft) p0 = { x: minLeft + halfBevel, y: p0.y };
-      if (p3.x + halfBevel > maxRight) p3 = { x: maxRight - halfBevel, y: p3.y };
+      if (na.x - halfBevel < minLeft) na = { x: minLeft + halfBevel, y: na.y };
+      if (nb.x + halfBevel > maxRight) nb = { x: maxRight - halfBevel, y: nb.y };
     }
-  }
+    return [na, nb];
+  };
 
-  let [p1, p2] = buildControls(p0, p3, archH);
+  [p0, p3] = clampOpenEndpoints(p0, p3);
+  const lifted = liftSlurCurveOverObstacles(p0, p3, dir, archH, endT, midT, obsList);
+  p0 = lifted.p0;
+  p3 = lifted.p3;
+  archH = lifted.archH;
+  const [clamped0, clamped3] = clampOpenEndpoints(p0, p3);
+  const finalCtrl =
+    clamped0 !== p0 || clamped3 !== p3
+      ? buildSlurControls(clamped0, clamped3, dir, archH)
+      : ([lifted.p1, lifted.p2] as [Point, Point]);
 
-  for (let iter = 0; iter < 6; iter++) {
-    const steps = Math.max(20, Math.ceil(Math.hypot(p3.x - p0.x, p3.y - p0.y) * 6));
-    let maxDeficit = 0;
-    for (let s = 1; s < steps; s++) {
-      const pt = cubicPoint(p0, p1, p2, p3, s / steps);
-      const innerY = pt.y - dir * halfThick;
-      for (const obs of obsList) {
-        if (obs.maxX < p0.x - 0.1 || obs.minX > p3.x + 0.1) continue;
-        if (pt.x >= obs.minX - 0.1 && pt.x <= obs.maxX + 0.1) {
-          const deficit =
-            dir === 1
-              ? obs.maxY + TIE_SLUR_CONSTANTS.slurCollisionPad - innerY
-              : innerY - (obs.minY - TIE_SLUR_CONSTANTS.slurCollisionPad);
-          if (deficit > maxDeficit) maxDeficit = deficit;
-        }
-      }
-    }
-    if (maxDeficit <= 0.01) break;
-    archH += maxDeficit * 1.25;
-    [p1, p2] = buildControls(p0, p3, archH);
-  }
-
-  const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
+  const bezier = buildVariableBezier(clamped0, finalCtrl[0], finalCtrl[1], clamped3, dir, endT, midT);
   return bezier ? { ...bezier, role: 'slur' } : null;
 }

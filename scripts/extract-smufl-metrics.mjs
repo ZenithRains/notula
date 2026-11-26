@@ -76,10 +76,28 @@ const MVP_GLYPHS = [
   // Phase 2 Grace slashes (2)
   'graceNoteSlashStemUp',
   'graceNoteSlashStemDown',
-  // Phase 2 Articulations (3)
+  // Phase 2 + Cycle 3 Articulations & Fermatas (10)
   'articStaccatoAbove',
+  'articStaccatoBelow',
   'articAccentAbove',
+  'articAccentBelow',
   'articTenutoAbove',
+  'articTenutoBelow',
+  'articMarcatoAbove',
+  'articMarcatoBelow',
+  'fermataAbove',
+  'fermataBelow',
+  // Cycle 3 Dynamics (10)
+  'dynamicPPP',
+  'dynamicPP',
+  'dynamicPiano',
+  'dynamicMP',
+  'dynamicMF',
+  'dynamicForte',
+  'dynamicFF',
+  'dynamicFFF',
+  'dynamicSforzato',
+  'dynamicFortePiano',
   // Phase 2A Micro-Inline metronome notes (7)
   'metNoteWhole',
   'metNoteHalfUp',
@@ -227,8 +245,8 @@ export const BRAVURA_METRICS: SmuflMetrics = ${JSON.stringify(
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 79) {
-    throw new Error(`Expected 79 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 96) {
+    throw new Error(`Expected 96 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

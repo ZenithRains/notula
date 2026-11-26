@@ -42,8 +42,23 @@ export class NotulaPlayer {
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
         : undefined;
 
-    if (!AudioCtx || timeline.events.length === 0) {
+    if (!AudioCtx || (timeline.events.length === 0 && timeline.totalDurationSec <= 0)) {
       options.onEnd?.();
+      return timeline;
+    }
+
+    if (timeline.events.length === 0) {
+      this.playing = true;
+      const endTid = globalThis.setTimeout(
+        () => {
+          if (!this.playing) return;
+          this.playing = false;
+          this.activeNodes = [];
+          options.onEnd?.();
+        },
+        Math.ceil((timeline.totalDurationSec + 0.05) * 1000)
+      );
+      this.timers.push(endTid as unknown as number);
       return timeline;
     }
 
@@ -147,16 +162,40 @@ export class NotulaPlayer {
     ) {
       return;
     }
-    const dur = Math.max(0.04, ev.durationSec * 0.94);
-    const attack = 0.008;
-    const release = Math.min(0.08, dur * 0.3);
+    const dur = Math.max(
+      0.004,
+      ev.durationSec * (ev.sustainVelocity === undefined ? 0.96 : 1)
+    );
+    const attack = Math.min(0.008, dur * 0.25);
+    const release = Math.min(0.06, Math.max(0.004, dur * 0.28));
     const stopTime = startTime + dur + release;
-    const peakGain = Math.min(0.32, 0.24 * ev.velocity);
+    const safeVel = Number.isFinite(ev.velocity) ? Math.max(0.01, Math.min(1, ev.velocity)) : 0.72;
+    const peakGain = Math.min(0.32, 0.24 * safeVel);
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, startTime);
     env.gain.linearRampToValueAtTime(peakGain, startTime + attack);
-    env.gain.exponentialRampToValueAtTime(Math.max(0.015, peakGain * 0.45), startTime + dur);
+    if (ev.sustainVelocity !== undefined && Number.isFinite(ev.sustainVelocity)) {
+      const safeSustainVel = Math.max(0.01, Math.min(1, ev.sustainVelocity));
+      const sustainGain = Math.min(0.32, 0.24 * safeSustainVel);
+      const dropTime = Math.min(
+        startTime + dur,
+        startTime + attack + Math.min(0.04, dur * 0.25)
+      );
+      if (dropTime > startTime + attack) {
+        env.gain.linearRampToValueAtTime(sustainGain, dropTime);
+      } else {
+        env.gain.setValueAtTime(sustainGain, startTime + attack);
+      }
+      if (startTime + dur > dropTime) {
+        env.gain.exponentialRampToValueAtTime(
+          Math.max(0.0005, sustainGain * 0.85),
+          startTime + dur
+        );
+      }
+    } else {
+      env.gain.exponentialRampToValueAtTime(Math.max(0.0005, peakGain * 0.45), startTime + dur);
+    }
     env.gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
     if (waveform === 'piano') {

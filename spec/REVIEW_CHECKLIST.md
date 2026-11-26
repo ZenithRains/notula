@@ -49,6 +49,12 @@
 | `SYS-02` | `spec/12-system-breaking.md` | DP 断行行代价（单小节惩罚 `12`，末行 `0.65 * maxWidth` ragged-last-line 阈值） | 稀疏末行视觉美感与极窄容器回退策略 | Gourlay (1987) |
 | `SYS-04` | `spec/12-system-breaking.md` | 跨系统弧线间距：`incomingEdgePad = 0.45 sp`、`minIncomingTieSpan = 1.15 sp`、`minIncomingSlurSpan = 1.10 sp`、`outgoingBarlinePad = 0.20 sp` | 续行系统前导区带 `|:` 或重升调号时传入弧过短，或传出弧贴近 `:|` 圆点 | Gould p. 67–68, 117–118 |
 | `SYS-05` | `spec/12-system-breaking.md` | 系统垂直净空 `systemGap = 3.5 sp`（夹紧 `[1.0, 20.0]`），相邻系统邻谱中心距地板 `10.0 sp` | 多行大谱表之间呼吸感与页面纵长平衡 | Gould p. 488–490 |
+| `ART-02` | `spec/14-articulations-dynamics.md` | 两阶段划分（Stage A `staccato/tenuto` 先于连音/圆滑线；Stage B `accent/marcato/fermata` 后置）；`marcato`/`fermata` 单声部恒 `'above'` | 古典 vs 现代总谱对复调高声部 `marcato` 与密集休止符 `fermata` 侧向取舍 | Gould p. 113–122, 189 |
+| `ART-03` | `spec/14-articulations-dynamics.md` | `staccatoGap = 0.40`, `tenutoGap = 0.40`, `stackGap = 0.30`, `staffLineClearance = 0.12`；谱表内吸附 `{-1.5,-0.5,0.5,1.5}`；圆滑线非豁免避让 | 五线谱内跳音点贴线视觉对比与端头圆滑线高拱感 | Gould p. 113–117 |
+| `ART-04` | `spec/14-articulations-dynamics.md` | `accentGap = 0.45`, `marcatoGap = 0.50`, `fermataGap = 0.55`；`marcato`/`fermata` 强制出谱表（`>= 2.565 sp`） | 极高加线音上 `fermata` 与上方分析文本的紧密度 | Gould p. 117–122 |
+| `DYN-02` | `spec/14-articulations-dynamics.md` | `dynamicHorizontalGap = 0.45 sp`，音符列与 `spacer` 切片共同参与 Rod 扩列 | 连续极端宽力度（`\fff` 接 `\sfz`）是否撑大局部拍距 | Gould p. 101–104 |
+| `DYN-03` | `spec/14-articulations-dynamics.md` | `dynamicGap = 0.65 sp`，同 `(staff, side, system)` 统一直线基线（地板 `±2.2 sp`），位于指法外、罗马数字内 | 单系统内远处低音旋律下统一下压基线是否留白过大 | Gould p. 102–106 |
+| `AUD-03` | `spec/13-standalone-audio-ecosystem.md` | 门控倍率（`staccato: 0.50`, `portato: 0.75`, `marcato: 0.70`, `tenuto: 1.00`）、加力倍率（`accent: 1.20`, `marcato: 1.30`）、`fermata +0.5x` 保持、力度表 `0.24..1.00` | 浪漫派 vs 巴洛克时期断奏时值比例及 `sfz`/`fp` 听感冲击幅度 | 试听主观与声学校验 |
 
 ---
 
@@ -173,3 +179,19 @@ Cycle 2 聚焦传统记谱符号 `\time C` / `\time C|`、弱起小节 `\partial
    - 第 0 弱起小节记录 `isPartial: true` 与 `capacityOverride: partialCap`；`computeMeasureBeams` 对非华彩音符应用 `beatOffset = measureCapacity - partialCapacity` 末尾对齐分拍而不改写 `ev.beatStart`（如 `\time 4/4 \partial 4. d'8 e'8 f'8 |` 成组为 `d'8` + `[e'8 f'8]`）；空弱起小节回退（`systems.ts` / `timeline.ts`）统一采用 `capacityOverride ?? time.measureCapacity`。
 3. **反复时间轴精确跳转（`AUD-01`）**：
    - `buildMeasureOrder` 区分曲首开反复（`m.openingBarline === '|:'` -> `repeatStart = i`）与小节末尾开反复（`m.barline === '|:'` -> 入列后设 `repeatStart = i + 1`），且 `:|:` 仅在第二遍（`repeated.has(i)`）更新 `repeatStart = i + 1`，正确输出 `[0, 1, 1]`、`[0, 1, 0, 1]` 与 `[0, 0, 1, 1]`。
+
+---
+
+## 10. Codex Audit Pass #6 (Cycle 3 Debate) 已收敛设计不变量
+
+Cycle 3 聚焦奏法记号（`staccato`、`tenuto`、`accent`、`marcato`、`fermata`）、力度记号（`ppp`..`fff`、`sfz`、`fp`）、共用延长音试听时钟与比例包络，核心闭环不变量如下：
+
+1. **两阶段奏法排布与非豁免圆滑线避让（`ART-01`–`ART-04`）**：
+   - 严格区分 **Stage A 内层**（`staccato`、`tenuto`，先于 `tuplets` 与 `slurs` 定位）与 **Stage B 外层**（`accent`、`marcato`、`fermata`，后于 `slurs` 定位）；`layoutSlurs` 与 `layoutCrossSystemSlurHalf` 均将 Stage A `innerArticulationBoxes` 纳入非豁免障碍物并在端头同侧抬升 `y0`/`y3`，彻底消除端头及跨系统圆滑线穿过跳音点的问题。
+   - 严格锁定单谱表内→外垂直堆叠序：上方 `staccato -> tenuto -> slur -> accent/marcato -> fermata -> fingering -> above-dynamic -> above-label`，下方 `staccato -> tenuto -> slur -> accent/marcato -> fermata -> fingering -> below-dynamic -> below-Roman-numerals`；`fingerings` 使用真实字形水平墨迹区间探测，`articulation` 与 `dynamic` 字形全部入 `staffItems` 驱动 `GRAND-02` 自动撑开大谱表间距。
+2. **SMuFL `opticalCenter` 力度定位与 Spacer Rod 约束（`DYN-01`–`DYN-03`）**：
+   - 依据 Bravura 1.482 (`glyphCount = 96`) `anchors.opticalCenter[0]` 计算 `leftInkRel` / `rightInkRel`；音符列与 `spacer` 切片在 `solveMeasureWidths` / `solveSystemMeasures` 之前共同注入 `dynamicHorizontalGap = 0.45 sp` 刚性间距与边界净空；同 `(staff, side, system)` 力度统一落在一条全局清障水平基线（`dynamicGap = 0.65 sp`、地板 `±2.2 sp`）。
+3. **共用延长音时钟、起首倚音前置、反复力度恢复与比例 ADSR（`AUD-02`、`AUD-03`）**：
+   - **全谱共用延长音时钟**：按展开出现 `occIdx` 收集全谱表全声部（含休止符）的 `fermata`，在事件有理释放时刻正前方插入 `+0.5 * eventWrittenDurSec`（同点取 `max`、异点累加），同步映射全部小节与音符起止时刻；`fermata` 覆盖本段缩短门控。
+   - **起首倚音前置**：不将 `gStart` 硬夹紧于 `0`，若有倚音 `< 0 s` 则整体前移 `-minRawStart`，确保多音开首倚音顺序正确且大谱表首拍对齐。
+   - **时序切片与反复恢复**：遍历 `rest` 与 `spacer` 更新分谱表 `steadyVel`（`ppp: 0.24..fff: 1.00`、`sfz` 不改稳态、`fp` 输出 `sustainVelocity = 0.46` 并更新后续稳态为 `p`），反复回跳恢复入口保存的力度状态；延音线链首段决定加力、末段决定门控，时长地板降为 `0.004 s` 并由 `NotulaPlayer` 按实际 `durationSec` 自适应比例包络与 `fp` 二段衰减。

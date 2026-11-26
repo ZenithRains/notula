@@ -23,6 +23,21 @@ export type BarlineKind = '|' | '||' | '|.' | '|:' | ':|' | ':|:';
 export type BaseDurationDen = 1 | 2 | 4 | 8 | 16 | 32;
 export type FingeringDigit = 0 | 1 | 2 | 3 | 4 | 5;
 export type TimeSignatureSymbol = 'numeric' | 'common' | 'cut';
+export type ArticulationKind = 'staccato' | 'tenuto' | 'accent' | 'marcato' | 'fermata';
+export type MarkPlacement = 'auto' | 'above' | 'below';
+export type DynamicKind = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff' | 'sfz' | 'fp';
+
+export interface ArticulationAst {
+  readonly kind: ArticulationKind;
+  readonly placement: MarkPlacement;
+  readonly span: Span;
+}
+
+export interface DynamicAst {
+  readonly kind: DynamicKind;
+  readonly placement: MarkPlacement;
+  readonly span: Span;
+}
 
 export interface FingeringAst {
   readonly digit: FingeringDigit;
@@ -93,6 +108,8 @@ export type AstStatement =
       readonly aboveLabels?: readonly string[];
       readonly belowLabels?: readonly string[];
       readonly fingerings?: readonly FingeringAst[];
+      readonly articulations?: readonly ArticulationAst[];
+      readonly dynamics?: readonly DynamicAst[];
       readonly span: Span;
     }
   | {
@@ -100,6 +117,8 @@ export type AstStatement =
       readonly duration: AstDuration | null;
       readonly aboveLabels?: readonly string[];
       readonly belowLabels?: readonly string[];
+      readonly articulations?: readonly ArticulationAst[];
+      readonly dynamics?: readonly DynamicAst[];
       readonly span: Span;
     }
   | {
@@ -113,6 +132,8 @@ export type AstStatement =
       readonly aboveLabels?: readonly string[];
       readonly belowLabels?: readonly string[];
       readonly fingerings?: readonly FingeringAst[];
+      readonly articulations?: readonly ArticulationAst[];
+      readonly dynamics?: readonly DynamicAst[];
       readonly span: Span;
     }
   | {
@@ -156,6 +177,7 @@ export type AstStatement =
   | {
       readonly kind: 'spacer';
       readonly duration: AstDuration | null;
+      readonly dynamics?: readonly DynamicAst[];
       readonly span: Span;
     }
   | {

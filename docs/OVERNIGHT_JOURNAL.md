@@ -61,3 +61,32 @@
 - **硬门禁与 `dist-lib` 实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测从 **16 文件 100 tests** 增至 **18 文件 115 tests（115/115 passing）**；`dist-lib/integrations.js` (`0.24 kB`) 与 `dist-lib/audio.js` (`9.31 kB` / `3.35 kB` gzip) 彻底零循环且与布局/SVG/字形路径隔离（`tests/dist-smoke.test.ts` 实测通过）。
 - **真机浏览器实拍（`http://localhost:5179`，Preset 12，1280×960，0 console errors，Play/Stop 正常）**：
   - Font 模式（`step_6_shot_1.png`）与 Standalone Paths 模式（`step_8_shot_1.png`）：40 个独立 `<path>` 字形渲染，上下大谱表 2 个 `timeSigCutCommon` 精准居中于第 3 线且纵向对齐，弱起三连八 `d8 e8 fis8` 符杠整齐、`|:` / `:|` 反复与罗马数字分析无碰撞。
+
+---
+
+## Cycle 3 — 奏法记号（Articulations）、自由延长（Fermata）与力度记号（Dynamics）全链路闭环
+
+- **时间**：`2026-11-27 00:46 – 01:32 CST`
+- **基线版本**：`7cdfbdb`（Cycle 2，18 文件 / 115 tests 全绿）
+- **本地提交**：`feat(cycle-3): articulations and dynamics end-to-end engraving, paths, and playback`
+
+### 1. Phase A 实证体检 & Phase B 双 AI 辩论要点
+- **Codex 辩论定案与关键修订（`task-1436`）**：
+  - **全谱 SMuFL 扩充（79 → 96 字形）**：通过 `scripts/extract-smufl-metrics.mjs` 与 `extract-smufl-paths.mjs` 从官方 `Bravura 1.482` 提取 7 个 `*Below` / `articMarcato*` / `fermata*` 与 10 个预组合力度字形（`dynamicPPP`～`dynamicFFF`、`dynamicSforzato`、`dynamicFortePiano`，`max BBox error = 0.0000 sp`），拒绝字体连字依赖，保留 Micro-Inline 原有紧凑文法。
+  - **DSL / IR 无歧义扩展**：`parsePostfixes` 细分为 `note | chord | rest | spacer` 四类宿主权限（`rest` 仅允许 `\fermata` 与稳态力度；`spacer` 仅允许稳态力度 `ppp..fff`），精确匹配 `-` / `^` / `_` 修饰与 `\fermata`/力度命令，同时修复未闭合和弦 `<...` 误吞多声部 `\\` / `>>` 的恢复逻辑、补充孤立修饰 `PARSE_ORPHAN_POSTFIX`、倚音提示 `IR_UNSUPPORTED_GRACE_MARK` 与多声部同拍同谱表力度消解 `IR_CONFLICTING_DYNAMIC`。
+  - **两阶段 Gould 防碰撞排布（驳回全外置重音）**：Stage A（`staccato`、`tenuto` 优先谱间避线并贴近符头，作为**非豁免**障碍喂给连音括号与同段/跨行圆滑线）；Stage B（普通 `accent` 贴近可入谱表但避让圆滑线，`marcato` 与 `\fermata` 严格外置）；基于 `opticalCenter[0]` 与 `dynamicHorizontalGap = 0.45 sp` 在求解宽度与折行前预留 `Rod`（覆盖 `spacer` 切片与跨小节线相邻宽记号如 `\fff` + `\sfz`）；按系统/谱表/侧别建立统一力度基线并自动触发 `GRAND-02` 大谱表撑开，下方严格高于罗马数字分析行。
+  - **共享延长时钟与实时包络音频**：构建跨全谱多声部/大谱表统一的强弱节拍映射（含休止符 `\fermata` 全局同步延拍）、`grace` 负前置预卷（不再硬夹到 `0`）、按时间片状态机跟踪各谱表稳态力度并在向后反复跳转时还原反复入口状态；按延音线首尾拆分重音增强（`accent *1.20`、`marcato *1.30`）与末音时值门控（`staccato 0.50`、`portato 0.75`、`marcato 0.70`）；`player.ts` 取消 `40 ms` 与固定 `0.015` 下限改用比例 ADSR 及 `fp` 双段包络。
+
+### 2. Phase C 落地与 Swarm 并行协作（Coordinator + 2 个互斥 Worker）
+- **Stage 1（Coordinator 地基）**：`scripts/extract-smufl-metrics.mjs`、`spec/smufl-mvp-metrics.json`、`src/metrics/*`（96 字形）、`src/dsl/ast.ts`、`src/dsl/parser.ts`、`src/ir/types.ts`、`src/ir/analyze.ts`、`tests/standalone-svg.test.ts`。
+- **`engraving-art`**：`src/layout/types.ts`、新建 `src/layout/articulations.ts`、`src/layout/tuplets.ts`、`src/layout/ties-slurs.ts`、`src/layout/annotations.ts`、`src/layout/systems.ts`、`src/svg/emitter.ts`、新建 `tests/articulations-dynamics.test.ts`。
+- **`audio-spec`**：`src/audio/timeline.ts`、`src/audio/player.ts`、`tests/audio-timeline.test.ts`、`playground/main.ts`（新增 **Preset 13**）、新建 `spec/14-articulations-dynamics.md` 及 `spec/01`、`spec/13`、`spec/REVIEW_CHECKLIST.md`。
+
+### 3. Phase D 对抗审查、去重精修与真机实拍闭环
+- **Codex 对抗审查闭环**：
+  - **Review #1 (`task-1540`)**：`0 P0 / 3 P1 / 7 P2`（挖出陡斜率圆滑线跨行与多声部 `t = 0.095`/`0.370` 擦过 Stage A `tenuto`、连音垂直钩撞击 `-.--`、`600 BPM` 32 分倚音受 `4 ms` 下限重叠后方主音、和弦指法 `allBoxes` 误增为 `0.55 sp`、紧缩模式 `s1\fff` 左越谱号、纯休止 `r1\fermata` 提前触发 `onEnd` 以及 `spec/14` 浮点等式/`|` 与 `THIRD_PARTY_NOTICES.md` 计数问题）。
+  - **去重与二次精修**：集中修复全部 3 个 P1 与高价值 P2，并将 `ties-slurs.ts` 中重复的圆滑线端点锚定与障碍抬升逻辑抽取为统一共享辅助函数 `buildSlurControls`、`resolveSlurEndpointAnchor`、`collectColumnSlurObstacles`、`liftSlurCurveOverObstacles`，同步提升 `steps` 对控制多边形横跨的采样密度以消除 `t = 0.021` 陡跨擦边（并严格守住 `dist-smoke.test.ts` `320 KiB` 包体上限，未削弱任何断言）。
+  - **Codex 终审 (`task-1676`)**：通过 1,000,001 点采样 + de Casteljau 递归凸包证明全包络净距 `>= 0.0383 sp` 且 41 个 `dist-lib` 产物字节级一致，结论：**`0 P0 / 0 P1 / 0 P2 — Verdict PASS`**。
+- **硬门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测从 **18 文件 115 tests** 增至 **19 文件 132 tests（132/132 passing）**；`dist-lib/index-*.js` `240.47 kB`（`69.35 kB` gzip）、`dist-lib/audio.js` `14.04 kB`（`4.77 kB` gzip）、`dist-lib/analyze-*.js` `85.10 kB`（`19.04 kB` gzip）、`dist-lib/integrations.js` `0.24 kB`，零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，Preset 13，1280×960，0 console errors，Play/Stop 正常）**：
+  - Font 模式（`step_4_shot_1.png`、`step_6_shot_1.png`）与 Standalone Paths 模式（`step_8_shot_1.png`、`step_16_shot_1.png`）：67 个独立 `<path class="notula-glyph">` 全部非空、零 `<text class="notula-glyph">`；圆滑线顺畅包绕内部 `-.`/`--`，大谱表内 `sfz`/`fp` 居间舒展，`r4\fermata` 清晰对称，下方力度 `p`/`sfz` 严格位于 `I`/`ii` 罗马数字之上；`maxWidth = 38` 窄栏折为 4 行零横向溢出（`step_18_shot_1.png`）。

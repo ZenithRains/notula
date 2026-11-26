@@ -481,34 +481,36 @@ function getItemBBox(item: LayoutItem): BBox {
   return { minX, maxX, minY, maxY };
 }
 
-export function layoutAnnotations(
+function getVertEnvelopeAtX(
+  allBoxes: readonly BBox[],
+  xMin: number,
+  xMax: number
+): { minY: number; maxY: number } {
+  let minY = -2.0;
+  let maxY = 2.0;
+  for (const b of allBoxes) {
+    if (b.maxX >= xMin - 0.1 && b.minX <= xMax + 0.1) {
+      minY = Math.min(minY, b.minY);
+      maxY = Math.max(maxY, b.maxY);
+    }
+  }
+  return { minY, maxY };
+}
+
+export function layoutFingerings(
   globalColumns: ReadonlyArray<{ col: ColumnLayout; x: number }>,
   existingItems: readonly LayoutItem[],
   palette: Readonly<Record<string, string>> | undefined,
   metrics: SmuflMetrics
-): { fingerings: GlyphBox[]; belowItems: LayoutItem[]; aboveItems: TextBox[] } {
+): {
+  fingerings: GlyphBox[];
+  colFingeringBounds: Map<string, { minY: number; maxY: number }>;
+} {
   const fingerings: GlyphBox[] = [];
-  const belowItems: LayoutItem[] = [];
-  const aboveItems: TextBox[] = [];
-
-  // Build spatial boxes for all non-annotation layout items
   const allBoxes = existingItems
     .filter((it) => !(it.kind === 'line' && it.role === 'staffLine'))
     .map(getItemBBox);
 
-  const getVertEnvelopeAtX = (xMin: number, xMax: number): { minY: number; maxY: number } => {
-    let minY = -2.0;
-    let maxY = 2.0;
-    for (const b of allBoxes) {
-      if (b.maxX >= xMin - 0.1 && b.minX <= xMax + 0.1) {
-        minY = Math.min(minY, b.minY);
-        maxY = Math.max(maxY, b.maxY);
-      }
-    }
-    return { minY, maxY };
-  };
-
-  // Step 4: Fingerings (PED-03)
   const colFingeringBounds = new Map<string, { minY: number; maxY: number }>();
   for (const { col, x } of globalColumns) {
     const anns = col.event.annotations;
@@ -522,44 +524,65 @@ export function layoutAnnotations(
     const evHl = col.event.kind === 'notes' ? col.event.highlight : undefined;
     const color = resolveHighlightColor(evHl, palette);
 
-    const env = getVertEnvelopeAtX(headCenterX - 0.45, headCenterX + 0.45);
-    let topCursor = env.maxY + PEDAGOGY_CONSTANTS.fingeringGap;
-    let botCursor = env.minY - PEDAGOGY_CONSTANTS.fingeringGap;
-
     const aboveFings = anns.fingerings.filter((f) => f.placement === 'above');
     const belowFings = anns.fingerings.filter((f) => f.placement === 'below');
 
-    let colMinY = env.minY;
-    let colMaxY = env.maxY;
+    let topCursor = -Infinity;
+    let botCursor = Infinity;
+    let colMinY = -2.0;
+    let colMaxY = 2.0;
+    const eventPlaced: BBox[] = [];
 
     for (const f of aboveFings) {
       const gName = `fingering${f.digit}` as SmuflGlyphName;
       const gm = metrics.glyphs[gName];
       const gx = headCenterX - (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
-      const gy = topCursor - gm.bBoxSW[1];
+      const env = getVertEnvelopeAtX(allBoxes, gx + gm.bBoxSW[0], gx + gm.bBoxNE[0]);
+      const baseMinY = Math.max(topCursor, env.maxY + PEDAGOGY_CONSTANTS.fingeringGap);
+      const gy = baseMinY - gm.bBoxSW[1];
       const gb = makeGlyphBox(gName, gx, gy, 'fingering', metrics, 1, col.event.id, color, evHl);
       fingerings.push(gb);
-      allBoxes.push(gb.bbox);
+      eventPlaced.push(gb.bbox);
       topCursor = gb.bbox.maxY + PEDAGOGY_CONSTANTS.fingeringStackGap;
-      colMaxY = Math.max(colMaxY, gb.bbox.maxY);
+      colMaxY = Math.max(colMaxY, env.maxY, gb.bbox.maxY);
     }
 
     for (const f of belowFings) {
       const gName = `fingering${f.digit}` as SmuflGlyphName;
       const gm = metrics.glyphs[gName];
       const gx = headCenterX - (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
-      const gy = botCursor - gm.bBoxNE[1];
+      const env = getVertEnvelopeAtX(allBoxes, gx + gm.bBoxSW[0], gx + gm.bBoxNE[0]);
+      const baseMaxY = Math.min(botCursor, env.minY - PEDAGOGY_CONSTANTS.fingeringGap);
+      const gy = baseMaxY - gm.bBoxNE[1];
       const gb = makeGlyphBox(gName, gx, gy, 'fingering', metrics, 1, col.event.id, color, evHl);
       fingerings.push(gb);
-      allBoxes.push(gb.bbox);
+      eventPlaced.push(gb.bbox);
       botCursor = gb.bbox.minY - PEDAGOGY_CONSTANTS.fingeringStackGap;
-      colMinY = Math.min(colMinY, gb.bbox.minY);
+      colMinY = Math.min(colMinY, env.minY, gb.bbox.minY);
     }
 
+    allBoxes.push(...eventPlaced);
     colFingeringBounds.set(col.event.id, { minY: colMinY, maxY: colMaxY });
   }
 
-  // Step 5: Unified system-wide harmonic baseline (PED-04)
+  return { fingerings, colFingeringBounds };
+}
+
+export function layoutTextAnnotations(
+  globalColumns: ReadonlyArray<{ col: ColumnLayout; x: number }>,
+  existingItems: readonly LayoutItem[],
+  colFingeringBounds: ReadonlyMap<string, { minY: number; maxY: number }>,
+  palette: Readonly<Record<string, string>> | undefined,
+  metrics: SmuflMetrics
+): { belowItems: LayoutItem[]; aboveItems: TextBox[] } {
+  const belowItems: LayoutItem[] = [];
+  const aboveItems: TextBox[] = [];
+
+  const allBoxes = existingItems
+    .filter((it) => !(it.kind === 'line' && it.role === 'staffLine'))
+    .map(getItemBBox);
+
+  // Unified system-wide harmonic baseline (PED-04)
   let globalLowestInkY = -2.2;
   for (const b of allBoxes) {
     globalLowestInkY = Math.min(globalLowestInkY, b.minY);
@@ -579,7 +602,7 @@ export function layoutAnnotations(
     }
   }
 
-  // Step 6: Above analytical labels checking ALL horizontally overlapping placed labels (PED-04)
+  // Above analytical labels checking ALL horizontally overlapping placed labels (PED-04)
   const placedAboveBoxes: BBox[] = [];
   for (const { col, x } of globalColumns) {
     const anns = col.event.annotations;
@@ -598,7 +621,7 @@ export function layoutAnnotations(
         color,
         highlightTag: evHl,
       });
-      const env = getVertEnvelopeAtX(probe.bbox.minX, probe.bbox.maxX);
+      const env = getVertEnvelopeAtX(allBoxes, probe.bbox.minX, probe.bbox.maxX);
       const fingTop = colFingeringBounds.get(col.event.id)?.maxY ?? -Infinity;
       let baseMinY = Math.max(env.maxY, fingTop, 2.0) + PEDAGOGY_CONSTANTS.aboveGap;
 
@@ -623,5 +646,27 @@ export function layoutAnnotations(
     }
   }
 
+  return { belowItems, aboveItems };
+}
+
+export function layoutAnnotations(
+  globalColumns: ReadonlyArray<{ col: ColumnLayout; x: number }>,
+  existingItems: readonly LayoutItem[],
+  palette: Readonly<Record<string, string>> | undefined,
+  metrics: SmuflMetrics
+): { fingerings: GlyphBox[]; belowItems: LayoutItem[]; aboveItems: TextBox[] } {
+  const { fingerings, colFingeringBounds } = layoutFingerings(
+    globalColumns,
+    existingItems,
+    palette,
+    metrics
+  );
+  const { belowItems, aboveItems } = layoutTextAnnotations(
+    globalColumns,
+    [...existingItems, ...fingerings],
+    colFingeringBounds,
+    palette,
+    metrics
+  );
   return { fingerings, belowItems, aboveItems };
 }

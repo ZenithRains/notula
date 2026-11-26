@@ -128,6 +128,28 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 }
 `,
   },
+  {
+    label: '13. Articulations, Dynamics & Fermata (Grand Staff)',
+    wrapWidth: 58,
+    code: `% Slurred staccato/tenuto, tied accent (-> ~ -.), \\sfz & \\fp, rest \\fermata, dynamics above Roman numerals
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    e'8-.( f'8-. g'8-- a'8--) g'4-> ~ g'4-. |
+    f'4-^\\sfz e'4 d'4\\fp r4\\fermata |
+    e'8-.( g'8-. c''8-- b'8--) a'4-> ~ a'4-. |
+    g'4-> f'4 e'2\\fermata |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    c4\\p_"I" g,4 c4 e4 |
+    d4\\sfz_"ii" c4 g,4_"V^7" r4\\fermata |
+    c4\\mp_"I" e4 f4_"IV" d4 |
+    g4_"V^7" g,4 c2\\pp_"I" |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

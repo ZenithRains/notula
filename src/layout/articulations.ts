@@ -1,0 +1,734 @@
+import type {
+  ArticulationIR,
+  ArticulationKind,
+  DynamicIR,
+  DynamicKind,
+  MarkPlacement,
+} from '../ir/types.js';
+import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+import { resolveHighlightColor } from './annotations.js';
+import {
+  makeGlyphBox,
+  type BBox,
+  type BezierCurveShape,
+  type ColumnLayout,
+  type DynamicLocalSpec,
+  type GlyphBox,
+  type LayoutItem,
+  type Point,
+  type PolygonShape,
+} from './types.js';
+
+export const ARTICULATION_CONSTANTS = {
+  staccatoGap: 0.40,
+  tenutoGap: 0.40,
+  stackGap: 0.30,
+  staffLineClearance: 0.12,
+  accentGap: 0.45,
+  marcatoGap: 0.50,
+  fermataGap: 0.55,
+  dynamicGap: 0.65,
+  dynamicHorizontalGap: 0.45,
+} as const;
+
+export const DYNAMIC_GLYPH_MAP: Readonly<Record<DynamicKind, SmuflGlyphName>> = {
+  ppp: 'dynamicPPP',
+  pp: 'dynamicPP',
+  p: 'dynamicPiano',
+  mp: 'dynamicMP',
+  mf: 'dynamicMF',
+  f: 'dynamicForte',
+  ff: 'dynamicFF',
+  fff: 'dynamicFFF',
+  sfz: 'dynamicSforzato',
+  fp: 'dynamicFortePiano',
+};
+
+const STAFF_LINE_CENTERS = [-2, -1, 0, 1, 2] as const;
+const STAFF_SPACE_CENTERS_ASC = [-1.5, -0.5, 0.5, 1.5] as const;
+const STAFF_SPACE_CENTERS_DESC = [1.5, 0.5, -0.5, -1.5] as const;
+const INNER_KINDS = new Set<ArticulationKind>(['staccato', 'tenuto']);
+const OUTER_ORDER: Readonly<Record<ArticulationKind, number>> = {
+  staccato: 0,
+  tenuto: 1,
+  accent: 2,
+  marcato: 3,
+  fermata: 4,
+};
+
+export interface InnerArticulationBox {
+  readonly bbox: BBox;
+  readonly eventId: string;
+  readonly side: 'above' | 'below';
+}
+
+export interface InnerArticulationsResult {
+  readonly items: readonly GlyphBox[];
+  readonly boxes: readonly InnerArticulationBox[];
+}
+
+export interface OuterArticulationsResult {
+  readonly items: readonly GlyphBox[];
+}
+
+export interface DynamicAnchorInput {
+  readonly spec: DynamicLocalSpec;
+  readonly anchorX: number;
+}
+
+export function dynamicGlyphForKind(kind: DynamicKind): SmuflGlyphName {
+  return DYNAMIC_GLYPH_MAP[kind];
+}
+
+export function buildDynamicLocalSpec(
+  dynamic: DynamicIR,
+  eventId: string,
+  color: string | undefined,
+  highlightTag: string | undefined,
+  metrics: SmuflMetrics
+): DynamicLocalSpec {
+  const glyphName = DYNAMIC_GLYPH_MAP[dynamic.kind];
+  const gm = metrics.glyphs[glyphName];
+  const anchorX = gm.anchors?.opticalCenter?.[0] ?? (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
+  const placement: 'above' | 'below' = dynamic.placement === 'above' ? 'above' : 'below';
+  return {
+    glyphName,
+    placement,
+    leftInkRel: gm.bBoxSW[0] - anchorX,
+    rightInkRel: gm.bBoxNE[0] - anchorX,
+    minYRel: gm.bBoxSW[1],
+    maxYRel: gm.bBoxNE[1],
+    anchorOffsetX: anchorX,
+    eventId,
+    color,
+    highlightTag,
+  };
+}
+
+function resolveInnerSide(placement: MarkPlacement, col: ColumnLayout): 'above' | 'below' {
+  if (placement === 'above' || placement === 'below') return placement;
+  if (col.stemRole === 'up') return 'above';
+  if (col.stemRole === 'down' || col.voiceIndex === 1) return 'below';
+  if (col.stemDir === 'up') return 'below';
+  if (col.stemDir === 'down') return 'above';
+  return 'above';
+}
+
+function resolveOuterSide(
+  kind: 'accent' | 'marcato' | 'fermata',
+  placement: MarkPlacement,
+  col: ColumnLayout
+): 'above' | 'below' {
+  if (placement === 'above' || placement === 'below') return placement;
+  if (kind === 'accent') {
+    return resolveInnerSide(placement, col);
+  }
+  if (col.stemRole === 'down' || col.voiceIndex === 1) return 'below';
+  return 'above';
+}
+
+function articulationGlyphName(
+  kind: ArticulationKind,
+  side: 'above' | 'below'
+): SmuflGlyphName {
+  switch (kind) {
+    case 'staccato':
+      return side === 'above' ? 'articStaccatoAbove' : 'articStaccatoBelow';
+    case 'tenuto':
+      return side === 'above' ? 'articTenutoAbove' : 'articTenutoBelow';
+    case 'accent':
+      return side === 'above' ? 'articAccentAbove' : 'articAccentBelow';
+    case 'marcato':
+      return side === 'above' ? 'articMarcatoAbove' : 'articMarcatoBelow';
+    case 'fermata':
+      return side === 'above' ? 'fermataAbove' : 'fermataBelow';
+  }
+}
+
+function evalCubic(pts: readonly [Point, Point, Point, Point], t: number): Point {
+  const u = 1 - t;
+  const u2 = u * u;
+  const t2 = t * t;
+  return {
+    x: u2 * u * pts[0].x + 3 * u2 * t * pts[1].x + 3 * u * t2 * pts[2].x + t2 * t * pts[3].x,
+    y: u2 * u * pts[0].y + 3 * u2 * t * pts[1].y + 3 * u * t2 * pts[2].y + t2 * t * pts[3].y,
+  };
+}
+
+function bezierSegmentBoxes(curve: BezierCurveShape, steps = 32): BBox[] {
+  const boxes: BBox[] = [];
+  for (const pts of [curve.outer, curve.inner]) {
+    let prev = pts[0];
+    for (let s = 1; s <= steps; s++) {
+      const cur = evalCubic(pts, s / steps);
+      boxes.push({
+        minX: Math.min(prev.x, cur.x),
+        maxX: Math.max(prev.x, cur.x),
+        minY: Math.min(prev.y, cur.y),
+        maxY: Math.max(prev.y, cur.y),
+      });
+      prev = cur;
+    }
+  }
+  return boxes;
+}
+
+function polygonBBox(poly: PolygonShape): BBox {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const pt of poly.points) {
+    minX = Math.min(minX, pt.x);
+    maxX = Math.max(maxX, pt.x);
+    minY = Math.min(minY, pt.y);
+    maxY = Math.max(maxY, pt.y);
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function itemToObstacleBoxes(items: readonly LayoutItem[]): BBox[] {
+  const boxes: BBox[] = [];
+  for (const item of items) {
+    if (item.kind === 'line' && item.role === 'staffLine') continue;
+    if (item.kind === 'glyph' || item.kind === 'text' || item.kind === 'brace') {
+      boxes.push(item.bbox);
+    } else if (item.kind === 'line') {
+      const ht = item.thickness / 2;
+      boxes.push({
+        minX: Math.min(item.x1, item.x2),
+        maxX: Math.max(item.x1, item.x2),
+        minY: Math.min(item.y1, item.y2) - ht,
+        maxY: Math.max(item.y1, item.y2) + ht,
+      });
+    } else if (item.kind === 'polygon') {
+      boxes.push(polygonBBox(item));
+    } else if (item.kind === 'bezierPath') {
+      boxes.push(...bezierSegmentBoxes(item));
+    }
+  }
+  return boxes;
+}
+
+function findColumnAnchor(
+  col: ColumnLayout,
+  colX: number,
+  side: 'above' | 'below',
+  sharedHeadsByX: ReadonlyMap<number, ColumnLayout['heads']>,
+  metrics: SmuflMetrics
+): { anchorX: number; headBoundY: number } {
+  const heads = col.heads.length > 0 ? col.heads : (sharedHeadsByX.get(colX) ?? []);
+  if (heads.length > 0) {
+    const h = side === 'above' ? heads[heads.length - 1]! : heads[0]!;
+    return {
+      anchorX: colX + (h.glyph.bbox.minX + h.glyph.bbox.maxX) / 2,
+      headBoundY: side === 'above' ? h.glyph.bbox.maxY : h.glyph.bbox.minY,
+    };
+  }
+  if (col.restGlyph) {
+    return {
+      anchorX: colX + (col.restGlyph.bbox.minX + col.restGlyph.bbox.maxX) / 2,
+      headBoundY: side === 'above' ? col.restGlyph.bbox.maxY : col.restGlyph.bbox.minY,
+    };
+  }
+  return {
+    anchorX: colX + metrics.glyphs.noteheadBlack.width / 2,
+    headBoundY: 0,
+  };
+}
+
+function buildSharedHeadsMap(
+  staffCols: ReadonlyArray<{ col: ColumnLayout; x: number }>
+): Map<number, ColumnLayout['heads']> {
+  const map = new Map<number, ColumnLayout['heads']>();
+  for (const { col, x } of staffCols) {
+    if (col.heads.length > 0 && !map.has(x)) {
+      map.set(x, col.heads);
+    }
+  }
+  return map;
+}
+
+function getOwnSameSideStemEnvelope(
+  col: ColumnLayout,
+  colX: number,
+  side: 'above' | 'below',
+  items: readonly LayoutItem[]
+): { minY: number; maxY: number } | null {
+  const sameSide =
+    (side === 'above' && col.stemDir === 'up') ||
+    (side === 'below' && col.stemDir === 'down');
+  if (!sameSide) return null;
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const includeY = (a: number, b: number): void => {
+    minY = Math.min(minY, a, b);
+    maxY = Math.max(maxY, a, b);
+  };
+
+  if (col.unBeamedStem) {
+    includeY(col.unBeamedStem.y1, col.unBeamedStem.y2);
+  }
+  if (col.unBeamedFlag) {
+    includeY(col.unBeamedFlag.bbox.minY, col.unBeamedFlag.bbox.maxY);
+  }
+  if (col.stemCenterXRel !== null) {
+    const stemX = colX + col.stemCenterXRel;
+    for (const it of items) {
+      if (it.kind === 'line' && it.role === 'stem') {
+        if (it.sourceId === col.event.id || Math.abs(it.x1 - stemX) < 0.05) {
+          includeY(it.y1, it.y2);
+        }
+      } else if (it.kind === 'polygon' && it.role === 'beam') {
+        const pb = polygonBBox(it);
+        if (stemX >= pb.minX - 0.1 && stemX <= pb.maxX + 0.1) {
+          // Include only beams on this stem's vertical side
+          if ((side === 'above' && pb.maxY >= 0) || (side === 'below' && pb.minY <= 0) || Number.isFinite(minY)) {
+            if (col.heads.length === 0 || (side === 'above' ? pb.maxY > col.heads[0]!.y : pb.minY < col.heads[col.heads.length - 1]!.y)) {
+              includeY(pb.minY, pb.maxY);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return Number.isFinite(minY) ? { minY, maxY } : null;
+}
+
+function overlapsHorizontally(obs: BBox, minX: number, maxX: number, pad = 0): boolean {
+  return obs.maxX > minX - pad && obs.minX < maxX + pad;
+}
+
+function clearObstaclesOutward(
+  side: 'above' | 'below',
+  initialBoundY: number,
+  glyphHeight: number,
+  gap: number,
+  obstacles: readonly BBox[],
+  avoidStaffLines: boolean,
+  staffLineClearance: number,
+  halfStaff: number
+): number {
+  const linePad = halfStaff + staffLineClearance;
+  let boundY = initialBoundY;
+
+  for (let iter = 0; iter < 20; iter++) {
+    let changed = false;
+
+    for (const obs of obstacles) {
+      if (side === 'above') {
+        if (boundY < obs.maxY + gap && boundY + glyphHeight > obs.minY - gap) {
+          boundY = obs.maxY + gap;
+          changed = true;
+        }
+      } else {
+        if (boundY > obs.minY - gap && boundY - glyphHeight < obs.maxY + gap) {
+          boundY = obs.minY - gap;
+          changed = true;
+        }
+      }
+    }
+
+    if (avoidStaffLines) {
+      for (const L of STAFF_LINE_CENTERS) {
+        const lMin = L - linePad;
+        const lMax = L + linePad;
+        if (side === 'above') {
+          if (boundY < lMax && boundY + glyphHeight > lMin) {
+            boundY = lMax;
+            changed = true;
+          }
+        } else {
+          if (boundY > lMin && boundY - glyphHeight < lMax) {
+            boundY = lMin;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (!changed) break;
+  }
+
+  return boundY;
+}
+
+export function layoutInnerArticulations(
+  staffCols: ReadonlyArray<{ col: ColumnLayout; x: number }>,
+  preInnerItems: readonly LayoutItem[],
+  palette: Readonly<Record<string, string>> | undefined,
+  metrics: SmuflMetrics
+): InnerArticulationsResult {
+  const items: GlyphBox[] = [];
+  const boxes: InnerArticulationBox[] = [];
+  const halfStaff = metrics.engravingDefaults.staffLineThickness / 2;
+  const baseObstacles = itemToObstacleBoxes(preInnerItems);
+  const sharedHeadsByX = buildSharedHeadsMap(staffCols);
+
+  for (const { col, x: colX } of staffCols) {
+    const rawArts = col.event.articulations;
+    if (!rawArts || rawArts.length === 0) continue;
+
+    const innerArts = rawArts
+      .filter((a) => INNER_KINDS.has(a.kind))
+      .sort((a, b) => OUTER_ORDER[a.kind] - OUTER_ORDER[b.kind]);
+    if (innerArts.length === 0) continue;
+
+    const evHl = col.event.kind === 'notes' ? col.event.highlight : undefined;
+    const color = resolveHighlightColor(evHl, palette);
+    const placedOnColSide: Record<'above' | 'below', BBox | null> = {
+      above: null,
+      below: null,
+    };
+    const colNewBoxes: BBox[] = [];
+
+    for (const art of innerArts) {
+      const side = resolveInnerSide(art.placement, col);
+      const gName = articulationGlyphName(art.kind, side);
+      const gm = metrics.glyphs[gName];
+      const { anchorX, headBoundY } = findColumnAnchor(col, colX, side, sharedHeadsByX, metrics);
+      const gx = anchorX - (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
+      const gMinX = gx + gm.bBoxSW[0];
+      const gMaxX = gx + gm.bBoxNE[0];
+      const gH = gm.bBoxNE[1] - gm.bBoxSW[1];
+
+      const ownStemEnv = getOwnSameSideStemEnvelope(col, colX, side, preInnerItems);
+      let startBoundY = headBoundY;
+      if (ownStemEnv) {
+        startBoundY =
+          side === 'above'
+            ? Math.max(startBoundY, ownStemEnv.maxY)
+            : Math.min(startBoundY, ownStemEnv.minY);
+      }
+
+      const xObstacles = baseObstacles.filter((obs) => overlapsHorizontally(obs, gMinX, gMaxX));
+      if (ownStemEnv) {
+        xObstacles.push({ minX: gMinX, maxX: gMaxX, minY: ownStemEnv.minY, maxY: ownStemEnv.maxY });
+      }
+
+      const priorOnSide = placedOnColSide[side];
+      const gap =
+        art.kind === 'staccato'
+          ? ARTICULATION_CONSTANTS.staccatoGap
+          : ARTICULATION_CONSTANTS.tenutoGap;
+
+      let chosenGy: number | null = null;
+      const canTryInside =
+        side === 'above' ? startBoundY < 1.5 - 1e-4 : startBoundY > -1.5 + 1e-4;
+
+      if (canTryInside) {
+        const candidates =
+          side === 'above' ? STAFF_SPACE_CENTERS_ASC : STAFF_SPACE_CENTERS_DESC;
+        for (const S of candidates) {
+          const candGy = S - (gm.bBoxSW[1] + gm.bBoxNE[1]) / 2;
+          const candMinY = candGy + gm.bBoxSW[1];
+          const candMaxY = candGy + gm.bBoxNE[1];
+
+          // Must lie strictly outward from startBoundY
+          if (side === 'above' && candMinY < startBoundY + 0.12 - 1e-6) continue;
+          if (side === 'below' && candMaxY > startBoundY - 0.12 + 1e-6) continue;
+
+          // Must respect stackGap from prior inner mark on same side
+          if (priorOnSide) {
+            if (side === 'above' && candMinY < priorOnSide.maxY + ARTICULATION_CONSTANTS.stackGap - 1e-6) {
+              continue;
+            }
+            if (side === 'below' && candMaxY > priorOnSide.minY - ARTICULATION_CONSTANTS.stackGap + 1e-6) {
+              continue;
+            }
+          }
+
+          // Must clear all staff lines (L ± halfStaff + 0.06)
+          let hitsLine = false;
+          for (const L of STAFF_LINE_CENTERS) {
+            if (candMaxY > L - halfStaff - 0.06 && candMinY < L + halfStaff + 0.06) {
+              hitsLine = true;
+              break;
+            }
+          }
+          if (hitsLine) continue;
+
+          // Must clear all horizontally overlapping ink (heads, ledgers, dots, stems, flags, beams, ties)
+          let hitsInk = false;
+          for (const obs of xObstacles) {
+            if (candMaxY > obs.minY - 0.12 && candMinY < obs.maxY + 0.12) {
+              hitsInk = true;
+              break;
+            }
+          }
+          if (hitsInk) continue;
+
+          chosenGy = candGy;
+          break;
+        }
+      }
+
+      if (chosenGy === null) {
+        if (side === 'above') {
+          let targetMinY = Math.max(
+            2.0 + halfStaff + ARTICULATION_CONSTANTS.staffLineClearance,
+            startBoundY + gap
+          );
+          if (priorOnSide) {
+            targetMinY = Math.max(targetMinY, priorOnSide.maxY + ARTICULATION_CONSTANTS.stackGap);
+          }
+          targetMinY = clearObstaclesOutward(
+            'above',
+            targetMinY,
+            gH,
+            gap,
+            xObstacles,
+            true,
+            ARTICULATION_CONSTANTS.staffLineClearance,
+            halfStaff
+          );
+          chosenGy = targetMinY - gm.bBoxSW[1];
+        } else {
+          let targetMaxY = Math.min(
+            -2.0 - halfStaff - ARTICULATION_CONSTANTS.staffLineClearance,
+            startBoundY - gap
+          );
+          if (priorOnSide) {
+            targetMaxY = Math.min(targetMaxY, priorOnSide.minY - ARTICULATION_CONSTANTS.stackGap);
+          }
+          targetMaxY = clearObstaclesOutward(
+            'below',
+            targetMaxY,
+            gH,
+            gap,
+            xObstacles,
+            true,
+            ARTICULATION_CONSTANTS.staffLineClearance,
+            halfStaff
+          );
+          chosenGy = targetMaxY - gm.bBoxNE[1];
+        }
+      }
+
+      const gb = makeGlyphBox(
+        gName,
+        gx,
+        chosenGy,
+        'articulation',
+        metrics,
+        1,
+        col.event.id,
+        color,
+        evHl
+      );
+      items.push(gb);
+      boxes.push({ bbox: gb.bbox, eventId: col.event.id, side });
+      placedOnColSide[side] = gb.bbox;
+      colNewBoxes.push(gb.bbox);
+    }
+    baseObstacles.push(...colNewBoxes);
+  }
+
+  return { items, boxes };
+}
+
+export function layoutOuterArticulations(
+  staffCols: ReadonlyArray<{ col: ColumnLayout; x: number }>,
+  postSlurItems: readonly LayoutItem[],
+  palette: Readonly<Record<string, string>> | undefined,
+  metrics: SmuflMetrics
+): OuterArticulationsResult {
+  const items: GlyphBox[] = [];
+  const halfStaff = metrics.engravingDefaults.staffLineThickness / 2;
+  const allObstacles = itemToObstacleBoxes(postSlurItems);
+  const sharedHeadsByX = buildSharedHeadsMap(staffCols);
+
+  const outerSpecs: Array<{
+    col: ColumnLayout;
+    colX: number;
+    art: ArticulationIR & { kind: 'accent' | 'marcato' | 'fermata' };
+  }> = [];
+
+  for (const { col, x } of staffCols) {
+    for (const art of col.event.articulations ?? []) {
+      if (art.kind === 'accent' || art.kind === 'marcato' || art.kind === 'fermata') {
+        outerSpecs.push({
+          col,
+          colX: x,
+          art: art as ArticulationIR & { kind: 'accent' | 'marcato' | 'fermata' },
+        });
+      }
+    }
+  }
+
+  // Place accent -> marcato -> fermata so fermata is strictly outermost across all columns
+  outerSpecs.sort((a, b) => OUTER_ORDER[a.art.kind] - OUTER_ORDER[b.art.kind]);
+
+  for (const { col, colX, art } of outerSpecs) {
+    const side = resolveOuterSide(art.kind, art.placement, col);
+    const gName = articulationGlyphName(art.kind, side);
+    const gm = metrics.glyphs[gName];
+    const { anchorX, headBoundY } = findColumnAnchor(col, colX, side, sharedHeadsByX, metrics);
+    const gx = anchorX - (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
+    const gMinX = gx + gm.bBoxSW[0];
+    const gMaxX = gx + gm.bBoxNE[0];
+    const gH = gm.bBoxNE[1] - gm.bBoxSW[1];
+
+    const evHl = col.event.kind === 'notes' ? col.event.highlight : undefined;
+    const color = resolveHighlightColor(evHl, palette);
+
+    const ownStemEnv = getOwnSameSideStemEnvelope(col, colX, side, postSlurItems);
+    let startBoundY = headBoundY;
+    if (ownStemEnv) {
+      startBoundY =
+        side === 'above'
+          ? Math.max(startBoundY, ownStemEnv.maxY)
+          : Math.min(startBoundY, ownStemEnv.minY);
+    }
+
+    const xObstacles = allObstacles.filter((obs) => overlapsHorizontally(obs, gMinX, gMaxX));
+    if (ownStemEnv) {
+      xObstacles.push({ minX: gMinX, maxX: gMaxX, minY: ownStemEnv.minY, maxY: ownStemEnv.maxY });
+    }
+
+    const gap =
+      art.kind === 'accent'
+        ? ARTICULATION_CONSTANTS.accentGap
+        : art.kind === 'marcato'
+          ? ARTICULATION_CONSTANTS.marcatoGap
+          : ARTICULATION_CONSTANTS.fermataGap;
+
+    let gy: number;
+    if (art.kind === 'accent') {
+      if (side === 'above') {
+        const targetMinY = clearObstaclesOutward(
+          'above',
+          startBoundY + gap,
+          gH,
+          gap,
+          xObstacles,
+          true,
+          ARTICULATION_CONSTANTS.staffLineClearance,
+          halfStaff
+        );
+        gy = targetMinY - gm.bBoxSW[1];
+      } else {
+        const targetMaxY = clearObstaclesOutward(
+          'below',
+          startBoundY - gap,
+          gH,
+          gap,
+          xObstacles,
+          true,
+          ARTICULATION_CONSTANTS.staffLineClearance,
+          halfStaff
+        );
+        gy = targetMaxY - gm.bBoxNE[1];
+      }
+    } else {
+      // marcato & fermata: strictly outside staff lines and overlapping ink
+      if (side === 'above') {
+        const floorMinY = 2.0 + halfStaff + gap;
+        const targetMinY = clearObstaclesOutward(
+          'above',
+          Math.max(floorMinY, startBoundY + gap),
+          gH,
+          gap,
+          xObstacles,
+          false,
+          ARTICULATION_CONSTANTS.staffLineClearance,
+          halfStaff
+        );
+        gy = targetMinY - gm.bBoxSW[1];
+      } else {
+        const ceilMaxY = -2.0 - halfStaff - gap;
+        const targetMaxY = clearObstaclesOutward(
+          'below',
+          Math.min(ceilMaxY, startBoundY - gap),
+          gH,
+          gap,
+          xObstacles,
+          false,
+          ARTICULATION_CONSTANTS.staffLineClearance,
+          halfStaff
+        );
+        gy = targetMaxY - gm.bBoxNE[1];
+      }
+    }
+
+    const gb = makeGlyphBox(
+      gName,
+      gx,
+      gy,
+      'articulation',
+      metrics,
+      1,
+      col.event.id,
+      color,
+      evHl
+    );
+    items.push(gb);
+    allObstacles.push(gb.bbox);
+  }
+
+  return { items };
+}
+
+export function layoutDynamics(
+  dynamicAnchors: readonly DynamicAnchorInput[],
+  existingItems: readonly LayoutItem[],
+  palette: Readonly<Record<string, string>> | undefined,
+  metrics: SmuflMetrics
+): GlyphBox[] {
+  if (dynamicAnchors.length === 0) return [];
+  const obstacles = itemToObstacleBoxes(existingItems);
+  const items: GlyphBox[] = [];
+
+  for (const side of ['below', 'above'] as const) {
+    const group = dynamicAnchors.filter((d) => d.spec.placement === side);
+    if (group.length === 0) continue;
+
+    let baselineY = side === 'below' ? Infinity : -Infinity;
+    for (const d of group) {
+      const xMin = d.anchorX + d.spec.leftInkRel;
+      const xMax = d.anchorX + d.spec.rightInkRel;
+
+      if (side === 'below') {
+        let localWorstMinY = -2.2;
+        for (const obs of obstacles) {
+          if (overlapsHorizontally(obs, xMin, xMax, 0.1)) {
+            localWorstMinY = Math.min(localWorstMinY, obs.minY);
+          }
+        }
+        const reqBaseline = localWorstMinY - ARTICULATION_CONSTANTS.dynamicGap - d.spec.maxYRel;
+        baselineY = Math.min(baselineY, reqBaseline);
+      } else {
+        let localWorstMaxY = 2.2;
+        for (const obs of obstacles) {
+          if (overlapsHorizontally(obs, xMin, xMax, 0.1)) {
+            localWorstMaxY = Math.max(localWorstMaxY, obs.maxY);
+          }
+        }
+        const reqBaseline = localWorstMaxY + ARTICULATION_CONSTANTS.dynamicGap - d.spec.minYRel;
+        baselineY = Math.max(baselineY, reqBaseline);
+      }
+    }
+
+    for (const d of group) {
+      const color = d.spec.color ?? resolveHighlightColor(d.spec.highlightTag, palette);
+      const gx = d.anchorX - d.spec.anchorOffsetX;
+      items.push(
+        makeGlyphBox(
+          d.spec.glyphName,
+          gx,
+          baselineY,
+          'dynamic',
+          metrics,
+          1,
+          d.spec.eventId,
+          color,
+          d.spec.highlightTag
+        )
+      );
+    }
+  }
+
+  return items;
+}

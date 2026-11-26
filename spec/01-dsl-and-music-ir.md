@@ -14,7 +14,8 @@
   - **音高核心 token**：由音名字母 `[a-g]` + 可选荷兰语风格升降后缀 `(isis|eses|is|es)?` + 可选八度修饰符 `('+ | ,+)` 组成。
     - 词法层面严格不允许内部空格或混写八度（如 `c',` 报词法错误，`fis'4` 合法，`f is ' 4` 非法）。
   - **数字与时值 token**：词法器对连续数字 `[0-9]+` 执行**最长匹配**为一个整数 token（如 `164` 整体切为整数 `164` 而非 `16` + `4`），再由语法/语义层按上下文校验：事件时值仅接受 `{1, 2, 4, 8, 16, 32}`（后可紧跟 `.` 或 `..`，不得出现 `...`）；`\time` 支持数字拍号 `PositiveInt "/" PowerOfTwo`（分子 `1..64`、分母 `{1, 2, 4, 8, 16, 32, 64}`），以及传统记号 `\time C`（`4/4`, `symbol: 'common'`）与 `\time C|`（`2/2`, `symbol: 'cut'`，要求 `|` 紧贴 `C` 无空白：`barTok.span.start.offset === cTok.span.end.offset`；故 `\time C|:` 词法最长匹配切分为 `ident("C")` + `barline("|:")`，无歧义解析为 `\time C` 后接开反复线 `|:`，而 `\time C| |:` 解析为切分拍 `C|` 后接 `|:`）。
-  - **休止符**：`r` 后接可选时值（严格要求关键字后边界，故 `r4` 合法，但 `re` 视为非法标识符）。
+  - **休止符与空白占位符**：`r`（`RestEvent`）与 `s`（`SpacerEvent`）后接可选时值（严格要求关键字后边界，故 `r4` / `s4` 合法，但 `re` 视为非法标识符）。`r` 可附着 `\fermata` 与稳态力度（`\ppp`..`\fff`）；`s` 仅可附着稳态力度（用于多声部隐藏拍位同步驱动力度），拒绝奏法、文本标签、指法、延音线、圆滑线、符杠及瞬态力度 `\sfz`/`\fp`。
+  - **奏法与力度后缀**：支持简写后缀 `-.`（`staccato`）、`--`（`tenuto`）、`->`（`accent`）、`-^`（`marcato`）、`\fermata`，显式方向 `^`/`_` 前缀形式（`^.`/`_.`、`^-`/`_-`、`^>`/`_>`、`^^`/`_^`、`^\fermata`/`_\fermata`），以及 10 种力度命令 `\ppp`、`\pp`、`\p`、`\mp`、`\mf`、`\f`、`\ff`、`\fff`、`\sfz`、`\fp`（含 `^\<dyn>` / `_\<dyn>`），详细语法与宿主约束见 [spec/14-articulations-dynamics.md](file:///Users/catoarcus/Scores/spec/14-articulations-dynamics.md)（`ART-01`、`DYN-01`）。
   - **特殊分隔符与小节线**：`<`、`>`、`[`、`]`、`/`、字符串字面量 `"..."`（`\bar` 支持 `"|"`, `"||"`, `"|."`, `"|:"`, `":|"`, `":|:"`）。裸小节线 token 按**最长匹配**依次识别 `|:` / `|.` / `||` / `|` 与 `:|:` / `:|`。
 
 ### `DSL-02` MVP EBNF 完整文法 `[STANDARD]`
@@ -43,9 +44,10 @@ PartialCmd    := "\partial" Duration ;
 BarCmd        := "\bar" StringLit ;     (* "|" | "||" | "|." | "|:" | ":|" | ":|:" *)
 BarCheck      := "|." | "||" | "|:" | ":|:" | ":|" | "|" ;
 
-NoteEvent     := Pitch Duration? ;
-RestEvent     := "r" Duration? ;
-ChordEvent    := "<" Pitch+ ">" Duration? ;
+NoteEvent     := Pitch Duration? Postfix* ;
+RestEvent     := "r" Duration? RestPostfix* ;
+SpacerEvent   := "s" Duration? DynamicPostfix* ;
+ChordEvent    := "<" Pitch+ ">" Duration? Postfix* ;
 
 Pitch         := PitchName OctaveMarks? ;
 PitchName     := [a-g] ( "isis" | "eses" | "is" | "es" )? ;
@@ -141,6 +143,15 @@ BeamClose     := "]" ;
   - 4. **文件结束（EOF）或小节内变拍 `\time`**：
      - 若遇到 `\time` 处于空小节起始或 `pendingAutoClose === true`：先提交挂起小节再切换拍号；若处于非空未满小节中段：先闭合当前不完全小节（告警）再切换拍号；
      - 到达 EOF 时：若 `pendingAutoClose === true` 或当前小节非空，提交最后一个小节（默认 `barline = "|"`）。
+
+### `IR-06` 奏法与力度 IR 语义归一与复调声部折叠 `[STANDARD]`
+- **出处**：[spec/14-articulations-dynamics.md](file:///Users/catoarcus/Scores/spec/14-articulations-dynamics.md)（`ART-01`、`DYN-01`）。
+- **定义**：
+  - `NoteOrChordEventIR` 与 `RestEventIR` 携带经 `normalizeArticulations` 去重并按 `[staccato, tenuto, accent, marcato, fermata]` 排序的 `articulations?: readonly ArticulationIR[]`；`NoteOrChordEventIR`、`RestEventIR` 与 `SpacerEventIR` 携带经 `normalizeDynamics` 校验的 `dynamic?: DynamicIR`。
+  - 同一事件上出现种类或显式方向冲突的奏法/力度分别触发警告 `IR_CONFLICTING_ARTICULATION` / `IR_CONFLICTING_DYNAMIC`；倚音内部奏法/力度触发 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  - 复调 `<< v1 \\ v2 >>` 合并时，同一谱表、同一拍位若跨 `v1`/`v2` 同时存在力度记号，统一折叠至 `v1`（若种类或显式方向冲突发出警告 `IR_CONFLICTING_DYNAMIC`，若 `v1` 为 `'auto'` 则采用 `v2` 的显式方向）。
+- **可测不变量（Invariants）**：
+  - 同一谱表同一有理拍位至多保留一个 `DynamicIR`；`SpacerEventIR` 恒不含 `articulations` 字段。
 
 ### 黄金测试乐句（Golden Test Snippets）
 ```lilypond

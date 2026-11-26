@@ -1,17 +1,35 @@
 import type { Rational } from '../core/rational.js';
 import type {
   Alteration,
+  ArticulationKind,
   BarlineKind,
   BaseDurationDen,
   ClefName,
   Diagnostic,
+  DynamicKind,
   FingeringDigit,
+  MarkPlacement,
   PitchLetter,
   Span,
   TimeSignatureSymbol,
 } from '../dsl/ast.js';
 
-export type { TimeSignatureSymbol } from '../dsl/ast.js';
+export type {
+  ArticulationKind,
+  DynamicKind,
+  MarkPlacement,
+  TimeSignatureSymbol,
+} from '../dsl/ast.js';
+
+export interface ArticulationIR {
+  readonly kind: ArticulationKind;
+  readonly placement: MarkPlacement;
+}
+
+export interface DynamicIR {
+  readonly kind: DynamicKind;
+  readonly placement: MarkPlacement;
+}
 
 export interface TimeSignatureIR {
   readonly numerator: number;
@@ -72,6 +90,8 @@ export interface NoteOrChordEventIR {
   readonly beamCount: 0 | 1 | 2 | 3;
   readonly highlight?: string;
   readonly annotations?: AnnotationIR;
+  readonly articulations?: readonly ArticulationIR[];
+  readonly dynamic?: DynamicIR;
   readonly gracePrefix?: readonly GraceEventIR[];
   readonly tupletIds?: readonly string[];
   readonly voiceId?: string;
@@ -89,6 +109,8 @@ export interface RestEventIR {
   readonly beatStart: Rational;
   readonly beamCount: 0;
   readonly annotations?: AnnotationIR;
+  readonly articulations?: readonly ArticulationIR[];
+  readonly dynamic?: DynamicIR;
   readonly tupletIds?: readonly string[];
   readonly voiceId?: string;
   readonly staffId?: string;
@@ -104,6 +126,7 @@ export interface SpacerEventIR {
   readonly duration: Rational;
   readonly beatStart: Rational;
   readonly beamCount: 0;
+  readonly dynamic?: DynamicIR;
   readonly tupletIds?: readonly string[];
   readonly voiceId?: string;
   readonly staffId?: string;
