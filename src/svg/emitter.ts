@@ -59,6 +59,7 @@ const SVG_ATTR_TO_HAST: Readonly<Record<string, string>> = {
   'stroke-dasharray': 'strokeDashArray',
   'data-glyph': 'dataGlyph',
   'data-hl': 'dataHl',
+  'data-event-id': 'dataEventId',
 };
 
 export function fmtSvgNumber(n: number): string {
@@ -149,6 +150,20 @@ function applyHighlightAttrs(
   }
 }
 
+function applyEventIdAttr(
+  attrs: Record<string, string>,
+  sourceId?: string,
+  sourceIds?: readonly string[]
+): void {
+  const raw = sourceIds && sourceIds.length > 0 ? sourceIds : sourceId ? [sourceId] : [];
+  if (raw.length === 0) return;
+  const unique = raw.length > 1 ? Array.from(new Set(raw)) : raw;
+  const joined = unique.filter(Boolean).join(' ');
+  if (joined) {
+    attrs['data-event-id'] = joined;
+  }
+}
+
 function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElementNode {
   const metrics = options.metrics ?? BRAVURA_METRICS;
   const isCompact = tree.mode === 'compact';
@@ -209,6 +224,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
         height: fmtSvgNumber(tPx),
       };
       applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
       lineNodes.push({ tagName: 'rect', attrs, children: [] });
     } else if (Math.abs(x1 - x2) < 1e-6) {
       const attrs: Record<string, string> = {
@@ -219,6 +235,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
         height: fmtSvgNumber(Math.abs(y2 - y1)),
       };
       applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
       lineNodes.push({ tagName: 'rect', attrs, children: [] });
     } else {
       const attrs: Record<string, string> = {
@@ -234,6 +251,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
       if (item.highlightTag) {
         attrs['data-hl'] = item.highlightTag;
       }
+      applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
       lineNodes.push({ tagName: 'line', attrs, children: [] });
     }
   }
@@ -291,6 +309,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
   }
 
   // Layer 4: SMuFL Glyphs (font <text> or zero-font standalone <path>)
+  const PLAYBACK_OWNED_GLYPH_ROLES = new Set(['notehead', 'flag', 'dot', 'accidental']);
   const standalone = options.standalone ?? false;
   const pathMap = options.glyphPaths ?? BRAVURA_GLYPH_PATHS;
   const textFontFamily = standalone
@@ -302,6 +321,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
     if (item.kind !== 'glyph') continue;
     const gx = toSvgX(item.x);
     const gy = toSvgY(item.y);
+    const ownsPlaybackId = PLAYBACK_OWNED_GLYPH_ROLES.has(item.role);
     if (standalone) {
       const dRaw = Object.hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
       const d = typeof dRaw === 'string' ? dRaw : '';
@@ -313,6 +333,9 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
         d,
       };
       applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      if (ownsPlaybackId) {
+        applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+      }
       glyphNodes.push({ tagName: 'path', attrs, children: [] });
     } else {
       const gm = metrics.glyphs[item.glyphName];
@@ -326,6 +349,9 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
         'font-size': fmtSvgNumber(fontSize),
       };
       applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      if (ownsPlaybackId) {
+        applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+      }
       glyphNodes.push({ tagName: 'text', attrs, children: [gm.unicode] });
     }
   }

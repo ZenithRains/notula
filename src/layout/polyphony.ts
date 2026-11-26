@@ -390,7 +390,18 @@ export function resolveVoicePairCollision(
       v1.event.dots === v2.event.dots;
 
     if (canMerge) {
-      // Share single head from v1; keep v2 stem, flag, dots/anchors without duplicate head/accidental
+      // Share single head from v1 with dual provenance; keep v2 stem, flag, dots/anchors separate
+      const mergedIds = [v1.event.id, v2.event.id] as const;
+      v1 = {
+        ...v1,
+        heads: v1.heads.map((h) => ({
+          ...h,
+          glyph: { ...h.glyph, sourceIds: mergedIds },
+        })),
+        accidentals: v1.accidentals.map((a) => ({ ...a, sourceIds: mergedIds })),
+        ledgerLines: v1.ledgerLines.map((l) => ({ ...l, sourceIds: mergedIds })),
+        dots: v1.dots.map((d) => ({ ...d, sourceIds: mergedIds })),
+      };
       v2 = recomputeColumnExtents({
         ...v2,
         heads: [],

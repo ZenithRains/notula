@@ -125,7 +125,7 @@ export function layoutRestColumn(
     const dotStep = Math.round(restY * 2);
     const dotY = (dotStep % 2 === 0 ? dotStep + 1 : dotStep) * 0.5;
     for (let i = 0; i < event.dots; i++) {
-      dots.push(makeGlyphBox('augmentationDot', dotX, dotY, 'dot', metrics, 1, event.id));
+      dots.push(makeGlyphBox('augmentationDot', dotX, dotY, 'dot', metrics, 1));
       dotX += dotWidth + 0.35;
     }
   }
@@ -241,7 +241,7 @@ export function layoutNoteColumn(
   const sharedColor = resolveHighlightColor(sharedTag, palette);
 
   // STAFF-06: Ledger lines after displacement
-  const ledgerLines = buildLedgerLines(heads, metrics, sharedColor, sharedTag);
+  const ledgerLines = buildLedgerLines(heads, metrics, sharedColor, sharedTag, event.id);
 
   // ACC-01..03: Accidentals clearing noteheads AND ledger lines
   const accidentals = layoutChordAccidentals(

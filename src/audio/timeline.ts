@@ -21,10 +21,20 @@ export interface AudioNoteEvent {
   readonly isGrace: boolean;
 }
 
+export interface PlaybackVisualSpan {
+  readonly eventId: string;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly staffId: string;
+  readonly voiceId: string;
+  readonly isGrace: boolean;
+}
+
 export interface PlaybackTimeline {
   readonly bpm: number;
   readonly totalDurationSec: number;
   readonly events: readonly AudioNoteEvent[];
+  readonly visualSpans: readonly PlaybackVisualSpan[];
 }
 
 export interface TimelineOptions {
@@ -172,7 +182,7 @@ export function buildPlaybackTimeline(
 
   const primaryMeasures = ir.staves[0]?.measures ?? ir.measures;
   if (primaryMeasures.length === 0) {
-    return { bpm, totalDurationSec: 0, events: [] };
+    return { bpm, totalDurationSec: 0, events: [], visualSpans: [] };
   }
 
   const steps = buildMeasureOrder(primaryMeasures, expandRepeats);
@@ -272,6 +282,7 @@ export function buildPlaybackTimeline(
   };
 
   const rawAudioEvents: AudioNoteEvent[] = [];
+  const rawVisualSpans: PlaybackVisualSpan[] = [];
 
   for (const staff of ir.staves) {
     // Index forward ties within staff
@@ -395,6 +406,33 @@ export function buildPlaybackTimeline(
 
     const absorbedTargets = new Set<string>();
 
+    const findContiguousNextEntry = (
+      curEntry: OccNoteEntry,
+      diatonicPitch: number,
+      alter: number
+    ): { nextEvId: string; nextEntry: OccNoteEntry } | null => {
+      const nextEvId = forwardTie.get(
+        tiePitchKey(curEntry.ev.id, diatonicPitch, alter)
+      );
+      if (!nextEvId) return null;
+      const nextEntry =
+        occEventLookup.get(`${curEntry.occIdx}:${nextEvId}`) ??
+        occEventLookup.get(`${curEntry.occIdx + 1}:${nextEvId}`);
+      if (!nextEntry) return null;
+      const isContiguous =
+        nextEntry.occIdx === curEntry.occIdx
+          ? curEntry.beatEnd !== null
+            ? cmp(curEntry.beatEnd, nextEntry.beatStart) === 0
+            : Math.abs(curEntry.startSec + curEntry.durSec - nextEntry.startSec) <= 1e-6
+          : nextEntry.occIdx === curEntry.occIdx + 1 &&
+              curEntry.beatEnd !== null &&
+              curEntry.measureEnd !== null
+            ? cmp(curEntry.beatEnd, curEntry.measureEnd) === 0 &&
+              cmp(nextEntry.beatStart, ZERO) === 0
+            : Math.abs(curEntry.startSec + curEntry.durSec - nextEntry.startSec) <= 1e-6;
+      return isContiguous ? { nextEvId, nextEntry } : null;
+    };
+
     for (const entry of orderedNotes) {
       const { occIdx, startSec: hostStartSec, durSec: hostDurSec, voiceId, ev } = entry;
 
@@ -402,6 +440,7 @@ export function buildPlaybackTimeline(
       if (ev.gracePrefix && ev.gracePrefix.length > 0) {
         const graceCount = ev.gracePrefix.length;
         const graceDur = Math.min(0.075, (hostDurSec * 0.35) / graceCount);
+        const gDur = graceDur > 0 ? Math.min(graceDur, Math.max(1e-6, graceDur * 0.9)) : 0;
         const totalGrace = graceDur * graceCount;
         let gStart = hostStartSec - totalGrace;
         const graceVel = Math.max(0.1, entry.steadyVel * 0.76);
@@ -414,8 +453,18 @@ export function buildPlaybackTimeline(
               midi: gp.midi,
               frequencyHz: midiToFrequency(gp.midi),
               startSec: gStart,
-              durationSec: Math.max(0.0005, graceDur * 0.9),
+              durationSec: gDur,
               velocity: graceVel,
+              isGrace: true,
+            });
+          }
+          if (ge.notes.length > 0 && gDur > 0) {
+            rawVisualSpans.push({
+              eventId: ge.id,
+              startSec: gStart,
+              endSec: gStart + gDur,
+              staffId: staff.id,
+              voiceId,
               isGrace: true,
             });
           }
@@ -423,7 +472,19 @@ export function buildPlaybackTimeline(
         }
       }
 
+      let visMinStart = Infinity;
+      let visMaxEnd = -Infinity;
+      const entryGate = getGateMultiplier(ev.articulations);
+
       for (const pitch of ev.notes) {
+        const forward = findContiguousNextEntry(entry, pitch.diatonicPitch, pitch.alter);
+        const segStart = hostStartSec;
+        const segEnd = forward
+          ? hostStartSec + hostDurSec
+          : hostStartSec + hostDurSec * entryGate;
+        if (segStart < visMinStart) visMinStart = segStart;
+        if (segEnd > visMaxEnd) visMaxEnd = segEnd;
+
         const occKey = `${occIdx}:${tiePitchKey(ev.id, pitch.diatonicPitch, pitch.alter)}`;
         if (absorbedTargets.has(occKey)) continue;
 
@@ -433,31 +494,13 @@ export function buildPlaybackTimeline(
         visited.add(occKey);
         const maxChainSteps = orderedNotes.length + 1;
         for (let guard = 0; guard < maxChainSteps; guard++) {
-          const nextEvId = forwardTie.get(
-            tiePitchKey(curEntry.ev.id, pitch.diatonicPitch, pitch.alter)
-          );
-          if (!nextEvId) break;
-          const nextEntry =
-            occEventLookup.get(`${curEntry.occIdx}:${nextEvId}`) ??
-            occEventLookup.get(`${curEntry.occIdx + 1}:${nextEvId}`);
-          if (!nextEntry) break;
-          const isContiguous =
-            nextEntry.occIdx === curEntry.occIdx
-              ? curEntry.beatEnd !== null
-                ? cmp(curEntry.beatEnd, nextEntry.beatStart) === 0
-                : Math.abs(curEntry.startSec + curEntry.durSec - nextEntry.startSec) <= 1e-6
-              : nextEntry.occIdx === curEntry.occIdx + 1 &&
-                  curEntry.beatEnd !== null &&
-                  curEntry.measureEnd !== null
-                ? cmp(curEntry.beatEnd, curEntry.measureEnd) === 0 &&
-                  cmp(nextEntry.beatStart, ZERO) === 0
-                : Math.abs(curEntry.startSec + curEntry.durSec - nextEntry.startSec) <= 1e-6;
-          if (!isContiguous) break;
-          const nextOccKey = `${nextEntry.occIdx}:${tiePitchKey(nextEvId, pitch.diatonicPitch, pitch.alter)}`;
+          const link = findContiguousNextEntry(curEntry, pitch.diatonicPitch, pitch.alter);
+          if (!link) break;
+          const nextOccKey = `${link.nextEntry.occIdx}:${tiePitchKey(link.nextEvId, pitch.diatonicPitch, pitch.alter)}`;
           if (visited.has(nextOccKey)) break;
           visited.add(nextOccKey);
           absorbedTargets.add(nextOccKey);
-          curEntry = nextEntry;
+          curEntry = link.nextEntry;
         }
 
         const attackBoost = getAttackBoost(entry.ev.articulations);
@@ -484,6 +527,17 @@ export function buildPlaybackTimeline(
         };
         rawAudioEvents.push(baseEvent);
       }
+
+      if (ev.notes.length > 0 && visMinStart < visMaxEnd) {
+        rawVisualSpans.push({
+          eventId: ev.id,
+          startSec: visMinStart,
+          endSec: visMaxEnd,
+          staffId: staff.id,
+          voiceId,
+          isGrace: false,
+        });
+      }
     }
   }
 
@@ -499,8 +553,22 @@ export function buildPlaybackTimeline(
     shiftSec > 0
       ? rawAudioEvents.map((ev) => ({ ...ev, startSec: ev.startSec + shiftSec }))
       : rawAudioEvents;
+  const visualSpans =
+    shiftSec > 0
+      ? rawVisualSpans.map((sp) => ({
+          ...sp,
+          startSec: sp.startSec + shiftSec,
+          endSec: sp.endSec + shiftSec,
+        }))
+      : rawVisualSpans;
 
   audioEvents.sort((a, b) => a.startSec - b.startSec || a.midi - b.midi);
+  visualSpans.sort(
+    (a, b) =>
+      a.startSec - b.startSec ||
+      a.endSec - b.endSec ||
+      (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0)
+  );
   let totalDurationSec = tCursor + shiftSec;
   for (const ev of audioEvents) {
     totalDurationSec = Math.max(totalDurationSec, ev.startSec + ev.durationSec);
@@ -510,5 +578,6 @@ export function buildPlaybackTimeline(
     bpm,
     totalDurationSec,
     events: audioEvents,
+    visualSpans,
   };
 }

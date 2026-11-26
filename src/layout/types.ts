@@ -43,6 +43,7 @@ export interface GlyphBox {
   readonly color?: string;
   readonly highlightTag?: string;
   readonly sourceId?: string;
+  readonly sourceIds?: readonly string[];
 }
 
 export interface LineShape {
@@ -63,6 +64,7 @@ export interface LineShape {
   readonly color?: string;
   readonly highlightTag?: string;
   readonly sourceId?: string;
+  readonly sourceIds?: readonly string[];
 }
 
 export interface PolygonShape {

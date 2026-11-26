@@ -9,15 +9,26 @@ export interface AudioPlayerOptions {
   readonly waveform?: 'piano' | 'triangle' | 'sine';
   readonly volume?: number; // 0..1, default 0.35
   readonly onEvent?: (activeEventIds: readonly string[], elapsedSec: number) => void;
+  readonly onActiveEvents?: (activeEventIds: readonly string[], elapsedSec: number) => void;
   readonly onEnd?: () => void;
 }
+
+const CLOCK_EPS = 1e-9;
 
 export class NotulaPlayer {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private activeNodes: Array<{ osc: OscillatorNode; gain: GainNode }> = [];
-  private timers: number[] = [];
+  private rafId: number | null = null;
+  private pollTimer: ReturnType<typeof globalThis.setInterval> | null = null;
   private playing = false;
+  private sessionId = 0;
+  private activeCallback: ((activeEventIds: readonly string[], elapsedSec: number) => void) | null =
+    null;
+  private baseStart: number | null = null;
+  private lastElapsedSec = 0;
+  private lastTotalDurationSec = 0;
+  private prevActiveKey = '';
 
   isPlaying(): boolean {
     return this.playing;
@@ -25,6 +36,15 @@ export class NotulaPlayer {
 
   play(scoreOrDsl: ScoreIR | string, options: AudioPlayerOptions = {}): PlaybackTimeline {
     this.stop();
+    if (
+      this.playing ||
+      this.pollTimer !== null ||
+      this.rafId !== null ||
+      this.activeNodes.length > 0 ||
+      this.masterGain !== null
+    ) {
+      this.stopInternal(false);
+    }
 
     const ir = typeof scoreOrDsl === 'string' ? analyze(parse(scoreOrDsl)) : scoreOrDsl;
     const bpm =
@@ -47,85 +67,207 @@ export class NotulaPlayer {
       return timeline;
     }
 
-    if (timeline.events.length === 0) {
-      this.playing = true;
-      const endTid = globalThis.setTimeout(
-        () => {
-          if (!this.playing) return;
-          this.playing = false;
-          this.activeNodes = [];
-          options.onEnd?.();
-        },
-        Math.ceil((timeline.totalDurationSec + 0.05) * 1000)
-      );
-      this.timers.push(endTid as unknown as number);
-      return timeline;
-    }
-
     if (!this.ctx || this.ctx.state === 'closed') {
       this.ctx = new AudioCtx();
     }
     const ctx = this.ctx;
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
+    this.playing = true;
+    const mySession = ++this.sessionId;
+    this.activeCallback = options.onActiveEvents ?? null;
+    this.baseStart = null;
+    this.lastElapsedSec = 0;
+    this.lastTotalDurationSec = timeline.totalDurationSec;
+    this.prevActiveKey = '';
 
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -14;
-    compressor.ratio.value = 4;
-    const masterGain = ctx.createGain();
     const volume =
       options.volume !== undefined && Number.isFinite(options.volume)
         ? Math.max(0.02, Math.min(1, options.volume))
         : 0.35;
-    masterGain.gain.value = volume;
-    compressor.connect(masterGain);
-    masterGain.connect(ctx.destination);
-    this.masterGain = masterGain;
-
     const waveform = options.waveform ?? 'piano';
-    const baseStart = ctx.currentTime + 0.05;
-    this.playing = true;
 
     const byStartTime = new Map<number, AudioNoteEvent[]>();
     for (const ev of timeline.events) {
-      this.scheduleNote(ctx, compressor, baseStart + ev.startSec, ev, waveform);
       const tKey = Math.round(ev.startSec * 1000);
       const list = byStartTime.get(tKey) ?? [];
       list.push(ev);
       byStartTime.set(tKey, list);
     }
+    const onsetGroups = Array.from(byStartTime.entries())
+      .map(([ms, group]) => ({
+        onsetSec: ms / 1000,
+        ids: Array.from(new Set(group.map((g) => g.eventId))),
+      }))
+      .sort((a, b) => a.onsetSec - b.onsetSec);
+    let nextOnsetIdx = 0;
 
-    if (options.onEvent) {
-      for (const [ms, group] of byStartTime.entries()) {
-        const ids = Array.from(new Set(group.map((g) => g.eventId)));
-        const tid = globalThis.setTimeout(() => {
-          if (this.playing) options.onEvent?.(ids, ms / 1000);
-        }, ms + 50);
-        this.timers.push(tid as unknown as number);
+    const stepTick = (rawElapsed: number): void => {
+      if (!this.playing || this.sessionId !== mySession) return;
+      if (rawElapsed < 0) return;
+      const elapsed = Math.max(0, rawElapsed);
+      this.lastElapsedSec = Math.min(timeline.totalDurationSec, elapsed);
+
+      if (options.onEvent) {
+        while (
+          nextOnsetIdx < onsetGroups.length &&
+          elapsed >= onsetGroups[nextOnsetIdx]!.onsetSec - CLOCK_EPS
+        ) {
+          const grp = onsetGroups[nextOnsetIdx]!;
+          nextOnsetIdx += 1;
+          options.onEvent(grp.ids, grp.onsetSec);
+          if (!this.playing || this.sessionId !== mySession) return;
+        }
       }
-    }
 
-    const endTid = globalThis.setTimeout(
-      () => {
-        if (!this.playing) return;
+      if (elapsed >= timeline.totalDurationSec - CLOCK_EPS) {
+        this.clearClockLoops();
         this.playing = false;
-        this.activeNodes = [];
+        this.baseStart = null;
+        this.lastElapsedSec = timeline.totalDurationSec;
+        const cb = this.activeCallback;
+        this.activeCallback = null;
+        if (this.prevActiveKey !== '') {
+          this.prevActiveKey = '';
+          cb?.([], timeline.totalDurationSec);
+          if (this.sessionId !== mySession) return;
+        }
         options.onEnd?.();
-      },
-      Math.ceil((timeline.totalDurationSec + 0.15) * 1000)
-    );
-    this.timers.push(endTid as unknown as number);
+        if (this.sessionId === mySession) {
+          this.activeNodes = [];
+          this.masterGain = null;
+        }
+        return;
+      }
+
+      if (this.activeCallback) {
+        const activeSet = new Set<string>();
+        for (const span of timeline.visualSpans) {
+          if (span.startSec - CLOCK_EPS > elapsed) break;
+          if (elapsed < span.endSec - CLOCK_EPS) {
+            activeSet.add(span.eventId);
+          }
+        }
+        const activeIds = Array.from(activeSet).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        const activeKey = activeIds.join('\u0000');
+        if (activeKey !== this.prevActiveKey) {
+          this.prevActiveKey = activeKey;
+          this.activeCallback(activeIds, elapsed);
+        }
+      }
+    };
+
+    const startClockedPlayback = (): void => {
+      if (!this.playing || this.sessionId !== mySession || !this.ctx || this.ctx.state !== 'running') {
+        return;
+      }
+
+      const baseStart = this.ctx.currentTime + 0.05;
+      this.baseStart = baseStart;
+
+      if (timeline.events.length > 0) {
+        const compressor = this.ctx.createDynamicsCompressor();
+        compressor.threshold.value = -14;
+        compressor.ratio.value = 4;
+        const masterGain = this.ctx.createGain();
+        masterGain.gain.value = volume;
+        compressor.connect(masterGain);
+        masterGain.connect(this.ctx.destination);
+        this.masterGain = masterGain;
+
+        for (const ev of timeline.events) {
+          this.scheduleNote(this.ctx, compressor, baseStart + ev.startSec, ev, waveform);
+        }
+      }
+
+      const tickFromClock = (): void => {
+        this.rafId = null;
+        if (!this.playing || this.sessionId !== mySession || !this.ctx) return;
+        if (this.ctx.state !== 'running') return;
+        stepTick(this.ctx.currentTime - baseStart);
+        if (
+          this.playing &&
+          this.sessionId === mySession &&
+          typeof globalThis.requestAnimationFrame === 'function'
+        ) {
+          this.rafId = globalThis.requestAnimationFrame(tickFromClock);
+        }
+      };
+
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        this.rafId = globalThis.requestAnimationFrame(tickFromClock);
+      }
+
+      this.pollTimer = globalThis.setInterval(() => {
+        if (!this.playing || this.sessionId !== mySession || !this.ctx) return;
+        if (this.ctx.state !== 'running') return;
+        stepTick(this.ctx.currentTime - baseStart);
+      }, 40);
+
+      stepTick(this.ctx.currentTime - baseStart);
+    };
+
+    const abortUnstartedSession = (): void => {
+      if (!this.playing || this.sessionId !== mySession) return;
+      this.clearClockLoops();
+      this.playing = false;
+      this.baseStart = null;
+      this.lastElapsedSec = 0;
+      this.lastTotalDurationSec = 0;
+      this.prevActiveKey = '';
+      const cb = this.activeCallback;
+      this.activeCallback = null;
+      cb?.([], 0);
+      if (this.sessionId !== mySession) return;
+      options.onEnd?.();
+    };
+
+    if (ctx.state === 'running') {
+      startClockedPlayback();
+    } else if (ctx.state === 'suspended') {
+      void ctx.resume().then(
+        () => {
+          if (!this.playing || this.sessionId !== mySession) return;
+          if (!this.ctx || this.ctx.state !== 'running') {
+            abortUnstartedSession();
+            return;
+          }
+          startClockedPlayback();
+        },
+        () => {
+          abortUnstartedSession();
+        }
+      );
+    } else {
+      abortUnstartedSession();
+    }
 
     return timeline;
   }
 
   stop(): void {
+    this.stopInternal(true);
+  }
+
+  private stopInternal(emitCallback: boolean): void {
+    const wasPlaying = this.playing;
+    const cb = this.activeCallback;
+    const elapsed = Math.max(
+      0,
+      Math.min(
+        this.lastTotalDurationSec,
+        this.baseStart !== null && this.ctx
+          ? this.ctx.currentTime - this.baseStart
+          : this.lastElapsedSec
+      )
+    );
+
+    this.sessionId += 1;
     this.playing = false;
-    for (const tid of this.timers) {
-      globalThis.clearTimeout(tid);
-    }
-    this.timers = [];
+    this.activeCallback = null;
+    this.baseStart = null;
+    this.lastElapsedSec = 0;
+    this.lastTotalDurationSec = 0;
+    this.prevActiveKey = '';
+    this.clearClockLoops();
 
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
@@ -136,6 +278,7 @@ export class NotulaPlayer {
         // Ignore already-closed context errors
       }
     }
+    this.masterGain = null;
 
     for (const node of this.activeNodes) {
       try {
@@ -145,6 +288,23 @@ export class NotulaPlayer {
       }
     }
     this.activeNodes = [];
+
+    if (emitCallback && wasPlaying) {
+      cb?.([], elapsed);
+    }
+  }
+
+  private clearClockLoops(): void {
+    if (this.rafId !== null) {
+      if (typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(this.rafId);
+      }
+      this.rafId = null;
+    }
+    if (this.pollTimer !== null) {
+      globalThis.clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
   }
 
   private scheduleNote(
@@ -158,16 +318,20 @@ export class NotulaPlayer {
       !Number.isFinite(ev.frequencyHz) ||
       ev.frequencyHz <= 0 ||
       !Number.isFinite(ev.durationSec) ||
+      ev.durationSec <= 0 ||
       !Number.isFinite(startTime)
     ) {
       return;
     }
-    const dur = Math.max(
-      0.004,
-      ev.durationSec * (ev.sustainVelocity === undefined ? 0.96 : 1)
-    );
-    const attack = Math.min(0.008, dur * 0.25);
-    const release = Math.min(0.06, Math.max(0.004, dur * 0.28));
+    const dur = ev.isGrace
+      ? ev.durationSec * 0.72
+      : Math.max(0.004, ev.durationSec * (ev.sustainVelocity === undefined ? 0.96 : 1));
+    const attack = ev.isGrace
+      ? Math.min(0.004, dur * 0.25)
+      : Math.min(0.008, dur * 0.25);
+    const release = ev.isGrace
+      ? Math.max(0, ev.durationSec - dur)
+      : Math.min(0.06, Math.max(0.004, dur * 0.28));
     const stopTime = startTime + dur + release;
     const safeVel = Number.isFinite(ev.velocity) ? Math.max(0.01, Math.min(1, ev.velocity)) : 0.72;
     const peakGain = Math.min(0.32, 0.24 * safeVel);

@@ -90,3 +90,32 @@
 - **硬门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测从 **18 文件 115 tests** 增至 **19 文件 132 tests（132/132 passing）**；`dist-lib/index-*.js` `240.47 kB`（`69.35 kB` gzip）、`dist-lib/audio.js` `14.04 kB`（`4.77 kB` gzip）、`dist-lib/analyze-*.js` `85.10 kB`（`19.04 kB` gzip）、`dist-lib/integrations.js` `0.24 kB`，零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，Preset 13，1280×960，0 console errors，Play/Stop 正常）**：
   - Font 模式（`step_4_shot_1.png`、`step_6_shot_1.png`）与 Standalone Paths 模式（`step_8_shot_1.png`、`step_16_shot_1.png`）：67 个独立 `<path class="notula-glyph">` 全部非空、零 `<text class="notula-glyph">`；圆滑线顺畅包绕内部 `-.`/`--`，大谱表内 `sfz`/`fp` 居间舒展，`r4\fermata` 清晰对称，下方力度 `p`/`sfz` 严格位于 `I`/`ii` 罗马数字之上；`maxWidth = 38` 窄栏折为 4 行零横向溢出（`step_18_shot_1.png`）。
+
+---
+
+## Cycle 4 — Web Audio 实时跟随高亮、`POLY-03` 双归属溯源与 `dist-lib` 压缩闭环
+
+- **时间**：`2026-11-27 01:32 – 02:06 CST`
+- **基线版本**：`031542a`（Cycle 3，19 文件 / 132 tests 全绿）
+- **本地提交**：`feat(cycle-4): AudioContext follow-along playback highlight, unison provenance, and compacted dist-lib`
+
+### 1. Phase A 实证体检 & Phase B 双 AI 辩论要点
+- **Codex 辩论定案**：
+  - **严格遵循 `AGENTS.md` 四层纯函数解耦**：在 `LayoutTree` 图元与 SVG/HAST 输出间引入 `sourceId` / `sourceIds` -> `data-event-id` / `dataEventId`（覆盖 `notehead`、`accidental`、`dot`、`flag`、`stem`、`ledgerLine` 与单音 `graceSlash`），明确豁免共用 `beam`/`tie`/`slur`/`tuplet*`/多音成杠斜线及 `fingering`/`articulation`/`dynamic`/`rest`（含附点休止符的附点）。
+  - **`POLY-03` 跨声部同度合并双归属**：共享符头、变音号、附点与加线携带空格分隔双事件 ID（如 `ev-1 ev-4`），拆开的声部符干各自保持单归属。
+  - **共用时值时钟与非侵入 Class-Only 高亮**：`buildPlaybackTimeline` 输出 `PlaybackVisualSpan` 同步延长音/跨系统延音线/起首倚音前卷并过滤休止符；`NotulaPlayer` 以 `ctx.currentTime - baseStart` 为唯一基准并守卫 50ms lookahead、挂起拒绝/重入及结束态 `activeNodes`；`attachPlaybackHighlight` 仅切换 `.notula-playing` 类，零内联属性改写以无损恢复 `@hl` 教学着色。
+  - **`dist-lib` ES 模块压缩**：`vite.lib.config.ts` 引入 Rollup `transformWithEsbuild` 压缩插件，`dist-lib/index-*.js` 由 `240.47 kB` 降至 `215.28 kB`、`analyze-*.js` 由 `85.10 kB` 降至 `73.99 kB`。
+
+### 2. Phase C 落地与 Swarm 并行协作（Coordinator + 2 个互斥 Worker）
+- **Coordinator**：`vite.lib.config.ts`、`src/layout/{types,staff,stems-chords,grace,polyphony}.ts`、`src/svg/emitter.ts`。
+- **`audio-clock`**：`src/audio/timeline.ts`、`src/audio/player.ts`、新建 `src/audio/highlight.ts`、`src/audio/index.ts`、`tests/audio-timeline.test.ts`。
+- **`ui-spec-sync`**：`playground/style.css`、`playground/main.ts`、`examples/obsidian-plugin/main.ts`（含 `ownerDocument` 多窗口样式注入及 `ResizeObserver` 高亮快照恢复）、新建 `tests/playback-highlight.test.ts`、`spec/13-standalone-audio-ecosystem.md`（新增 `AUD-04`）、`spec/REVIEW_CHECKLIST.md`。
+
+### 3. Phase D 对抗审查、全门禁与真机实拍闭环
+- **Codex 对抗审查闭环**：
+  - **Review #1 (`task-1780`)**：`0 P0 / 4 P1 / 5 P2`（Obsidian 缺失样式表、50ms lookahead 提前触发、`resume()` 拒绝卡死、重入 `play()`、Resize 重绘丢高亮、1024/1 超短倚音下限、`onEnd` 前清 `activeNodes`、中性标注归属、`Download .svg` 一致性）。
+  - **Review #2 (`task-1877`)**：`0 P0 / 0 P1 / 5 P2`（亚纳秒 lookahead、附点休止符附点归属、Obsidian 独立窗口文档样式、末帧清空回调替换防护、默认导出仍含字体）-> 修复后进入终审。
+  - **Codex 终审 (`task-1921`)**：**`0 P0 · 0 P1 · 0 P2 — Verdict PASS`**。
+- **硬门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测增至 **20 文件 143 tests（143/143 passing）**；`dist-lib/index-*.js` `215.28 kB`（`66.69 kB` gzip）、`dist-lib/analyze-*.js` `73.99 kB`（`17.69 kB` gzip）、`dist-lib/audio.js` `18.90 kB`（`6.04 kB` gzip）、`dist-lib/integrations.js` `0.23 kB`，零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，Preset 13 & Preset 9，`454df2de`）**：播放中仅发声类切换 `.notula-playing` 蓝色高亮（连线/奏法/力度保持黑色），点击 Stop 后 `.notula-playing` 清零并无损恢复 `@leading`/`#dc2626` 等教学着色，0 console errors。
+- **主动错峰休眠**：已完成 Cycle 3 & Cycle 4 两轮闭环，提交后清理 Worker 并进入 45 分钟（`2700s`）零消耗防撞墙休眠。

@@ -289,6 +289,19 @@ body {
   margin: 0 0.25em;
 }
 
+.notula-score .notula-playing.notula-notehead,
+.notula-score .notula-playing.notula-flag,
+.notula-score .notula-playing.notula-dot,
+.notula-score .notula-playing.notula-accidental,
+.notula-score .notula-playing.notula-stem,
+.notula-score .notula-playing.notula-ledgerLine {
+  fill: var(--accent) !important;
+}
+
+.notula-score .notula-playing.notula-graceSlash {
+  stroke: var(--accent) !important;
+}
+
 @media (max-width: 900px) {
   .workspace {
     grid-template-columns: 1fr;

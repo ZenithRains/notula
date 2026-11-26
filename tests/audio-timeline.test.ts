@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   analyze,
+  attachPlaybackHighlight,
   buildPlaybackTimeline,
   MAX_PLAYBACK_OCCURRENCES,
   midiToFrequency,
@@ -124,6 +125,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -532,5 +534,780 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(ended).toBe(false);
     expect(player.isPlaying()).toBe(true);
     player.stop();
+  });
+
+  it('builds visualSpans for tied occurrences, partial chord ties, repeats, fermatas, and grace pre-roll', () => {
+    // Tied c'4 ~ c'4-. at 120 BPM: ev-1 [0, 0.5), ev-2 [0.5, 0.75)
+    const tiedTl = buildPlaybackTimeline(analyze(parse("\\clef treble \\time 4/4 c'4 ~ c'4-. r2 |.")), {
+      bpm: 120,
+    });
+    expect(tiedTl.visualSpans).toHaveLength(2);
+    expect(tiedTl.visualSpans[0]).toMatchObject({ eventId: 'ev-1', isGrace: false });
+    expect(tiedTl.visualSpans[0]!.startSec).toBeCloseTo(0, 6);
+    expect(tiedTl.visualSpans[0]!.endSec).toBeCloseTo(0.5, 6);
+    expect(tiedTl.visualSpans[1]).toMatchObject({ eventId: 'ev-2', isGrace: false });
+    expect(tiedTl.visualSpans[1]!.startSec).toBeCloseTo(0.5, 6);
+    expect(tiedTl.visualSpans[1]!.endSec).toBeCloseTo(0.75, 6);
+
+    // 3-note tie chain c'4 ~ c'4 ~ c'4-. -> [0, 0.5), [0.5, 1.0), [1.0, 1.25)
+    const chainTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4 ~ c'4 ~ c'4-. r4 |.")),
+      { bpm: 120 }
+    );
+    expect(chainTl.visualSpans.map((s) => [s.eventId, s.startSec, s.endSec])).toEqual([
+      ['ev-1', 0, 0.5],
+      ['ev-2', 0.5, 1.0],
+      ['ev-3', 1.0, 1.25],
+    ]);
+
+    // Partial chord tie <c' e'>4-. ~ <c' f'>4-. -> union across pitches: ev-1 [0, 0.5), ev-2 [0.5, 0.75)
+    const partialTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c' e'>4-. ~ <c' f'>4-. r2 |.")),
+      { bpm: 120 }
+    );
+    expect(partialTl.visualSpans).toHaveLength(2);
+    expect(partialTl.visualSpans[0]!.startSec).toBeCloseTo(0, 6);
+    expect(partialTl.visualSpans[0]!.endSec).toBeCloseTo(0.5, 6);
+    expect(partialTl.visualSpans[1]!.startSec).toBeCloseTo(0.5, 6);
+    expect(partialTl.visualSpans[1]!.endSec).toBeCloseTo(0.75, 6);
+
+    // Repeats reuse eventId with distinct [startSec, endSec) spans
+    const repTl = buildPlaybackTimeline(analyze(parse("\\clef treble \\time 2/4 |: c'4 d'4-. :|")), {
+      bpm: 120,
+      expandRepeats: true,
+    });
+    expect(repTl.visualSpans).toHaveLength(4);
+    expect(repTl.visualSpans.map((s) => s.eventId)).toEqual(['ev-1', 'ev-2', 'ev-1', 'ev-2']);
+    expect(repTl.visualSpans[0]!.startSec).toBeCloseTo(0, 6);
+    expect(repTl.visualSpans[1]!.endSec).toBeCloseTo(0.75, 6);
+    expect(repTl.visualSpans[2]!.startSec).toBeCloseTo(1.0, 6);
+    expect(repTl.visualSpans[3]!.endSec).toBeCloseTo(1.75, 6);
+
+    // Fermata rest stays visually neutral (not emitted) while advancing subsequent note spans
+    const fermataTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4-.\\fermata r4\\fermata d'2 |.")),
+      { bpm: 120 }
+    );
+    expect(fermataTl.visualSpans).toHaveLength(2);
+    expect(fermataTl.visualSpans[0]!.startSec).toBeCloseTo(0, 6);
+    expect(fermataTl.visualSpans[0]!.endSec).toBeCloseTo(0.75, 6);
+    expect(fermataTl.visualSpans[1]!.startSec).toBeCloseTo(1.5, 6);
+    expect(fermataTl.visualSpans[1]!.endSec).toBeCloseTo(2.5, 6);
+
+    // Rest-only fermata produces empty visualSpans with full duration
+    const restOnlyTl = buildPlaybackTimeline(analyze(parse('r1\\fermata')), { bpm: 120 });
+    expect(restOnlyTl.events).toHaveLength(0);
+    expect(restOnlyTl.visualSpans).toHaveLength(0);
+    expect(restOnlyTl.totalDurationSec).toBeCloseTo(3.0, 6);
+
+    // Opening grace pre-roll shifts visualSpans identically to AudioNoteEvents
+    const graceTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 \\grace { d'16 e'16 } c'4 r2. |.")),
+      { bpm: 120 }
+    );
+    expect(graceTl.visualSpans).toHaveLength(3);
+    expect(graceTl.visualSpans[0]!.isGrace).toBe(true);
+    expect(graceTl.visualSpans[1]!.isGrace).toBe(true);
+    expect(graceTl.visualSpans[2]!.isGrace).toBe(false);
+    expect(graceTl.visualSpans[0]!.startSec).toBeCloseTo(graceTl.events[0]!.startSec, 9);
+    expect(graceTl.visualSpans[0]!.endSec).toBeLessThan(graceTl.visualSpans[1]!.startSec);
+    expect(graceTl.visualSpans[1]!.endSec).toBeLessThan(graceTl.visualSpans[2]!.startSec);
+    expect(graceTl.visualSpans[2]!.startSec).toBeCloseTo(graceTl.events[2]!.startSec, 9);
+  });
+
+  it('keeps 9/1 tuplet and 600 BPM fast grace spans and envelopes strictly within nextStartTime', () => {
+    const fastGraceIr = analyze(
+      parse("\\clef treble \\time 4/4 \\tuplet 9/1 { \\grace { d'32 e'32 } c'32 d'32 e'32 f'32 g'32 a'32 b'32 c''32 d''32 } r2 r4. r16 r32 |.")
+    );
+    const tl = buildPlaybackTimeline(fastGraceIr, { bpm: 600 });
+    const [g1, g2, host] = tl.events;
+    expect(g1!.isGrace).toBe(true);
+    expect(g2!.isGrace).toBe(true);
+    expect(g1!.startSec + g1!.durationSec).toBeLessThanOrEqual(g2!.startSec + 1e-12);
+    expect(g2!.startSec + g2!.durationSec).toBeLessThanOrEqual(host!.startSec + 1e-12);
+
+    const [vg1, vg2, vHost] = tl.visualSpans;
+    expect(vg1!.endSec).toBeGreaterThan(vg1!.startSec);
+    expect(vg1!.endSec).toBeLessThanOrEqual(vg2!.startSec + 1e-12);
+    expect(vg2!.endSec).toBeLessThanOrEqual(vHost!.startSec + 1e-12);
+
+    const oscStarts: number[] = [];
+    const envEnds: number[] = [];
+    class EnvelopeMockCtx {
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      createDynamicsCompressor() {
+        return { threshold: { value: 0 }, ratio: { value: 0 }, connect: vi.fn() };
+      }
+      createGain() {
+        const expRamps: Array<[number, number]> = [];
+        return {
+          gain: {
+            value: 0,
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: (_v: number, t: number) => {
+              expRamps.push([_v, t]);
+              envEnds.push(t);
+            },
+            cancelScheduledValues: vi.fn(),
+            setTargetAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        };
+      }
+      createOscillator() {
+        return {
+          type: 'triangle',
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: (t: number) => oscStarts.push(t),
+          stop: vi.fn(),
+        };
+      }
+      resume() {
+        return Promise.resolve();
+      }
+    }
+
+    vi.stubGlobal('window', { AudioContext: EnvelopeMockCtx });
+    const player = new NotulaPlayer();
+    player.play(fastGraceIr, { bpm: 600, waveform: 'triangle' });
+
+    // For grace 1 and grace 2, final exponentialRamp stopTime <= next note's startTime
+    expect(oscStarts.length).toBeGreaterThanOrEqual(3);
+    expect(envEnds.length).toBeGreaterThanOrEqual(4);
+    expect(envEnds[1]!).toBeLessThanOrEqual(oscStarts[1]! + 1e-12);
+    expect(envEnds[3]!).toBeLessThanOrEqual(oscStarts[2]! + 1e-12);
+    player.stop();
+  });
+
+  it('guards suspended AudioContext, stop() before resume, and suspended rest-only fermatas', async () => {
+    vi.useFakeTimers();
+    let oscCount = 0;
+    let resolveResume!: () => void;
+    let ctxInstance!: SuspendedAudioCtx;
+
+    class SuspendedAudioCtx {
+      state: AudioContextState = 'suspended';
+      currentTime = 2.0;
+      destination = {};
+      constructor() {
+        ctxInstance = this;
+      }
+      createDynamicsCompressor() {
+        return { threshold: { value: 0 }, ratio: { value: 0 }, connect: vi.fn() };
+      }
+      createGain() {
+        return {
+          gain: {
+            value: 0,
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+            cancelScheduledValues: vi.fn(),
+            setTargetAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        };
+      }
+      createBiquadFilter() {
+        return {
+          type: 'lowpass',
+          frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+        };
+      }
+      createOscillator() {
+        oscCount += 1;
+        return {
+          type: 'triangle',
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }
+      resume() {
+        return new Promise<void>((res) => {
+          resolveResume = res;
+        });
+      }
+    }
+
+    vi.stubGlobal('window', { AudioContext: SuspendedAudioCtx });
+    const player = new NotulaPlayer();
+
+    const activeCalls: Array<[readonly string[], number]> = [];
+    const onEventCalls: Array<[readonly string[], number]> = [];
+    let endCount = 0;
+
+    player.play("\\clef treble \\time 4/4 c'4 d'4 r2 |.", {
+      bpm: 120,
+      waveform: 'triangle',
+      onActiveEvents: (ids, elapsed) => activeCalls.push([ids, elapsed]),
+      onEvent: (ids, elapsed) => onEventCalls.push([ids, elapsed]),
+      onEnd: () => {
+        endCount += 1;
+      },
+    });
+
+    // While suspended: nothing scheduled or emitted
+    expect(oscCount).toBe(0);
+    expect(activeCalls).toHaveLength(0);
+    expect(onEventCalls).toHaveLength(0);
+    expect(endCount).toBe(0);
+
+    // Stop before resume resolves -> emits ([], 0) without onEnd, and resume does not resurrect
+    player.stop();
+    expect(activeCalls).toEqual([[[], 0]]);
+    expect(endCount).toBe(0);
+
+    ctxInstance.state = 'running';
+    resolveResume();
+    await Promise.resolve();
+    expect(oscCount).toBe(0);
+    expect(onEventCalls).toHaveLength(0);
+
+    // Suspended rest-only r1\fermata waits for resume before running
+    ctxInstance.state = 'suspended';
+    let restEnded = false;
+    player.play('r1\\fermata', {
+      bpm: 120,
+      onEnd: () => {
+        restEnded = true;
+      },
+    });
+    expect(player.isPlaying()).toBe(true);
+    expect(restEnded).toBe(false);
+    ctxInstance.state = 'running';
+    resolveResume();
+    await Promise.resolve();
+    expect(player.isPlaying()).toBe(true);
+    expect(restEnded).toBe(false);
+
+    ctxInstance.currentTime = 2.05 + 3.0;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(restEnded).toBe(true);
+    expect(player.isPlaying()).toBe(false);
+  });
+
+  it('tracks ctx.currentTime transitions, skips expired spans after dropped frames, and emits stop([], elapsed)', () => {
+    vi.useFakeTimers();
+
+    let ctxInstance!: ClockedAudioCtx;
+    class ClockedAudioCtx {
+      state: AudioContextState = 'running';
+      currentTime = 1.0;
+      destination = {};
+      constructor() {
+        ctxInstance = this;
+      }
+      createDynamicsCompressor() {
+        return { threshold: { value: 0 }, ratio: { value: 0 }, connect: vi.fn() };
+      }
+      createGain() {
+        return {
+          gain: {
+            value: 0,
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+            cancelScheduledValues: vi.fn(),
+            setTargetAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        };
+      }
+      createOscillator() {
+        return {
+          type: 'triangle',
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }
+      resume() {
+        return Promise.resolve();
+      }
+    }
+
+    vi.stubGlobal('window', { AudioContext: ClockedAudioCtx });
+    const player = new NotulaPlayer();
+
+    const activeTransitions: Array<{ ids: readonly string[]; elapsed: number }> = [];
+    const onEventCalls: Array<{ ids: readonly string[]; elapsed: number }> = [];
+    let endCount = 0;
+
+    // 3 quarters at 120 BPM: ev-1 [0, 0.5), ev-2 [0.5, 1.0), ev-3 [1.0, 1.5), totalDurationSec = 2.0
+    player.play("\\clef treble \\time 4/4 c'4 d'4 e'4 r4 |.", {
+      bpm: 120,
+      waveform: 'triangle',
+      onActiveEvents: (ids, elapsed) => activeTransitions.push({ ids, elapsed }),
+      onEvent: (ids, elapsed) => onEventCalls.push({ ids, elapsed }),
+      onEnd: () => {
+        endCount += 1;
+      },
+    });
+
+    // Lookahead window (currentTime = 1.0, baseStart = 1.05 -> elapsed = -0.05): silent before baseStart
+    expect(activeTransitions).toEqual([]);
+    expect(onEventCalls).toEqual([]);
+
+    // At audio onset (baseStart = 1.05 -> elapsed = 0): activates ev-1
+    ctxInstance.currentTime = 1.05;
+    vi.advanceTimersByTime(45);
+    expect(activeTransitions).toEqual([{ ids: ['ev-1'], elapsed: 0 }]);
+    expect(onEventCalls).toEqual([{ ids: ['ev-1'], elapsed: 0 }]);
+
+    // Advance time within ev-1 (baseStart = 1.05 -> elapsed = 0.25): no duplicate transition
+    ctxInstance.currentTime = 1.30;
+    vi.advanceTimersByTime(45);
+    expect(activeTransitions).toHaveLength(1);
+
+    // Dropped frame jumps straight over ev-2 [0.5, 1.0) into ev-3 [1.0, 1.5): skips ev-2 visually
+    ctxInstance.currentTime = 2.20; // elapsed = 1.15
+    vi.advanceTimersByTime(45);
+    expect(activeTransitions).toHaveLength(2);
+    expect(activeTransitions[1]!.ids).toEqual(['ev-3']);
+    expect(activeTransitions[1]!.elapsed).toBeCloseTo(1.15, 6);
+    expect(onEventCalls.map((c) => c.ids)).toEqual([['ev-1'], ['ev-2'], ['ev-3']]);
+
+    // Advance into trailing rest [1.5, 2.0): transitions to []
+    ctxInstance.currentTime = 2.65; // elapsed = 1.60
+    vi.advanceTimersByTime(45);
+    expect(activeTransitions).toHaveLength(3);
+    expect(activeTransitions[2]!.ids).toEqual([]);
+
+    // Reach end (elapsed = 2.0): calls onEnd without redundant []
+    ctxInstance.currentTime = 3.05;
+    vi.advanceTimersByTime(45);
+    expect(activeTransitions).toHaveLength(3);
+    expect(endCount).toBe(1);
+    expect(player.isPlaying()).toBe(false);
+
+    // Mid-playback stop() calls onActiveEvents([], elapsed) without onEnd
+    activeTransitions.length = 0;
+    endCount = 0;
+    ctxInstance.currentTime = 5.0; // baseStart = 5.05
+    player.play("\\clef treble \\time 4/4 c'4 d'4 r2 |.", {
+      bpm: 120,
+      waveform: 'triangle',
+      onActiveEvents: (ids, elapsed) => activeTransitions.push({ ids, elapsed }),
+      onEnd: () => {
+        endCount += 1;
+      },
+    });
+    ctxInstance.currentTime = 5.10; // elapsed = 0.05 -> ev-1 activates
+    vi.advanceTimersByTime(45);
+    expect(activeTransitions).toHaveLength(1);
+    ctxInstance.currentTime = 5.42; // elapsed = 0.37
+    player.stop();
+    expect(activeTransitions).toHaveLength(2);
+    expect(activeTransitions[1]!.ids).toEqual([]);
+    expect(activeTransitions[1]!.elapsed).toBeCloseTo(0.37, 6);
+    expect(endCount).toBe(0);
+  });
+
+  it('attachPlaybackHighlight handles multi-owner unisons, O(delta) classList mutations, and lifecycle', () => {
+    const makeEl = (eventAttr: string | null) => {
+      const classes = new Set<string>();
+      const addCalls: string[] = [];
+      const removeCalls: string[] = [];
+      return {
+        classes,
+        addCalls,
+        removeCalls,
+        el: {
+          getAttribute: (name: string) => (name === 'data-event-id' ? eventAttr : null),
+          classList: {
+            add: (cls: string) => {
+              addCalls.push(cls);
+              classes.add(cls);
+            },
+            remove: (cls: string) => {
+              removeCalls.push(cls);
+              classes.delete(cls);
+            },
+          },
+        } as unknown as Element,
+      };
+    };
+
+    const headUnison = makeEl('ev-1 ev-4');
+    const stemV1 = makeEl('ev-1');
+    const stemV2 = makeEl('ev-4');
+    const nextNote = makeEl('ev-2');
+    const all = [headUnison, stemV1, stemV2, nextNote];
+
+    const fakeRoot = {
+      querySelectorAll: (sel: string) =>
+        sel === '[data-event-id]' ? all.map((x) => x.el) : [],
+    };
+
+    const ctrl = attachPlaybackHighlight(fakeRoot);
+
+    // Activate ev-1: unison head + stemV1 turn on (1 mutation each)
+    ctrl.onActiveEvents(['ev-1'], 0);
+    expect(headUnison.classes.has('notula-playing')).toBe(true);
+    expect(stemV1.classes.has('notula-playing')).toBe(true);
+    expect(stemV2.classes.has('notula-playing')).toBe(false);
+    expect(headUnison.addCalls).toEqual(['notula-playing']);
+
+    // Activate both ev-1 and ev-4: unison head stays active with 0 extra addCalls; only stemV2 toggles
+    ctrl.onActiveEvents(['ev-1', 'ev-4'], 0.05);
+    expect(headUnison.addCalls).toHaveLength(1);
+    expect(headUnison.removeCalls).toHaveLength(0);
+    expect(stemV1.addCalls).toHaveLength(1);
+    expect(stemV2.classes.has('notula-playing')).toBe(true);
+    expect(stemV2.addCalls).toEqual(['notula-playing']);
+
+    // Only ev-4 active: unison head remains highlighted with 0 mutations; stemV1 removes
+    ctrl.update(['ev-4']);
+    expect(headUnison.classes.has('notula-playing')).toBe(true);
+    expect(headUnison.removeCalls).toHaveLength(0);
+    expect(stemV1.classes.has('notula-playing')).toBe(false);
+    expect(stemV1.removeCalls).toEqual(['notula-playing']);
+
+    // Idempotent repeated update causes 0 classList mutations
+    ctrl.update(['ev-4']);
+    expect(headUnison.addCalls).toHaveLength(1);
+    expect(stemV2.addCalls).toHaveLength(1);
+    expect(stemV2.removeCalls).toHaveLength(0);
+
+    // Clear removes remaining active classes; dispose detaches controller
+    ctrl.onEvent(['ev-2'], 0.5);
+    expect(nextNote.classes.has('notula-playing')).toBe(true);
+    ctrl.clear();
+    expect(nextNote.classes.has('notula-playing')).toBe(false);
+
+    ctrl.onActiveEvents(['ev-1'], 0);
+    expect(headUnison.classes.has('notula-playing')).toBe(true);
+    ctrl.dispose();
+    expect(headUnison.classes.has('notula-playing')).toBe(false);
+    ctrl.update(['ev-1']);
+    expect(headUnison.classes.has('notula-playing')).toBe(false);
+
+    // Custom className option
+    const custom = attachPlaybackHighlight(fakeRoot, { className: 'is-active' });
+    custom.onActiveEvents(['ev-2'], 0);
+    expect(nextNote.classes.has('is-active')).toBe(true);
+    custom.onEnd();
+    expect(nextNote.classes.has('is-active')).toBe(false);
+  });
+
+  it('aborts cleanly on rejected or still-suspended resume(), guards reentrant play(), keeps 1024/1 grace envelope inside budget, and preserves activeNodes during onEnd()', async () => {
+    vi.useFakeTimers();
+
+    // 1. Rejected resume() + non-running resolved resume()
+    let rejectResume!: (err: Error) => void;
+    let resolveSuspendedResume!: () => void;
+    let mode: 'reject' | 'still-suspended' | 'running' = 'reject';
+    const createdOscs: Array<{ startedAt: number; stopCalls: number[]; expEnds: number[] }> = [];
+
+    class EdgeAudioCtx {
+      state: AudioContextState = 'suspended';
+      currentTime = 1.0;
+      destination = {};
+      createDynamicsCompressor() {
+        return { threshold: { value: 0 }, ratio: { value: 0 }, connect: vi.fn() };
+      }
+      createGain() {
+        const expEnds: number[] = [];
+        return {
+          gain: {
+            value: 0,
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: (_v: number, t: number) => expEnds.push(t),
+            cancelScheduledValues: vi.fn(),
+            setTargetAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          _expEnds: expEnds,
+        };
+      }
+      createOscillator() {
+        const rec = { startedAt: -1, stopCalls: [] as number[], expEnds: [] as number[] };
+        createdOscs.push(rec);
+        return {
+          type: 'triangle',
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: (t: number) => {
+            rec.startedAt = t;
+          },
+          stop: (t: number) => {
+            rec.stopCalls.push(t);
+          },
+        };
+      }
+      resume() {
+        if (mode === 'reject') {
+          return new Promise<void>((_res, rej) => {
+            rejectResume = rej;
+          });
+        }
+        if (mode === 'still-suspended') {
+          return new Promise<void>((res) => {
+            resolveSuspendedResume = res;
+          });
+        }
+        this.state = 'running';
+        return Promise.resolve();
+      }
+    }
+
+    vi.stubGlobal('window', { AudioContext: EdgeAudioCtx });
+    const player = new NotulaPlayer();
+
+    let rejectActive: readonly string[] | null = null;
+    let rejectEnded = 0;
+    player.play("c'4", {
+      bpm: 120,
+      waveform: 'triangle',
+      onActiveEvents: (ids) => {
+        rejectActive = ids;
+      },
+      onEnd: () => {
+        rejectEnded += 1;
+      },
+    });
+    expect(player.isPlaying()).toBe(true);
+    rejectResume(new Error('AudioContext blocked'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(player.isPlaying()).toBe(false);
+    expect(rejectActive).toEqual([]);
+    expect(rejectEnded).toBe(1);
+
+    mode = 'still-suspended';
+    let stuckEnded = 0;
+    player.play("c'4", {
+      bpm: 120,
+      waveform: 'triangle',
+      onEnd: () => {
+        stuckEnded += 1;
+      },
+    });
+    expect(player.isPlaying()).toBe(true);
+    resolveSuspendedResume();
+    await Promise.resolve();
+    expect(player.isPlaying()).toBe(false);
+    expect(stuckEnded).toBe(1);
+
+    // 1b. Replacement started inside abortUnstartedSession's onActiveEvents([], 0) is not stopped by stale onEnd
+    mode = 'reject';
+    let abortReplacementStarted = false;
+    let staleAbortEndCalls = 0;
+    let runningChildEndCalls = 0;
+    let capturedAbortCtx!: EdgeAudioCtx;
+    class CaptureAbortCtx extends EdgeAudioCtx {
+      constructor() {
+        super();
+        capturedAbortCtx = this;
+      }
+    }
+    vi.stubGlobal('window', { AudioContext: CaptureAbortCtx });
+    const abortPlayer = new NotulaPlayer();
+    abortPlayer.play("c'4", {
+      bpm: 120,
+      waveform: 'triangle',
+      onActiveEvents: (ids) => {
+        if (ids.length === 0 && !abortReplacementStarted) {
+          abortReplacementStarted = true;
+          capturedAbortCtx.state = 'running';
+          abortPlayer.play("d'4", {
+            bpm: 120,
+            waveform: 'triangle',
+            onEnd: () => {
+              runningChildEndCalls += 1;
+            },
+          });
+        }
+      },
+      onEnd: () => {
+        staleAbortEndCalls += 1;
+        abortPlayer.stop();
+      },
+    });
+    rejectResume(new Error('rejected'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(abortReplacementStarted).toBe(true);
+    expect(staleAbortEndCalls).toBe(0);
+    expect(runningChildEndCalls).toBe(0);
+    expect(abortPlayer.isPlaying()).toBe(true);
+    abortPlayer.stop();
+    vi.stubGlobal('window', { AudioContext: EdgeAudioCtx });
+
+    // 2. Reentrant play(E) triggered inside play(G)'s stop() stops E's oscillators and leaves only G active
+    class RunningEdgeCtx extends EdgeAudioCtx {
+      override state: AudioContextState = 'running';
+    }
+    vi.stubGlobal('window', { AudioContext: RunningEdgeCtx });
+    const reentrantPlayer = new NotulaPlayer();
+    createdOscs.length = 0;
+    let reentered = false;
+    const gEvents: string[][] = [];
+    reentrantPlayer.play("c'4", {
+      bpm: 120,
+      waveform: 'triangle',
+      onActiveEvents: (ids) => {
+        if (ids.length === 0 && !reentered) {
+          reentered = true;
+          reentrantPlayer.play("e'4", { bpm: 120, waveform: 'triangle' });
+        }
+      },
+    });
+    expect(createdOscs).toHaveLength(1);
+    const eOscStartIdx = createdOscs.length;
+    reentrantPlayer.play("g'4", {
+      bpm: 120,
+      waveform: 'triangle',
+      onActiveEvents: (ids) => gEvents.push([...ids]),
+    });
+    // index 1 = reentrant E oscillator (stopped via stopInternal(false)), index 2 = outer G oscillator
+    expect(reentered).toBe(true);
+    expect(createdOscs.length).toBe(eOscStartIdx + 2);
+    expect(createdOscs[eOscStartIdx]!.stopCalls).toHaveLength(2); // initial stop + forced stopInternal(false)
+    expect(createdOscs[eOscStartIdx + 1]!.stopCalls).toHaveLength(1); // only scheduled end stop
+    expect(reentrantPlayer.isPlaying()).toBe(true);
+    reentrantPlayer.stop();
+
+    // 3. Sub-microsecond 1024/1 tuplet grace envelope has zero 1e-6 floor overrun
+    const ultraFastIr = analyze(
+      parse("\\clef treble \\cadenzaOn \\tuplet 1024/1 { \\grace { d'32 e'32 f'32 g'32 } c'32 } c'4")
+    );
+    const ultraTl = buildPlaybackTimeline(ultraFastIr, { bpm: 600 });
+    expect(ultraTl.events.length).toBeGreaterThanOrEqual(5);
+    const envStopTimes: number[] = [];
+    const oscOnsets: number[] = [];
+    class UltraCtx extends EdgeAudioCtx {
+      override state: AudioContextState = 'running';
+      override createGain() {
+        const g = super.createGain();
+        return {
+          ...g,
+          gain: {
+            ...g.gain,
+            exponentialRampToValueAtTime: (_v: number, t: number) => envStopTimes.push(t),
+          },
+        };
+      }
+      override createOscillator() {
+        const osc = super.createOscillator();
+        return {
+          ...osc,
+          start: (t: number) => oscOnsets.push(t),
+        };
+      }
+    }
+    vi.stubGlobal('window', { AudioContext: UltraCtx });
+    const ultraPlayer = new NotulaPlayer();
+    ultraPlayer.play(ultraFastIr, { bpm: 600, waveform: 'triangle' });
+    // Each grace note emits 2 exponentialRamp calls (sustain drop + final release at index 2*i + 1)
+    for (let i = 0; i < 4; i++) {
+      expect(envStopTimes[2 * i + 1]!).toBeLessThanOrEqual(oscOnsets[i + 1]! + 1e-12);
+    }
+    ultraPlayer.stop();
+
+    // 4. Calling stop() inside onEnd() still stops activeNodes in envelope release
+    createdOscs.length = 0;
+    let fpCtx!: FpCtx;
+    class FpCtx extends EdgeAudioCtx {
+      override state: AudioContextState = 'running';
+      constructor() {
+        super();
+        fpCtx = this;
+      }
+      override createOscillator() {
+        const rec = { startedAt: -1, stopCalls: [] as number[], expEnds: [] as number[] };
+        createdOscs.push(rec);
+        return {
+          type: 'triangle',
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: (t: number) => {
+            rec.startedAt = t;
+          },
+          stop: (t: number) => {
+            rec.stopCalls.push(t);
+          },
+        };
+      }
+    }
+    vi.stubGlobal('window', { AudioContext: FpCtx });
+    const fpPlayer = new NotulaPlayer();
+    fpPlayer.play("\\clef treble c'4\\fp", {
+      bpm: 120,
+      waveform: 'triangle',
+      onEnd: () => {
+        fpPlayer.stop();
+      },
+    });
+    expect(createdOscs).toHaveLength(1);
+    expect(createdOscs[0]!.stopCalls).toHaveLength(1);
+    fpCtx.currentTime = 1.05 + 0.5;
+    await vi.advanceTimersByTimeAsync(45);
+    expect(createdOscs[0]!.stopCalls).toHaveLength(2);
+
+    // 5. Sub-nanosecond negative lookahead (baseStart - 0.5e-9) still stays silent, and replacement in final onActiveEvents([]) is not stopped by outgoing onEnd
+    createdOscs.length = 0;
+    let repCtx!: FpCtx;
+    class RepCtx extends FpCtx {
+      constructor() {
+        super();
+        repCtx = this;
+      }
+    }
+    vi.stubGlobal('window', { AudioContext: RepCtx });
+    const repPlayer = new NotulaPlayer();
+    let initialActiveCount = 0;
+    let initialEndCalls = 0;
+    let swapped = false;
+    let replacementEndCalls = 0;
+
+    repPlayer.play("\\clef treble c'4", {
+      bpm: 120,
+      waveform: 'triangle',
+      onEvent: () => {
+        initialActiveCount += 1;
+      },
+      onActiveEvents: (ids) => {
+        if (ids.length === 0 && !swapped) {
+          swapped = true;
+          repPlayer.play("\\clef treble d'4", {
+            bpm: 120,
+            waveform: 'triangle',
+            onEnd: () => {
+              replacementEndCalls += 1;
+            },
+          });
+        }
+      },
+      onEnd: () => {
+        initialEndCalls += 1;
+        repPlayer.stop();
+      },
+    });
+    // At baseStart - 0.5e-9 (currentTime = 1.05 - 0.5e-9): still pre-start -> 0 onEvent calls
+    repCtx.currentTime = 1.05 - 0.5e-9;
+    await vi.advanceTimersByTimeAsync(45);
+    expect(initialActiveCount).toBe(0);
+
+    // At currentTime = 1.05 -> ev-1 active, then jump to 1.55 -> final onActiveEvents([]) swaps in d'4
+    repCtx.currentTime = 1.05;
+    await vi.advanceTimersByTimeAsync(45);
+    expect(initialActiveCount).toBe(1);
+    repCtx.currentTime = 1.55;
+    await vi.advanceTimersByTimeAsync(45);
+    expect(swapped).toBe(true);
+    expect(initialEndCalls).toBe(0);
+    expect(replacementEndCalls).toBe(0);
+    expect(repPlayer.isPlaying()).toBe(true);
+    repPlayer.stop();
   });
 });

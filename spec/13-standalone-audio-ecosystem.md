@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎（`AUD-01`–`AUD-03`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎与实时跟随高亮（`AUD-01`–`AUD-04`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -98,6 +98,32 @@
   - `ppp..fff` 严格单调递增；`\sfz` 后接无标记音符恢复此前 `steadyVel`；`\fp` 后接无标记音符稳定为 `0.46`；`|: c'2 d'2 | e'2 f'2\f :|` 第二遍 `c'2` 力度为 `0.72`。
   - 120 BPM 下 `c'2\fermata d'2` 配下方 `c4 d4 e4 f4` 时，下方音符 `startSec` 精确为 `[0, 0.5, 1.5, 2.0]`。
   - 600 BPM 下 `c'32-.` 产出 `durationSec === 0.00625 s`（`< 0.03 s` 且 `>= 0.004 s`）。
+
+---
+
+## AUD-04：`AudioContext` 时钟实时试听高亮与 DOM/HAST 音符溯源契约
+- **置信度**：`[STANDARD]`
+- **规则出处**：Web Audio `AudioContext.currentTime` 时钟同步语义、`POLY-03` 同度合并契约与非侵入式 CSS 类状态管理。
+- **数学定义与接口契约**：
+  1. **布局溯源注入（`sourceId` / `sourceIds` -> `data-event-id` / `dataEventId`）**：
+     - 发声元素及其归属事件图形（`notehead`、`flag`、`dot`、`accidental`、`stem`、`ledgerLine` 以及**单音短倚音斜线** `graceSlash`）携带归属事件 ID（`sourceId` / `sourceIds`）。
+     - `emitSvg` / `emitSvgHast` 通过 `applyEventIdAttr` 将去重非空 ID 以空格分隔写入 `data-event-id`（覆盖 Font `<text>`、Standalone `<path>`、`stem`/`ledgerLine` `<rect>` 与单音 `graceSlash` `<line>`），并在 `SVG_ATTR_TO_HAST` 中映射为 `dataEventId`。
+     - **跨声部同度合并双归属（`POLY-03`）**：合并为单符头的同度音由 `v1` 承载 `sourceIds = [v1.event.id, v2.event.id]`（输出如 `data-event-id="ev-1 ev-4"`）作用于共享 `notehead`、`accidental`、`ledgerLine` 与 `dot`，而两个声部各自保留独立单归属的 `stem`（`ev-1` 与 `ev-4`）与 `flag`。
+     - **中性与共享图形豁免**：共用的 `beam`（`<polygon>`）、`tie` / `slur`（`<path>`）、`tupletBracket` / `tupletDigit`、多音成杠短倚音斜线（`graceSlash`）、奏法/力度/指法/休止符（`articulation`、`dynamic`、`fingering`、`rest`）与文本标注**绝不输出** `data-event-id`。
+  2. **视觉时间跨度（`PlaybackVisualSpan` & `PlaybackTimeline.visualSpans`）**：
+     - `buildPlaybackTimeline` 额外输出 `visualSpans: readonly PlaybackVisualSpan[]`（含 `{ eventId, startSec, endSec }`），准确涵盖延音线合并跨度、共用延长音时钟保持（`AUD-03`）与起首倚音前置平移。
+  3. **`AudioContext` 时钟驱动回调（`AudioPlayerOptions.onActiveEvents`）**：
+     - `NotulaPlayer` 新增 `onActiveEvents?: (activeEventIds: readonly string[], elapsedSec: number) => void`（保留 `onEvent` 兼容）；
+     - 播放期间以 `ctx.currentTime - baseStart` 为唯一时钟基准，借助 `requestAnimationFrame`（无宿主 `rAF` 时安全降级）比对 `visualSpans` 集合变化并仅在激活事件集合改变时回调 `onActiveEvents(activeIds, elapsedSec)`，在 `stop()` 与播放结束时清理调度并复位高亮。
+  4. **Class-Only 高亮控制器（`attachPlaybackHighlight`）**：
+     - 从 `notula` 与 `notula/audio` 统一导出 `attachPlaybackHighlight(root, options?) -> PlaybackHighlightController { update, onActiveEvents, onEvent, onEnd, clear, dispose }`；
+     - 扫描 `root` 下带 `data-event-id` 的元素按空格分词建立多归属索引；切换激活状态时**仅增删 `.notula-playing` CSS 类**，严禁改写元素内联 `fill` / `stroke` 属性，从而在清除 `.notula-playing` 后无损恢复 `@hl` 教学着色；
+     - 宿主样式仅匹配发声类选择器：`.notula-score .notula-playing.notula-{notehead,flag,dot,accidental,stem,ledgerLine}`（`fill: var(--accent) !important`）与 `.notula-score .notula-playing.notula-graceSlash`（`stroke: var(--accent) !important`）；
+     - Playground `Copy SVG` 读取编译缓存 `lastCompiledRes.svg`，`Download .svg` 导出零字体纯函数 `standalone: true` SVG（二者均**禁止读取预览 DOM 的 `innerHTML`**），杜绝瞬态 `.notula-playing` 类污染导出产物；Obsidian 插件维护 `activeBlock` 单例与 `stopActiveBlock()` 保证多块互斥播放、多窗口宿主文档样式注入及 `ResizeObserver`/卸载安全清理。
+- **可测不变量（Invariants）**：
+  - Font SVG（`<text>`）、Standalone Paths SVG（`<path>`）、HAST（`dataEventId`）、`stem`/`ledgerLine`（`<rect>`）及单音 `graceSlash`（`<line>`）均携带准确 `data-event-id`；`beam`、`tie`、`slur`、`tupletBracket`、`tupletDigit` 及多音成杠 `graceSlash` 均不携带 `data-event-id`。
+  - `<< { c'4-. r4 r2 } \\ { c'4 r4 r2 } >>` 的合并符头及加线输出 `data-event-id="ev-1 ev-4"`，而两声部各自符干仅分别携带 `ev-1` 与 `ev-4`。
+  - 多块同时交互时点击新块 Play 立即停止旧块、将旧块按钮重置为 `'Play'` 并清除其高亮。
 
 ---
 

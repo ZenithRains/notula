@@ -288,7 +288,8 @@ export function buildLedgerLines(
   heads: readonly PositionedHead[],
   metrics: SmuflMetrics,
   color?: string,
-  highlightTag?: string
+  highlightTag?: string,
+  sourceId?: string
 ): LineShape[] {
   if (heads.length === 0) return [];
   const ext = metrics.engravingDefaults.legerLineExtension;
@@ -325,6 +326,7 @@ export function buildLedgerLines(
           role: 'ledgerLine',
           color,
           highlightTag,
+          sourceId,
         });
       }
     }
@@ -353,6 +355,7 @@ export function buildLedgerLines(
           role: 'ledgerLine',
           color,
           highlightTag,
+          sourceId,
         });
       }
     }

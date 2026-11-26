@@ -195,3 +195,18 @@ Cycle 3 聚焦奏法记号（`staccato`、`tenuto`、`accent`、`marcato`、`fer
    - **全谱共用延长音时钟**：按展开出现 `occIdx` 收集全谱表全声部（含休止符）的 `fermata`，在事件有理释放时刻正前方插入 `+0.5 * eventWrittenDurSec`（同点取 `max`、异点累加），同步映射全部小节与音符起止时刻；`fermata` 覆盖本段缩短门控。
    - **起首倚音前置**：不将 `gStart` 硬夹紧于 `0`，若有倚音 `< 0 s` 则整体前移 `-minRawStart`，确保多音开首倚音顺序正确且大谱表首拍对齐。
    - **时序切片与反复恢复**：遍历 `rest` 与 `spacer` 更新分谱表 `steadyVel`（`ppp: 0.24..fff: 1.00`、`sfz` 不改稳态、`fp` 输出 `sustainVelocity = 0.46` 并更新后续稳态为 `p`），反复回跳恢复入口保存的力度状态；延音线链首段决定加力、末段决定门控，时长地板降为 `0.004 s` 并由 `NotulaPlayer` 按实际 `durationSec` 自适应比例包络与 `fp` 二段衰减。
+
+---
+
+## 11. Codex Audit Pass #7 (Cycle 4 Debate) 已收敛设计不变量
+
+Cycle 4 聚焦试听实时跟随高亮（`AUD-04`）、跨声部同度合并溯源、`AudioContext` 时钟同步与双宿主（Playground / Obsidian）隔离：
+
+1. **发声元素溯源与同度合并双归属（`AUD-04` / `POLY-03`）**：
+   - `emitter.ts` 为 `notehead`、`flag`、`dot`、`accidental`、`stem`、`ledgerLine` 及单音 `graceSlash` 输出 `data-event-id`（HAST 映射为 `dataEventId`），严格豁免共享 `beam`、`tie`、`slur`、`tupletBracket`、`tupletDigit` 与多音成杠 `graceSlash`；
+   - 同度合并符头（`POLY-03`）通过 `sourceIds` 输出空格分隔双 ID（`data-event-id="ev-1 ev-4"`），同时保持各声部 `stem` 与 `flag` 独立单归属，防止联动误亮对位声部的休息符干。
+2. **`AudioContext` 时钟驱动与 Class-Only 无损高亮（`AUD-04`）**：
+   - `buildPlaybackTimeline` 产出 `visualSpans`，`NotulaPlayer` 基于 `ctx.currentTime` 驱动去重 `onActiveEvents(activeIds, elapsedSec)`，替代易漂移的 `setTimeout`；
+   - `attachPlaybackHighlight`（导出自 `notula` 与 `notula/audio`）仅切换 `.notula-playing` 类名而不覆写 `@hl` 内联 `fill`/`stroke`，Playground 复制/下载读取 `lastCompiledRes.svg` 防止瞬态类泄漏，Obsidian 插件通过 `activeBlock` 与 `stopActiveBlock()` 确保多块互斥播放及重排/卸载资源释放。
+3. **产物压缩与入口闭包隔离**：
+   - `vite.lib.config.ts` 保持多入口压缩构建与 `dist-lib/audio.js`（含 `highlight.ts`）零排版/字形路径闭包隔离。

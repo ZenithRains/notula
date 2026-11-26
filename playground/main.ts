@@ -1,4 +1,12 @@
-import { BRAVURA_METRICS, NotulaPlayer, compile, compileMicro, renderToString } from '../src/index.js';
+import {
+  BRAVURA_METRICS,
+  NotulaPlayer,
+  attachPlaybackHighlight,
+  compile,
+  compileMicro,
+  renderToString,
+  type PlaybackHighlightController,
+} from '../src/index.js';
 
 interface Preset {
   readonly label: string;
@@ -181,10 +189,12 @@ metricsBadge.textContent = `${BRAVURA_METRICS.fontName} ${BRAVURA_METRICS.fontVe
 let activePresetIndex = 0;
 let lastStaffDsl = PRESETS[0]!.code;
 const player = new NotulaPlayer();
+let activeHighlight: PlaybackHighlightController | null = null;
 let lastCompiledRes = compile(PRESETS[0]!.code, {});
 
 function stopPlaybackUi(): void {
   player.stop();
+  activeHighlight?.clear();
   playBtn.textContent = '▶ Play';
   playBtn.classList.remove('playing');
 }
@@ -252,6 +262,8 @@ function renderPresets(): void {
 
 function updateScore(): void {
   stopPlaybackUi();
+  activeHighlight?.dispose();
+  activeHighlight = null;
   const mode = modeSelect.value as 'display' | 'compact' | 'micro';
   const pxPerSp = Number(zoomRange.value) || 12;
   const standalone = standaloneToggle.checked;
@@ -280,6 +292,7 @@ function updateScore(): void {
     layoutStats.textContent = `mode: micro${standalone ? ' · paths' : ''} · width: ${micro.widthEm.toFixed(3)} em · height: ${micro.heightEm.toFixed(3)} em`;
   } else {
     previewStage.innerHTML = res.svg;
+    activeHighlight = attachPlaybackHighlight(previewStage);
     const sysCount = res.layout.systems?.length ?? 1;
     const sysText = sysCount > 1 ? ` · systems: ${sysCount}` : '';
     const pathText = standalone ? ' · paths' : '';
@@ -361,9 +374,10 @@ playBtn.addEventListener('click', () => {
   playBtn.classList.add('playing');
   player.play(lastCompiledRes.ir, {
     bpm,
+    onActiveEvents: (ids, elapsedSec) => activeHighlight?.onActiveEvents(ids, elapsedSec),
     onEnd: () => {
-      playBtn.textContent = '▶ Play';
-      playBtn.classList.remove('playing');
+      activeHighlight?.clear();
+      stopPlaybackUi();
     },
   });
 });
@@ -377,13 +391,17 @@ downloadSvgBtn.addEventListener('click', () => {
     mode === 'display' && !wrapToggle.checked && justifyToggle.checked
       ? Number(targetWidthInput.value)
       : undefined;
-  const standaloneSvg = renderToString(dslInput.value, {
-    mode,
-    pxPerSp,
-    standalone: true,
-    targetWidth,
-    maxWidth,
-  });
+  const standaloneSvg =
+    standaloneToggle.checked && !debugToggle.checked
+      ? lastCompiledRes.svg
+      : renderToString(dslInput.value, {
+          mode,
+          pxPerSp,
+          standalone: true,
+          debug: false,
+          targetWidth,
+          maxWidth,
+        });
   const blob = new Blob([standaloneSvg], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -394,7 +412,7 @@ downloadSvgBtn.addEventListener('click', () => {
 });
 
 copySvgBtn.addEventListener('click', async () => {
-  const svg = previewStage.innerHTML;
+  const svg = lastCompiledRes.svg;
   await navigator.clipboard.writeText(svg);
   const orig = copySvgBtn.textContent;
   copySvgBtn.textContent = 'Copied!';

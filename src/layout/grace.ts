@@ -34,7 +34,11 @@ function flagUpForBaseDen(baseDen: BaseDurationDen): SmuflGlyphName | null {
   return null;
 }
 
-function buildScaledLedgers(heads: readonly PositionedHead[], metrics: SmuflMetrics): LineShape[] {
+function buildScaledLedgers(
+  heads: readonly PositionedHead[],
+  metrics: SmuflMetrics,
+  sourceId?: string
+): LineShape[] {
   if (heads.length === 0) return [];
   const ext = metrics.engravingDefaults.legerLineExtension * GRACE_CONSTANTS.scale;
   const thickness = metrics.engravingDefaults.legerLineThickness * GRACE_CONSTANTS.scale;
@@ -67,6 +71,7 @@ function buildScaledLedgers(heads: readonly PositionedHead[], metrics: SmuflMetr
           y2: s * 0.5,
           thickness,
           role: 'ledgerLine',
+          sourceId,
         });
       }
     }
@@ -92,6 +97,7 @@ function buildScaledLedgers(heads: readonly PositionedHead[], metrics: SmuflMetr
           y2: s * 0.5,
           thickness,
           role: 'ledgerLine',
+          sourceId,
         });
       }
     }
@@ -158,7 +164,7 @@ export function layoutGracePrefix(
       return { staffStep: n.step, dx, y, glyph };
     });
 
-    const ledgers = buildScaledLedgers(heads, metrics);
+    const ledgers = buildScaledLedgers(heads, metrics, ev.id);
     const accs = layoutChordAccidentals(sorted, heads, ledgers, metrics, ev.id, sc);
 
     const upAnchor = headM.anchors?.stemUpSE ?? [headM.width, 0.168];
@@ -196,6 +202,7 @@ export function layoutGracePrefix(
               y2: fy + ne[1] * sc,
               thickness: GRACE_CONSTANTS.slashThickness,
               role: 'graceSlash',
+              sourceId: ev.id,
             };
           }
         }
@@ -209,6 +216,7 @@ export function layoutGracePrefix(
         y2: actualEndY,
         thickness: stemT,
         role: 'stem',
+        sourceId: ev.id,
       };
 
       // GRC-03 fallback diagonal slash for 16th/32nd/quarter acciaccatura
@@ -222,6 +230,7 @@ export function layoutGracePrefix(
           y2: cy + 0.55 * sc,
           thickness: GRACE_CONSTANTS.slashThickness,
           role: 'graceSlash',
+          sourceId: ev.id,
         };
       }
     }
@@ -338,6 +347,7 @@ export function layoutGracePrefix(
         y2: topY - clip,
         thickness: stemT,
         role: 'stem',
+        sourceId: gc.ev.id,
       });
     }
 
