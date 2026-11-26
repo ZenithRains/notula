@@ -1310,4 +1310,317 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(repPlayer.isPlaying()).toBe(true);
     repPlayer.stop();
   });
+
+  it('AUD-05: builds continuous gainContour across tied notes, fermatas, bare \\!, repeats, sfz/fp, and pre-roll grace notes', () => {
+    // 1. Tied pitch spanning \p \< ... \f: 1 oscillator attack + continuous contourGain automation
+    const tiedSwellIr = analyze(parse("\\clef treble \\time 4/4 c'2\\p\\< ~ c'4 d'4\\f |."));
+    const tiedSwellTl = buildPlaybackTimeline(tiedSwellIr, { bpm: 120 });
+    expect(tiedSwellTl.events).toHaveLength(2);
+    const tiedC = tiedSwellTl.events[0]!;
+    const endD = tiedSwellTl.events[1]!;
+    // At 120 BPM: c'2~c'4 = 1.5s [0, 1.5), d'4 = 0.5s [1.5, 2.0); hairpin [0, 1.5] maps 0.46 -> 0.84
+    expect(tiedC.startSec).toBeCloseTo(0, 6);
+    expect(tiedC.durationSec).toBeCloseTo(1.5, 6);
+    expect(tiedC.velocity).toBeCloseTo(0.46, 6);
+    expect(tiedC.gainContour).toBeDefined();
+    expect(tiedC.gainContour![0]).toEqual({ offsetSec: 0, multiplier: 1 });
+    expect(tiedC.gainContour![tiedC.gainContour!.length - 1]!.offsetSec).toBeCloseTo(1.5, 6);
+    expect(tiedC.gainContour![tiedC.gainContour!.length - 1]!.multiplier).toBeCloseTo(
+      0.84 / 0.46,
+      6
+    );
+    expect(endD.velocity).toBeCloseTo(0.84, 6);
+    expect(endD.gainContour).toBeUndefined();
+
+    // Multi-segment tied swell (\p \< ... \f \> ... \pp) carries intermediate knot timestamps
+    const multiSegIr = analyze(
+      parse("\\clef treble \\time 4/4 c'2\\p\\< ~ c'4\\f\\> ~ c'4 d'4\\pp r2. |.")
+    );
+    const multiSegTl = buildPlaybackTimeline(multiSegIr, { bpm: 120 });
+    const multiC = multiSegTl.events[0]!;
+    expect(multiC.durationSec).toBeCloseTo(2.0, 6);
+    expect(multiC.gainContour).toBeDefined();
+    expect(multiC.gainContour!.length).toBeGreaterThanOrEqual(3);
+    expect(multiC.gainContour![0]).toEqual({ offsetSec: 0, multiplier: 1 });
+    const knotAt1 = multiC.gainContour!.find((p) => Math.abs(p.offsetSec - 1.0) < 1e-6);
+    expect(knotAt1).toBeDefined();
+    expect(knotAt1!.multiplier).toBeCloseTo(0.84 / 0.46, 6);
+    const endPt = multiC.gainContour![multiC.gainContour!.length - 1]!;
+    expect(endPt.offsetSec).toBeCloseTo(2.0, 6);
+    expect(endPt.multiplier).toBeCloseTo(0.34 / 0.46, 6);
+
+    // Player schedules exactly 1 oscillator attack (for triangle) + 1 contourGain series modulation
+    const contourRamps: Array<{
+      setVal: Array<[number, number]>;
+      linRamp: Array<[number, number]>;
+      connectedToDest: boolean;
+    }> = [];
+    let oscCount = 0;
+    class ContourMockCtx {
+      state = 'running';
+      currentTime = 0;
+      destination = { _isDest: true };
+      createDynamicsCompressor() {
+        return { threshold: { value: 0 }, ratio: { value: 0 }, connect: vi.fn() };
+      }
+      createGain() {
+        const setVal: Array<[number, number]> = [];
+        const linRamp: Array<[number, number]> = [];
+        const rec = { setVal, linRamp, connectedToDest: false };
+        const node = {
+          gain: {
+            value: 0,
+            setValueAtTime: (v: number, t: number) => setVal.push([v, t]),
+            linearRampToValueAtTime: (v: number, t: number) => linRamp.push([v, t]),
+            exponentialRampToValueAtTime: vi.fn(),
+            cancelScheduledValues: vi.fn(),
+            setTargetAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          _rec: rec,
+        };
+        contourRamps.push(rec);
+        return node;
+      }
+      createOscillator() {
+        oscCount += 1;
+        return {
+          type: 'triangle',
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }
+      resume() {
+        return Promise.resolve();
+      }
+    }
+    vi.stubGlobal('window', { AudioContext: ContourMockCtx });
+    const player = new NotulaPlayer();
+    player.play(multiSegIr, { bpm: 120, waveform: 'triangle' });
+    // 2 notes total: multiC (1 env + 1 contourGain) + d'4 (1 env), plus 1 masterGain = 4 gain nodes
+    expect(oscCount).toBe(2);
+    expect(contourRamps).toHaveLength(4);
+    const contourNodeRec = contourRamps[2]!; // masterGain[0], multiC env[1], multiC contourGain[2], d' env[3]
+    expect(contourNodeRec.setVal[0]![0]).toBeCloseTo(1.0, 6);
+    expect(contourNodeRec.setVal[0]![1]).toBeCloseTo(0.05, 6);
+    expect(contourNodeRec.linRamp.length).toBeGreaterThanOrEqual(2);
+    expect(contourNodeRec.linRamp[0]![0]).toBeCloseTo(0.84 / 0.46, 6);
+    expect(contourNodeRec.linRamp[0]![1]).toBeCloseTo(0.05 + 1.0, 6);
+    expect(contourNodeRec.linRamp[1]![0]).toBeCloseTo(0.34 / 0.46, 6);
+    expect(contourNodeRec.linRamp[1]![1]).toBeCloseTo(0.05 + 2.0, 6);
+    player.stop();
+
+    // 2. Fermata hold & silence advance hairpin contour continuously in elapsed playback seconds
+    const fermataContourIr = analyze(
+      parse(`
+        \\grandStaff {
+          \\staff { \\clef treble \\time 4/4 c'2\\fermata d'2 |. }
+          \\staff { \\clef bass \\time 4/4 c4\\p\\< r4 d4 e4\\f |. }
+        }
+      `)
+    );
+    const fcTl = buildPlaybackTimeline(fermataContourIr, { bpm: 120 });
+    const bassEvs = fcTl.events.filter((e) => e.staffId === 's2');
+    // Staff 2: c4 [0, 0.5], r4 [0.5, 1.5] (includes 0.5s fermata hold!), d4 [1.5, 2.0], e4 [2.0, 2.5]
+    // Hairpin spans [0, 2.0] (0.46 -> 0.84)
+    expect(bassEvs).toHaveLength(3);
+    expect(bassEvs[0]!.velocity).toBeCloseTo(0.46, 6);
+    expect(bassEvs[0]!.gainContour![1]!.multiplier).toBeCloseTo(
+      (0.46 + (0.84 - 0.46) * (0.5 / 2.0)) / 0.46,
+      6
+    );
+    expect(bassEvs[1]!.startSec).toBeCloseTo(1.5, 6);
+    expect(bassEvs[1]!.velocity).toBeCloseTo(0.46 + (0.84 - 0.46) * (1.5 / 2.0), 6);
+    expect(bassEvs[2]!.velocity).toBeCloseTo(0.84, 6);
+
+    // 3. Bare \! +-0.18 step & persistence (and clamping [0.24, 1.00])
+    const bareStopIr = analyze(
+      parse("\\clef treble \\time 4/4 c'4\\mf\\< d'4\\! e'4 f'4\\> | g'4\\! a'4 b'4 c''4 |.")
+    );
+    const bsTl = buildPlaybackTimeline(bareStopIr, { bpm: 120 });
+    // c'4 (0.72 -> 0.90), d'4 (0.90 steady), e'4 (0.90 steady), f'4 (0.90 -> 0.72), g'4..c''4 (0.72 steady)
+    expect(bsTl.events[0]!.velocity).toBeCloseTo(0.72, 6);
+    expect(bsTl.events[0]!.gainContour![1]!.multiplier).toBeCloseTo(0.9 / 0.72, 6);
+    expect(bsTl.events[1]!.velocity).toBeCloseTo(0.9, 6);
+    expect(bsTl.events[1]!.gainContour).toBeUndefined();
+    expect(bsTl.events[2]!.velocity).toBeCloseTo(0.9, 6);
+    expect(bsTl.events[3]!.velocity).toBeCloseTo(0.9, 6);
+    expect(bsTl.events[3]!.gainContour![1]!.multiplier).toBeCloseTo(0.72 / 0.9, 6);
+    expect(bsTl.events[4]!.velocity).toBeCloseTo(0.72, 6);
+    expect(bsTl.events[5]!.velocity).toBeCloseTo(0.72, 6);
+
+    // Clamping at [0.24, 1.00]
+    const clampIr = analyze(parse("\\clef treble \\time 4/4 c'4\\pp\\> d'4\\! e'4\\ff\\< f'4\\! |."));
+    const clampTl = buildPlaybackTimeline(clampIr, { bpm: 120 });
+    expect(clampTl.events[1]!.velocity).toBeCloseTo(0.24, 6);
+    expect(clampTl.events[3]!.velocity).toBeCloseTo(1.0, 6);
+
+    // 4. Repeat pass restoration & expandRepeats: false
+    const repHpIr = analyze(parse("\\clef treble \\time 4/4 |: c'4\\p\\< d'4 e'4 f'4\\! :|"));
+    const repExpanded = buildPlaybackTimeline(repHpIr, { bpm: 120, expandRepeats: true });
+    expect(repExpanded.events).toHaveLength(8);
+    expect(repExpanded.events[0]!.velocity).toBeCloseTo(0.46, 6);
+    expect(repExpanded.events[3]!.velocity).toBeCloseTo(0.64, 6);
+    expect(repExpanded.events[4]!.velocity).toBeCloseTo(0.46, 6); // Pass 2 restored cleanly
+    expect(repExpanded.events[4]!.gainContour).toBeDefined();
+    expect(repExpanded.events[7]!.velocity).toBeCloseTo(0.64, 6);
+
+    const repUnexpanded = buildPlaybackTimeline(repHpIr, { bpm: 120, expandRepeats: false });
+    expect(repUnexpanded.events).toHaveLength(4);
+    expect(repUnexpanded.events[0]!.gainContour).toBeDefined();
+
+    // 5. sfz transient over contour & fp independence
+    const sfzFpIr = analyze(
+      parse("\\clef treble \\time 4/4 c'4\\p\\< d'4\\sfz e'4 f'4\\f | g'4\\fp a'4 r2 |.")
+    );
+    const sfzFpTl = buildPlaybackTimeline(sfzFpIr, { bpm: 120 });
+    // Hairpin [0, 1.5] from 0.46 to 0.84: at t=0.5 (d'4), steady contour = 0.46 + 0.38/3 = 0.586667
+    const dSfz = sfzFpTl.events[1]!;
+    const expectedSteadyD = 0.46 + (0.84 - 0.46) / 3;
+    const expectedSteadyE = 0.46 + ((0.84 - 0.46) * 2) / 3;
+    expect(dSfz.velocity).toBeCloseTo(Math.max(0.92, expectedSteadyD + 0.22), 6);
+    expect(dSfz.sustainVelocity).toBeCloseTo(expectedSteadyD, 6);
+    expect(dSfz.gainContour).toBeDefined();
+    expect(dSfz.gainContour![1]!.multiplier).toBeCloseTo(expectedSteadyE / expectedSteadyD, 6);
+    expect(sfzFpTl.events[2]!.velocity).toBeCloseTo(expectedSteadyE, 6);
+    expect(sfzFpTl.events[3]!.velocity).toBeCloseTo(0.84, 6);
+    // fp independent of prior contour
+    expect(sfzFpTl.events[4]!.velocity).toBeCloseTo(0.88, 6);
+    expect(sfzFpTl.events[4]!.sustainVelocity).toBeCloseTo(0.46, 6);
+    expect(sfzFpTl.events[4]!.gainContour).toBeUndefined();
+    expect(sfzFpTl.events[5]!.velocity).toBeCloseTo(0.46, 6);
+
+    // 6. Grace notes sampled at actual pre-roll playback time & opening grace shift invariance
+    const interiorGraceIr = analyze(
+      parse("\\clef treble \\time 4/4 c'4\\p\\< d'4 \\grace { e'16 } f'4\\f r4 |.")
+    );
+    const igTl = buildPlaybackTimeline(interiorGraceIr, { bpm: 120 });
+    // c' [0, 0.5], d' [0.5, 1.0], grace e' [0.925, 0.9925), f' [1.0, 1.5]
+    const igGrace = igTl.events.find((e) => e.isGrace)!;
+    const expectedContourAtGrace = 0.46 + (0.84 - 0.46) * 0.925;
+    expect(igGrace.velocity).toBeCloseTo(expectedContourAtGrace * 0.76, 6);
+
+    const openGraceIr = analyze(
+      parse("\\clef treble \\time 4/4 \\grace { b16 } c'4\\p\\< d'4 e'4\\f r4 |.")
+    );
+    const ogTl = buildPlaybackTimeline(openGraceIr, { bpm: 120 });
+    const ogGrace = ogTl.events[0]!;
+    const ogHost = ogTl.events[1]!;
+    expect(ogGrace.isGrace).toBe(true);
+    expect(ogGrace.startSec).toBeCloseTo(0, 6);
+    expect(ogGrace.velocity).toBeCloseTo(0.46 * 0.76, 6);
+    expect(ogHost.startSec).toBeGreaterThan(0);
+    // gainContour offsetSec remains relative to ev.startSec (0 .. 0.5) under pre-roll shift!
+    expect(ogHost.gainContour![0]).toEqual({ offsetSec: 0, multiplier: 1 });
+    expect(ogHost.gainContour![1]!.offsetSec).toBeCloseTo(0.5, 6);
+    expect(ogHost.gainContour![1]!.multiplier).toBeCloseTo(0.65 / 0.46, 6);
+
+    // 7. Step discontinuity on tied chain spanning \fp reset (no smear across second half) + repeat-entry grace sampling
+    const fpTiedIr = analyze(parse("\\clef treble \\time 4/4 c'4\\p\\< ~ c'4 ~ c'4\\!\\fp ~ c'4 |."));
+    const fpTiedTl = buildPlaybackTimeline(fpTiedIr, { bpm: 120 });
+    expect(fpTiedTl.events).toHaveLength(1);
+    const tiedEv = fpTiedTl.events[0]!;
+    expect(tiedEv.velocity).toBeCloseTo(0.46, 6);
+    // [0, 1.0): ramps 0.46 -> 0.64 (multiplier 1 -> 0.64/0.46); at 1.0: \fp drops contour cleanly to 0.46 (mult 1)
+    expect(tiedEv.gainContour).toBeDefined();
+    const stepIdx = tiedEv.gainContour!.findIndex(
+      (pt, i) => i > 0 && Math.abs(pt.offsetSec - tiedEv.gainContour![i - 1]!.offsetSec) <= 1e-9
+    );
+    expect(stepIdx).toBeGreaterThan(0);
+    expect(tiedEv.gainContour![stepIdx]!.offsetSec).toBeCloseTo(1.0, 6);
+    expect(tiedEv.gainContour![stepIdx]!.multiplier).toBeCloseTo(1.0, 6);
+
+    const contourSetCalls: Array<[number, number]> = [];
+    const contourRampCalls: Array<[number, number]> = [];
+    class StepCtx {
+      state: AudioContextState = 'running';
+      currentTime = 0;
+      destination = {};
+      private gainCount = 0;
+      createDynamicsCompressor() {
+        return { threshold: { value: 0 }, ratio: { value: 0 }, connect: vi.fn() };
+      }
+      createGain() {
+        const id = this.gainCount++;
+        const isContour = id === 2; // 0: masterGain, 1: env, 2: contourGain, 3: overtoneGain
+        return {
+          gain: {
+            value: 0,
+            setValueAtTime: (v: number, t: number) => {
+              if (isContour) contourSetCalls.push([v, t]);
+            },
+            linearRampToValueAtTime: (v: number, t: number) => {
+              if (isContour) contourRampCalls.push([v, t]);
+            },
+            exponentialRampToValueAtTime: vi.fn(),
+            cancelScheduledValues: vi.fn(),
+            setTargetAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        };
+      }
+      createBiquadFilter() {
+        return {
+          type: 'lowpass',
+          frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+        };
+      }
+      createOscillator() {
+        return {
+          type: 'triangle',
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }
+      resume() {
+        return Promise.resolve();
+      }
+    }
+    vi.stubGlobal('window', { AudioContext: StepCtx });
+    const stepPlayer = new NotulaPlayer();
+    stepPlayer.play(fpTiedIr, { bpm: 120 });
+    expect(contourSetCalls).toHaveLength(2);
+    expect(contourSetCalls[1]![0]).toBeCloseTo(1.0, 6);
+    expect(contourSetCalls[1]![1]).toBeCloseTo(0.05 + 1.0, 6);
+    stepPlayer.stop();
+
+    // P2 #3: Repeat-entry grace note samples contour at actual playback time (1.725 s) before pass-2 entry (1.800 s)
+    const repGraceIr = analyze(parse("\\clef treble \\time 1/4 c'4\\p |: \\grace { d'16 } e'4\\< | f'4\\f :|"));
+    const rgTl = buildPlaybackTimeline(repGraceIr, { bpm: 100 });
+    const graces = rgTl.events.filter((e) => e.isGrace);
+    expect(graces).toHaveLength(2);
+    expect(graces[1]!.startSec).toBeCloseTo(1.725, 6);
+    expect(graces[1]!.velocity).toBeCloseTo(0.84 * 0.76, 6);
+
+    // Follow-up P2 #2: Non-hairpin tied note with mid-tie dynamic keeps Cycle 4 baseline (no spurious gainContour)
+    const plainTiedIr = analyze(parse("\\clef treble \\time 4/4 c'4\\p ~ c'4 ~ c'4\\f ~ c'4 |."));
+    const ptTl = buildPlaybackTimeline(plainTiedIr, { bpm: 120 });
+    expect(ptTl.events).toHaveLength(1);
+    expect(ptTl.events[0]!.velocity).toBeCloseTo(0.46, 6);
+    expect(ptTl.events[0]!.gainContour).toBeUndefined();
+
+    // Final P2: Non-hairpin grace note preserves Cycle 4 AUD-03 host steady velocity
+    const plainGraceIr = analyze(parse("\\clef treble \\time 4/4 c'4\\p \\grace { d'16 } e'4\\f f'2 |."));
+    const pgTl = buildPlaybackTimeline(plainGraceIr, { bpm: 120 });
+    const plainGraceEv = pgTl.events.find((e) => e.isGrace)!;
+    expect(plainGraceEv.velocity).toBeCloseTo(0.84 * 0.76, 6);
+
+    // P2 regression: Earlier non-hairpin grace stays immune even when a hairpin appears later on the same staff
+    const laterHpGraceIr = analyze(parse("\\clef treble \\time 4/4 c'4\\p \\grace { d'16 } e'4\\f f'2 | g'2\\> a'2\\p |."));
+    const lhgTl = buildPlaybackTimeline(laterHpGraceIr, { bpm: 120 });
+    const laterHpGraceEv = lhgTl.events.find((e) => e.isGrace)!;
+    expect(laterHpGraceEv.velocity).toBeCloseTo(0.84 * 0.76, 6);
+
+    // P2 #3 (task-2397): Repeat-entry grace on a staff WITHOUT hairpins preserves Cycle 4 AUD-03 host steady velocity
+    const noHpRepGraceIr = analyze(parse("\\clef treble \\time 4/4 |: \\grace { b'16 } c'4 d'4 e'4 f'4\\f :|"));
+    const nhrTl = buildPlaybackTimeline(noHpRepGraceIr, { bpm: 120 });
+    const nhrGraces = nhrTl.events.filter((e) => e.isGrace);
+    expect(nhrGraces).toHaveLength(2);
+    expect(nhrGraces[1]!.velocity).toBeCloseTo(0.72 * 0.76, 6);
+  });
 });

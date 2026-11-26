@@ -59,6 +59,22 @@
 
 - **调号内部水平间距**：`keyAccidentalGap = 0.25 sp` `[VERIFY-BOOK]`（相邻两个调号升降记号 BBox 之间的水平空隙；各记号 X 步进 = 前一字形 `width + 0.25 sp`）。
 
+### `STAFF-07` 调号转调、还原取消序列与小节内延迟生效 `[STANDARD]` / `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 79–81（常规取消还原记号规则）；`PREAMBLE_CONSTANTS.keyAccidentalGap = 0.25 sp`、`keyCancelGroupGap = 0.35 sp` `[VERIFY-BOOK]`。
+- **定义**：
+  1. **小节内 `\key` 延迟生效**：在空小节起始处出现 `\key` 时立即生效；在**非空小节中段**出现 `\key` 时，发出警告 `IR_MID_MEASURE_KEY` 并经 `pendingNextKey` 延迟至**下一小节**起效（同步记录 `MeasureIR.previousKey`）；多声部 `v2` 与 `v1` 调号或延迟调号冲突时发出 `IR_POLYPHONY_SIGNATURE_CONFLICT` 并保留 `v1`。
+  2. **取消还原序列（`buildKeySignatureGlyphSequence(clef, key, previousKey, metrics)`）**：输出 `KeyGlyphSlot[]`（`{ glyphName, staffStep, gapBefore }`），组内相邻记号取 `keyAccidentalGap = 0.25 sp`，两个非空组之间取 `keyCancelGroupGap = 0.35 sp` `[VERIFY-BOOK]`，末尾无尾随间距；**所有还原记号 `accidentalNatural` 的 `staffStep` 均查新谱号 `clef` 对应的升降表**：
+     - 无变更或无 `previousKey`（`!previousKey || oldF === newF`）：仅输出 `key.fifths` 对应升降号（`0` 为空）。
+     - `oldF === 0 && newF !== 0`：仅输出新升降号 `0..|newF|-1`。
+     - `oldF !== 0 && newF === 0`：对旧调号 `0..|oldF|-1` 位置逐个输出 `accidentalNatural`。
+     - 跨家族转调（`oldF * newF < 0`）：先输出旧调号 `0..|oldF|-1` 的取消还原号，再隔 `0.35 sp` 输出新调号 `0..|newF|-1`。
+     - 同家族减号（`oldF * newF > 0 && |newF| < |oldF|`）：先输出保留的新调号 `0..|newF|-1`，再隔 `0.35 sp` 输出被移除位置 `|newF|..|oldF|-1` 的取消还原号。
+     - 同家族增号（`oldF * newF > 0 && |newF| > |oldF|`）：仅输出新调号 `0..|newF|-1`。
+  3. **前导区与断行系统首部协调**：`buildPreamble` 与 `buildSynchronizedPreamble` 均由 `seq.length > 0` 推导 `hasKeyInk`（零墨迹调号绝不占用幻影前导空隙）；系统首小节（`isSystemStart`）按 `m.key.fifths !== 0 || (m.showKey && m.previousKey !== undefined && m.previousKey.fifths !== m.key.fifths)` 决策，确保换行首拍转向 C 大调/a 小调时仍一次性显示还原号，后续系统不再重复已取消的零升降调号。
+- **可测不变量（Invariants）**：
+  - G 大调（1 升）转 C 大调（0）输出 1 个 `accidentalNatural`（高音谱号 `+4`）；E 大调（4 升）转 G 大调（1 升）输出 1 个 `accidentalSharp` + `0.35 sp` + 3 个 `accidentalNatural`；D 大调（2 升）转 B♭ 大调（2 降）输出 2 个还原号 + `0.35 sp` + 2 个降号。
+  - 小节中段 `\key` 仅报一次 `IR_MID_MEASURE_KEY` 并在下一小节携带 `previousKey` 渲染。
+
 ---
 
 ## 3. 拍号（Time Signatures）
@@ -119,4 +135,7 @@
 
 % 2. 极高/极低加线与全音符加线
 \clef treble a1 | c'4 a'''4 <a b>4 <a'' b''>4 |
+
+% 3. 调号转调与取消还原（G 大调 -> C 大调 -> Bb 大调）
+\clef treble \key g \major \time 4/4 g'4 a' b' c'' | \key c \major c''4 b' a' g' | \key bes \major bes'4 a' g' f' |.
 ```

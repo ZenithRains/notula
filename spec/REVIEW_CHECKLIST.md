@@ -14,6 +14,7 @@
 | `STAFF-04` | `spec/02-staff-clefs-key-time.md` | 多位拍号字距 `digitGap = 0.08 sp` | 如 `12/8` 的 `1` 和 `2` 视字宽差可能需要光学微调 | Gould p. 151 |
 | `STAFF-05` | `spec/02-staff-clefs-key-time.md` | `clefLeftPad = 0.75`, `clefToKeyGap = 0.75`, `toTimeSigGap = 0.85`, `preambleToFirstNoteGap = 1.25`；行内变调/变拍号 `0.6 / 1.0 sp` | 首音带低音降号或高音加线时，前导区间隙是否足够避免视觉压迫 | Gould p. 41–43 |
 | `STAFF-06` | `spec/02-staff-clefs-key-time.md` | 相邻音符加线水平最小净空 `minLedgerGap = 0.4 sp` | 密集 16 分音符都在加线区时，加线极易粘连成一条长横线 | Gould p. 25–27 |
+| `STAFF-07` | `spec/02-staff-clefs-key-time.md` | 转调取消还原组间空隙 `keyCancelGroupGap = 0.35 sp`（组内 `0.25 sp`） | 多降/升号跨家族或同向减号时，还原组与新调号组之间视觉分离度 | Gould p. 79–81 |
 | `STEM-03` | `spec/03-stems-chords-dots.md` | 8/16 分基础符干 `3.5 sp`，32 分 `4.25 sp`；边缘音高暂不缩短 | 16 分符干是否需微延至 `3.75 sp`；五线谱内侧边音高习惯微缩 vs 统一 `3.5 sp` 的美感取舍 | Gould p. 22–24 / Ross p. 82–85 |
 | `CHORD-01` | `spec/03-stems-chords-dots.md` | 全音符二度错位间距 `noteheadWhole.width - 0.12` | 全音符无符干，错位贴紧程度对椭圆形边弧视觉敏感 | Gould p. 48–49 |
 | `DOT-01` | `spec/03-stems-chords-dots.md` | `dotStartX = rightEdge + 0.45 sp`；双附点步进 `+0.35 sp` 间隙 | 独立朝上 8 分符尾是否让附点避开符尾或收进符尾下方 | Gould p. 33–35 |
@@ -54,7 +55,11 @@
 | `ART-04` | `spec/14-articulations-dynamics.md` | `accentGap = 0.45`, `marcatoGap = 0.50`, `fermataGap = 0.55`；`marcato`/`fermata` 强制出谱表（`>= 2.565 sp`） | 极高加线音上 `fermata` 与上方分析文本的紧密度 | Gould p. 117–122 |
 | `DYN-02` | `spec/14-articulations-dynamics.md` | `dynamicHorizontalGap = 0.45 sp`，音符列与 `spacer` 切片共同参与 Rod 扩列 | 连续极端宽力度（`\fff` 接 `\sfz`）是否撑大局部拍距 | Gould p. 101–104 |
 | `DYN-03` | `spec/14-articulations-dynamics.md` | `dynamicGap = 0.65 sp`，同 `(staff, side, system)` 统一直线基线（地板 `±2.2 sp`），位于指法外、罗马数字内 | 单系统内远处低音旋律下统一下压基线是否留白过大 | Gould p. 102–106 |
+| `HAIRPIN-02` | `spec/14-articulations-dynamics.md` | `aperture = 1.0 sp`, `computeHairpinOpticalCenterOffset(metrics)`（Bravura `0.424 sp`）, `dynGap = 0.45 sp`, `minSpan = 1.5 sp`, `minFragSpan = 0.6 sp`, `sharedOnsetGap = 0.4 sp` | 短音符配全开渐变连线与同基线力度文字的视觉对称中心及最小可辨跨度 | Gould p. 103–106 |
+| `HAIRPIN-03` | `spec/14-articulations-dynamics.md` | DP 前刚性 `minSpan = 1.5 sp` 与共拍 `sharedOnsetGap = 0.4 sp`、`DYN-03` 统一基线（`dynamicGap = 0.65 sp`、`±2.2 sp` 地板）、`\sfz` 裁剪避让及有效边缘接缝迁移（`minFragSpan = 0.6 sp`） | 拥挤拍位渐强线防缩成点状、同侧力度基线压低幅度及边缘 `\sfz` 裁剪后开口衔接自然度 | Gould p. 103–107 / Gourlay 1987 |
+| `HAIRPIN-04` | `spec/14-articulations-dynamics.md` | 跨 `k` 处系统断行接缝处按 `clamp(i/(k+1), 0.35, 0.65)` 插值开口比例 | 3 系统以上极长渐变线在接缝处的渐进开口比例自然度 | Gould p. 106–107 |
 | `AUD-03` | `spec/13-standalone-audio-ecosystem.md` | 门控倍率（`staccato: 0.50`, `portato: 0.75`, `marcato: 0.70`, `tenuto: 1.00`）、加力倍率（`accent: 1.20`, `marcato: 1.30`）、`fermata +0.5x` 保持、力度表 `0.24..1.00` | 浪漫派 vs 巴洛克时期断奏时值比例及 `sfz`/`fp` 听感冲击幅度 | 试听主观与声学校验 |
+| `AUD-05` | `spec/13-standalone-audio-ecosystem.md` | 裸 `\!` 默认步进 `±0.18`（夹紧 `[0.24, 1.00]`）与持续态保持 | 无目标力度记号终止时 `cresc`/`dim` 响度对比度 | 试听主观与声学校验 |
 
 ---
 
@@ -210,3 +215,19 @@ Cycle 4 聚焦试听实时跟随高亮（`AUD-04`）、跨声部同度合并溯�
    - `attachPlaybackHighlight`（导出自 `notula` 与 `notula/audio`）仅切换 `.notula-playing` 类名而不覆写 `@hl` 内联 `fill`/`stroke`，Playground 复制/下载读取 `lastCompiledRes.svg` 防止瞬态类泄漏，Obsidian 插件通过 `activeBlock` 与 `stopActiveBlock()` 确保多块互斥播放及重排/卸载资源释放。
 3. **产物压缩与入口闭包隔离**：
    - `vite.lib.config.ts` 保持多入口压缩构建与 `dist-lib/audio.js`（含 `highlight.ts`）零排版/字形路径闭包隔离。
+
+---
+
+## 12. Codex Audit Pass #8 (Cycle 5 Debate) 已收敛设计不变量
+
+Cycle 5 聚焦调号转调取消还原（`STAFF-07`）、渐强/渐弱连线排版与跨系统拆分（`HAIRPIN-01`–`HAIRPIN-04`）及连续渐变试听包络（`AUD-05`），核心闭环不变量如下：
+
+1. **调号转调、小节内延迟与零墨迹前导守卫（`STAFF-07`）**：
+   - 小节中段 `\key` 发出 `IR_MID_MEASURE_KEY` 并经 `pendingNextKey` 延迟至下一小节起效，记录 `MeasureIR.previousKey`；`buildKeySignatureGlyphSequence` 统一使用新谱号升降表生成取消 `accidentalNatural`，组内 `0.25 sp`、双组间 `keyCancelGroupGap = 0.35 sp`。
+   - `buildPreamble`、`buildSynchronizedPreamble` 与 `anyPreamble` 一律以 `seq.length > 0` 作为 `hasKeyInk` 判定依据；系统首小节在转调至 `0` 升降号时仍一次性显示取消还原号而不留幻影空白。
+2. **Hairpin SMuFL 光学齐平、同侧力度避让裁剪与跨系统拆分（`HAIRPIN-01`–`HAIRPIN-04`）**：
+   - 使用 Bravura `hairpinThickness = 0.16 sp`（圆帽半径 `r = 0.08 sp`、`stroke-linecap: round`）及基于 `dynamicPiano`/`dynamicForte` 垂直中点均值定标的 `opticalCenterOffset = 0.424 sp`；`layoutDynamicsAndHairpins` 按 `(staff, side, system)` 统一基线清除重叠墨迹与全四边圆帽包围盒，并对落入跨度内的中间同侧力度（如 `\sfz`）进行水平裁剪（`< 0.6 sp` 碎片安全省略）。
+   - 同系统片段仅在 DP 前预索引锚点最小跨度（`1.5 sp` / `sharedOnsetGap = 0.4 sp`）以保持 DP 纯净；跨 `k` 处系统断行按 `clamp(i/(k+1), 0.35, 0.65)` 插值衔接开口并严守 `closingBarlineLeftInkX - 0.20 - r` 与 `preambleInkRight + 0.45 + r`。
+3. **试听连续力度轮廓与单串联 `contourGain` 调制（`AUD-05`）**：
+   - `buildPlaybackTimeline` 基于共用延长音时钟为每张谱表维护分段线性动态轮廓（兼顾 `expandRepeats: true/false`、反复入口恢复、裸 `\!` `±0.18` 夹紧 `[0.24, 1.00]` 与持久化、`rest`/`spacer`/`fermata` 连续推进、`\sfz` 瞬态保持与 `\fp` 独立性、及实际时间倚音采样）。
+   - 延音线合并与末段门控后生成以 `steadyAtAttack` 归一化的 `gainContour`，由 `NotulaPlayer` 在共享 `env` 后串联单个 `contourGain`（`setValueAtTime` + `linearRampToValueAtTime`，下限 `0.01`）实现单起音多段渐强/渐弱调制；`dist-lib/audio.js` 保持零排版/路径/集成静态闭包隔离。

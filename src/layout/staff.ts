@@ -37,12 +37,107 @@ export const PREAMBLE_CONSTANTS = {
   clefToKeyGap: 0.75,
   toTimeSigGap: 0.85,
   keyAccidentalGap: 0.25,
+  keyCancelGroupGap: 0.35,
   timeDigitGap: 0.08,
   preambleToFirstNoteGap: 1.25,
   compactPreambleToFirstNoteGap: 0.7,
   inlineBarToChangeGap: 0.6,
   inlineChangeToNoteGap: 1.0,
 } as const;
+
+export interface KeyGlyphSlot {
+  readonly glyphName: SmuflGlyphName;
+  readonly staffStep: number;
+  readonly gapBefore: number;
+}
+
+function appendKeyAccidentalGroup(
+  out: KeyGlyphSlot[],
+  glyphName: SmuflGlyphName,
+  steps: readonly number[],
+  fromIdx: number,
+  toIdx: number,
+  firstGap: number
+): void {
+  for (let i = fromIdx; i < toIdx; i++) {
+    out.push({
+      glyphName,
+      staffStep: steps[i]!,
+      gapBefore: i === fromIdx ? firstGap : PREAMBLE_CONSTANTS.keyAccidentalGap,
+    });
+  }
+}
+
+/**
+ * STAFF-07: Build the ordered key signature glyph sequence for initial display
+ * or key-signature transitions (including cancellation naturals).
+ */
+export function buildKeySignatureGlyphSequence(
+  clef: ClefName,
+  key: KeySignatureIR,
+  previousKey?: KeySignatureIR,
+  metrics?: SmuflMetrics
+): KeyGlyphSlot[] {
+  void metrics;
+  const newF = Math.max(-7, Math.min(7, Math.trunc(key.fifths)));
+  const oldF = previousKey ? Math.max(-7, Math.min(7, Math.trunc(previousKey.fifths))) : newF;
+  const slots: KeyGlyphSlot[] = [];
+
+  if (!previousKey || oldF === newF || oldF === 0) {
+    if (newF === 0) return slots;
+    const isSharp = newF > 0;
+    const steps = isSharp ? KEY_SHARP_STEPS[clef] : KEY_FLAT_STEPS[clef];
+    const gName: SmuflGlyphName = isSharp ? 'accidentalSharp' : 'accidentalFlat';
+    appendKeyAccidentalGroup(slots, gName, steps, 0, Math.abs(newF), 0);
+    return slots;
+  }
+
+  const oldIsSharp = oldF > 0;
+  const oldSteps = oldIsSharp ? KEY_SHARP_STEPS[clef] : KEY_FLAT_STEPS[clef];
+  const oldAbs = Math.abs(oldF);
+
+  if (newF === 0) {
+    appendKeyAccidentalGroup(slots, 'accidentalNatural', oldSteps, 0, oldAbs, 0);
+    return slots;
+  }
+
+  const newIsSharp = newF > 0;
+  const newSteps = newIsSharp ? KEY_SHARP_STEPS[clef] : KEY_FLAT_STEPS[clef];
+  const newGlyph: SmuflGlyphName = newIsSharp ? 'accidentalSharp' : 'accidentalFlat';
+  const newAbs = Math.abs(newF);
+
+  if (oldF * newF < 0) {
+    // Cross-family transition: cancel all old accidentals, then place new key accidentals
+    appendKeyAccidentalGroup(slots, 'accidentalNatural', oldSteps, 0, oldAbs, 0);
+    appendKeyAccidentalGroup(
+      slots,
+      newGlyph,
+      newSteps,
+      0,
+      newAbs,
+      PREAMBLE_CONSTANTS.keyCancelGroupGap
+    );
+    return slots;
+  }
+
+  if (newAbs < oldAbs) {
+    // Same-family reduction: retained accidentals first, then cancel removed positions
+    appendKeyAccidentalGroup(slots, newGlyph, newSteps, 0, newAbs, 0);
+    appendKeyAccidentalGroup(
+      slots,
+      'accidentalNatural',
+      oldSteps,
+      newAbs,
+      oldAbs,
+      PREAMBLE_CONSTANTS.keyCancelGroupGap
+    );
+    return slots;
+  }
+
+  // Same-family expansion: new accidentals only
+  appendKeyAccidentalGroup(slots, newGlyph, newSteps, 0, newAbs, 0);
+  return slots;
+}
 
 export function diatonicToStaffStep(diatonicPitch: number, clef: ClefName): number {
   const spec = CLEF_SPECS[clef];
@@ -116,7 +211,8 @@ export function buildPreamble(
   startX: number,
   isInitial: boolean,
   metrics: SmuflMetrics,
-  compact = false
+  compact = false,
+  previousKey?: KeySignatureIR
 ): { items: GlyphBox[]; rightEdgeX: number } {
   const items: GlyphBox[] = [];
   const leftPad = compact ? PREAMBLE_CONSTANTS.compactClefLeftPad : PREAMBLE_CONSTANTS.clefLeftPad;
@@ -135,22 +231,23 @@ export function buildPreamble(
     hasPlacedAny = true;
   }
 
-  if (showKey && key.fifths !== 0) {
+  const keySeq = showKey
+    ? buildKeySignatureGlyphSequence(clef, key, previousKey, metrics)
+    : [];
+  if (keySeq.length > 0) {
     if (hasPlacedAny) {
       cursorX += PREAMBLE_CONSTANTS.clefToKeyGap;
     }
-    const isSharp = key.fifths > 0;
-    const count = Math.min(7, Math.abs(key.fifths));
-    const steps = isSharp ? KEY_SHARP_STEPS[clef] : KEY_FLAT_STEPS[clef];
-    const gName: SmuflGlyphName = isSharp ? 'accidentalSharp' : 'accidentalFlat';
-    const m = metrics.glyphs[gName];
-
-    for (let i = 0; i < count; i++) {
-      const originX = cursorX - m.bBoxSW[0];
-      const g = makeGlyphBox(gName, originX, steps[i]! * 0.5, 'keyAccidental', metrics);
+    let kx = cursorX;
+    for (let i = 0; i < keySeq.length; i++) {
+      const slot = keySeq[i]!;
+      if (i > 0) kx += slot.gapBefore;
+      const m = metrics.glyphs[slot.glyphName];
+      const originX = kx - m.bBoxSW[0];
+      const g = makeGlyphBox(slot.glyphName, originX, slot.staffStep * 0.5, 'keyAccidental', metrics);
       items.push(g);
       rightEdgeX = g.bbox.maxX;
-      cursorX = rightEdgeX + PREAMBLE_CONSTANTS.keyAccidentalGap;
+      kx = rightEdgeX;
     }
     cursorX = rightEdgeX;
     hasPlacedAny = true;
@@ -179,6 +276,7 @@ export function buildPreamble(
 export interface SyncPreambleInput {
   readonly clef: ClefName;
   readonly key: KeySignatureIR;
+  readonly previousKey?: KeySignatureIR;
   readonly time: TimeSignatureIR;
   readonly showClef: boolean;
   readonly showKey: boolean;
@@ -197,8 +295,11 @@ export function buildSynchronizedPreamble(
 ): { perStaffItems: GlyphBox[][]; rightEdgeX: number } {
   const n = inputs.length;
   const perStaffItems: GlyphBox[][] = Array.from({ length: n }, () => []);
+  const keySeqs = inputs.map((s) =>
+    s.showKey ? buildKeySignatureGlyphSequence(s.clef, s.key, s.previousKey, metrics) : []
+  );
   const anyShowClef = inputs.some((s) => s.showClef);
-  const anyShowKey = inputs.some((s) => s.showKey && s.key.fifths !== 0);
+  const anyShowKey = keySeqs.some((seq) => seq.length > 0);
   const anyShowTime = inputs.some((s) => s.showTime);
 
   if (!anyShowClef && !anyShowKey && !anyShowTime) {
@@ -233,20 +334,18 @@ export function buildSynchronizedPreamble(
     }
     let maxKeyRight = cursorX;
     for (let s = 0; s < n; s++) {
-      const inp = inputs[s]!;
-      if (!inp.showKey || inp.key.fifths === 0) continue;
-      const isSharp = inp.key.fifths > 0;
-      const count = Math.min(7, Math.abs(inp.key.fifths));
-      const steps = isSharp ? KEY_SHARP_STEPS[inp.clef] : KEY_FLAT_STEPS[inp.clef];
-      const gName: SmuflGlyphName = isSharp ? 'accidentalSharp' : 'accidentalFlat';
-      const m = metrics.glyphs[gName];
+      const seq = keySeqs[s]!;
+      if (seq.length === 0) continue;
       let kx = cursorX;
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < seq.length; i++) {
+        const slot = seq[i]!;
+        if (i > 0) kx += slot.gapBefore;
+        const m = metrics.glyphs[slot.glyphName];
         const originX = kx - m.bBoxSW[0];
-        const g = makeGlyphBox(gName, originX, steps[i]! * 0.5, 'keyAccidental', metrics);
+        const g = makeGlyphBox(slot.glyphName, originX, slot.staffStep * 0.5, 'keyAccidental', metrics);
         perStaffItems[s]!.push(g);
         maxKeyRight = Math.max(maxKeyRight, g.bbox.maxX);
-        kx = g.bbox.maxX + PREAMBLE_CONSTANTS.keyAccidentalGap;
+        kx = g.bbox.maxX;
       }
     }
     rightEdgeX = Math.max(rightEdgeX, maxKeyRight);

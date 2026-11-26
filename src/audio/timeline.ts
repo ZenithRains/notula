@@ -2,11 +2,17 @@ import { cmp, toNumber, tryAdd, ZERO, type Rational } from '../core/rational.js'
 import type {
   ArticulationIR,
   DynamicKind,
+  HairpinIR,
   MeasureEventIR,
   MeasureIR,
   NoteOrChordEventIR,
   ScoreIR,
 } from '../ir/types.js';
+
+export interface GainContourPoint {
+  readonly offsetSec: number;
+  readonly multiplier: number;
+}
 
 export interface AudioNoteEvent {
   readonly eventId: string;
@@ -18,6 +24,7 @@ export interface AudioNoteEvent {
   readonly durationSec: number;
   readonly velocity: number;
   readonly sustainVelocity?: number;
+  readonly gainContour?: readonly GainContourPoint[];
   readonly isGrace: boolean;
 }
 
@@ -169,6 +176,129 @@ interface FermataHold {
   readonly holdSec: number;
 }
 
+interface MappedHairpinOcc {
+  readonly hp: HairpinIR;
+  readonly startOccIdx: number;
+  readonly endOccIdx: number;
+  readonly t0: number;
+  readonly t1: number;
+}
+
+interface ContourSegment {
+  readonly t0: number;
+  readonly t1: number;
+  readonly v0: number;
+  readonly v1: number;
+  readonly isHairpin: boolean;
+}
+
+interface ActiveContourHp {
+  readonly occ: MappedHairpinOcc;
+  readonly v0: number;
+  readonly v1: number;
+}
+
+function evalActiveHp(act: ActiveContourHp, t: number): number {
+  const span = act.occ.t1 - act.occ.t0;
+  if (span <= 1e-12) return act.v1;
+  const frac = Math.max(0, Math.min(1, (t - act.occ.t0) / span));
+  return act.v0 + (act.v1 - act.v0) * frac;
+}
+
+function evalSegmentAt(seg: ContourSegment, t: number): number {
+  if (!Number.isFinite(seg.t1) || seg.t1 <= seg.t0 + 1e-12) return seg.v0;
+  const frac = Math.max(0, Math.min(1, (t - seg.t0) / (seg.t1 - seg.t0)));
+  return seg.v0 + (seg.v1 - seg.v0) * frac;
+}
+
+function findContourSegmentAt(
+  segments: readonly ContourSegment[],
+  rawT: number
+): ContourSegment | null {
+  if (segments.length === 0) return null;
+  const t = rawT < 0 ? 0 : rawT;
+  for (const seg of segments) {
+    if (t < seg.t1 - 1e-12 || !Number.isFinite(seg.t1)) {
+      return seg;
+    }
+  }
+  return segments[segments.length - 1] ?? null;
+}
+
+function sampleContourAt(segments: readonly ContourSegment[], rawT: number): number {
+  const seg = findContourSegmentAt(segments, rawT);
+  if (!seg) return DEFAULT_VELOCITY;
+  const t = rawT < 0 ? 0 : rawT;
+  return evalSegmentAt(seg, Math.min(seg.t1, Math.max(seg.t0, t)));
+}
+
+function buildGainContour(
+  segments: readonly ContourSegment[],
+  evStart: number,
+  evEnd: number
+): GainContourPoint[] | undefined {
+  if (!(evEnd > evStart + 1e-12)) return undefined;
+  const overlapping: ContourSegment[] = [];
+  for (const seg of segments) {
+    if (seg.t1 <= evStart + 1e-9) continue;
+    if (seg.t0 >= evEnd - 1e-9) break;
+    overlapping.push(seg);
+  }
+  if (overlapping.length === 0) return undefined;
+  const overlapsHairpin = overlapping.some((s) => s.isHairpin);
+  if (!overlapsHairpin) return undefined;
+  const hasSlope = overlapping.some(
+    (s) => s.isHairpin && Math.abs(s.v1 - s.v0) > 1e-9
+  );
+  let hasStep = false;
+  for (let i = 1; i < overlapping.length; i++) {
+    if (Math.abs(overlapping[i]!.v0 - overlapping[i - 1]!.v1) > 1e-9) {
+      hasStep = true;
+      break;
+    }
+  }
+  if (!hasSlope && !hasStep) return undefined;
+
+  const steadyAtAttack = evalSegmentAt(overlapping[0]!, evStart);
+  if (!(steadyAtAttack > 0) || !Number.isFinite(steadyAtAttack)) return undefined;
+
+  const points: GainContourPoint[] = [{ offsetSec: 0, multiplier: 1 }];
+  const totalDur = evEnd - evStart;
+
+  for (const seg of overlapping) {
+    const segStart = Math.max(evStart, seg.t0);
+    const segEnd = Math.min(evEnd, seg.t1);
+    if (segEnd <= evStart + 1e-9) continue;
+
+    const startVal = evalSegmentAt(seg, segStart);
+    const startOffset = Math.min(totalDur, Math.max(0, segStart - evStart));
+    const startMult = startVal / steadyAtAttack;
+    if (Number.isFinite(startOffset) && Number.isFinite(startMult)) {
+      const prev = points[points.length - 1]!;
+      if (
+        Math.abs(startOffset - prev.offsetSec) <= 1e-9 &&
+        Math.abs(startMult - prev.multiplier) > 1e-9
+      ) {
+        points.push({ offsetSec: startOffset, multiplier: startMult });
+      }
+    }
+
+    const endVal = evalSegmentAt(seg, segEnd);
+    const offsetSec = Math.min(totalDur, Math.max(0, segEnd - evStart));
+    const multiplier = endVal / steadyAtAttack;
+    if (!Number.isFinite(offsetSec) || !Number.isFinite(multiplier)) continue;
+    const prev = points[points.length - 1]!;
+    if (
+      Math.abs(offsetSec - prev.offsetSec) > 1e-9 ||
+      Math.abs(multiplier - prev.multiplier) > 1e-9
+    ) {
+      points.push({ offsetSec, multiplier });
+    }
+  }
+
+  return points.length > 1 ? points : undefined;
+}
+
 export function buildPlaybackTimeline(
   ir: ScoreIR,
   options: TimelineOptions = {}
@@ -299,6 +429,8 @@ export function buildPlaybackTimeline(
       readonly measureEnd: Rational | null;
       readonly startSec: number;
       readonly durSec: number;
+      readonly occStartSec: number;
+      readonly restoreOnEntry: boolean;
       readonly voiceId: string;
       readonly ev: NoteOrChordEventIR;
       readonly attackVel: number;
@@ -309,13 +441,133 @@ export function buildPlaybackTimeline(
     const occEventLookup = new Map<string, OccNoteEntry>();
     const orderedNotes: OccNoteEntry[] = [];
 
-    // Chronological beat-slice traversal across all events (notes, rests, spacers)
+    // Map valid HairpinIR occurrences onto expanded traversal blocks
+    const hairpinsByStartOcc = new Map<number, MappedHairpinOcc[]>();
+    for (const hp of staff.hairpins ?? []) {
+      const spanMeasures = hp.endMeasure - hp.startMeasure;
+      if (spanMeasures < 0) continue;
+      for (let occIdx = 0; occIdx + spanMeasures < steps.length; occIdx++) {
+        if (steps[occIdx]!.mIdx !== hp.startMeasure) continue;
+        let contiguous = true;
+        for (let k = 1; k <= spanMeasures; k++) {
+          const st = steps[occIdx + k]!;
+          if (st.mIdx !== hp.startMeasure + k || st.restoreOnEntry) {
+            contiguous = false;
+            break;
+          }
+        }
+        if (!contiguous) continue;
+        const endOccIdx = occIdx + spanMeasures;
+        const t0 = mapTimeSec(occIdx, hp.startBeat, toNumber(hp.startBeat));
+        const t1 = mapTimeSec(endOccIdx, hp.endBeat, toNumber(hp.endBeat));
+        if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0 + 1e-12) {
+          const list = hairpinsByStartOcc.get(occIdx) ?? [];
+          list.push({ hp, startOccIdx: occIdx, endOccIdx, t0, t1 });
+          hairpinsByStartOcc.set(occIdx, list);
+        }
+      }
+    }
+
+    // Chronological beat-slice traversal across all events (notes, rests, spacers) + hairpin contour
+    const hasStaffHairpins = (staff.hairpins?.length ?? 0) > 0;
+    const contourSegments: ContourSegment[] = [];
+    const pushContourSegment = (seg: ContourSegment): void => {
+      if (!hasStaffHairpins) return;
+      if (Number.isFinite(seg.t1) && !(seg.t1 > seg.t0 + 1e-12)) return;
+      const prev = contourSegments[contourSegments.length - 1];
+      if (
+        prev &&
+        prev.isHairpin === seg.isHairpin &&
+        Math.abs(prev.t1 - seg.t0) <= 1e-9 &&
+        Math.abs(prev.v1 - seg.v0) <= 1e-9
+      ) {
+        if (!prev.isHairpin && !seg.isHairpin) {
+          contourSegments[contourSegments.length - 1] = {
+            t0: prev.t0,
+            t1: seg.t1,
+            v0: prev.v0,
+            v1: seg.v1,
+            isHairpin: false,
+          };
+          return;
+        }
+        if (Number.isFinite(prev.t1) && Number.isFinite(seg.t1)) {
+          const prevSlope = (prev.v1 - prev.v0) / (prev.t1 - prev.t0);
+          const segSlope = (seg.v1 - seg.v0) / (seg.t1 - seg.t0);
+          if (Math.abs(prevSlope - segSlope) <= 1e-9) {
+            contourSegments[contourSegments.length - 1] = {
+              t0: prev.t0,
+              t1: seg.t1,
+              v0: prev.v0,
+              v1: seg.v1,
+              isHairpin: prev.isHairpin,
+            };
+            return;
+          }
+        }
+      }
+      contourSegments.push(seg);
+    };
     let steadyVel = DEFAULT_VELOCITY;
     let savedSteadyVel = DEFAULT_VELOCITY;
+    let activeHp: ActiveContourHp | null = null;
+    let prevT = 0;
+
+    const flushContourUpTo = (targetT: number): void => {
+      if (!(targetT > prevT + 1e-12)) return;
+      if (activeHp !== null) {
+        if (targetT > activeHp.occ.t1 + 1e-12) {
+          if (activeHp.occ.t1 > prevT + 1e-12) {
+            pushContourSegment({
+              t0: prevT,
+              t1: activeHp.occ.t1,
+              v0: evalActiveHp(activeHp, prevT),
+              v1: activeHp.v1,
+              isHairpin: true,
+            });
+            prevT = activeHp.occ.t1;
+          }
+          steadyVel = activeHp.v1;
+          activeHp = null;
+          if (targetT > prevT + 1e-12) {
+            pushContourSegment({
+              t0: prevT,
+              t1: targetT,
+              v0: steadyVel,
+              v1: steadyVel,
+              isHairpin: false,
+            });
+          }
+        } else {
+          pushContourSegment({
+            t0: prevT,
+            t1: targetT,
+            v0: evalActiveHp(activeHp, prevT),
+            v1: evalActiveHp(activeHp, targetT),
+            isHairpin: true,
+          });
+        }
+      } else {
+        pushContourSegment({
+          t0: prevT,
+          t1: targetT,
+          v0: steadyVel,
+          v1: steadyVel,
+          isHairpin: false,
+        });
+      }
+      prevT = targetT;
+    };
 
     for (let occIdx = 0; occIdx < steps.length; occIdx++) {
       const step = steps[occIdx]!;
+      const occTStart = occStartSec[occIdx]!;
       if (step.restoreOnEntry) {
+        if (hasStaffHairpins) {
+          flushContourUpTo(occTStart);
+          activeHp = null;
+          prevT = occTStart;
+        }
         steadyVel = savedSteadyVel;
       }
       if (step.saveOnEntry) {
@@ -341,6 +593,7 @@ export function buildPlaybackTimeline(
         (a, b) => cmp(a.ev.beatStart, b.ev.beatStart) || a.voiceIdx - b.voiceIdx
       );
 
+      const occStartingHps = hairpinsByStartOcc.get(occIdx);
       let sIdx = 0;
       while (sIdx < sliceItems.length) {
         const sliceBeat = sliceItems[sIdx]!.ev.beatStart;
@@ -352,6 +605,23 @@ export function buildPlaybackTimeline(
           sEnd++;
         }
 
+        let t = 0;
+        if (hasStaffHairpins) {
+          t = mapTimeSec(occIdx, sliceBeat, toNumber(sliceBeat));
+          flushContourUpTo(t);
+        }
+
+        // Step A: Close active hairpin ending on this beat slice
+        if (
+          activeHp !== null &&
+          activeHp.occ.endOccIdx === occIdx &&
+          cmp(sliceBeat, activeHp.occ.hp.endBeat) === 0
+        ) {
+          steadyVel = activeHp.v1;
+          activeHp = null;
+        }
+
+        // Step B: Apply steady/transient beat dynamic
         let sliceDynamic = undefined;
         for (let k = sIdx; k < sEnd; k++) {
           if (sliceItems[k]!.ev.dynamic) {
@@ -359,19 +629,46 @@ export function buildPlaybackTimeline(
             break;
           }
         }
+        if (sliceDynamic) {
+          if (sliceDynamic.kind === 'fp') {
+            steadyVel = 0.46;
+          } else if (sliceDynamic.kind !== 'sfz') {
+            steadyVel = STEADY_DYNAMIC_VELOCITIES[sliceDynamic.kind];
+          }
+        }
 
-        let beatAttackVel = steadyVel;
+        // Step C: Open hairpin starting on this beat slice
+        if (occStartingHps) {
+          for (const hpOcc of occStartingHps) {
+            if (cmp(sliceBeat, hpOcc.hp.startBeat) === 0) {
+              const v0: number = activeHp ? evalActiveHp(activeHp, t) : steadyVel;
+              const endDyn = hpOcc.hp.endDynamic;
+              const v1: number =
+                hpOcc.hp.endReason === 'dynamic' &&
+                endDyn &&
+                endDyn !== 'sfz' &&
+                endDyn !== 'fp'
+                  ? STEADY_DYNAMIC_VELOCITIES[endDyn]
+                  : Math.max(
+                      0.24,
+                      Math.min(1.0, v0 + (hpOcc.hp.kind === 'cresc' ? 0.18 : -0.18))
+                    );
+              activeHp = { occ: hpOcc, v0, v1 };
+              break;
+            }
+          }
+        }
+
+        const contourAtBeat = activeHp ? evalActiveHp(activeHp, t) : steadyVel;
+        let beatAttackVel = contourAtBeat;
         let beatSustainVel: number | undefined = undefined;
         if (sliceDynamic) {
           if (sliceDynamic.kind === 'sfz') {
-            beatAttackVel = Math.min(1.0, Math.max(0.92, steadyVel + 0.22));
+            beatAttackVel = Math.min(1.0, Math.max(0.92, contourAtBeat + 0.22));
+            beatSustainVel = activeHp !== null ? contourAtBeat : undefined;
           } else if (sliceDynamic.kind === 'fp') {
             beatAttackVel = 0.88;
             beatSustainVel = 0.46;
-            steadyVel = 0.46;
-          } else {
-            steadyVel = STEADY_DYNAMIC_VELOCITIES[sliceDynamic.kind];
-            beatAttackVel = steadyVel;
           }
         }
 
@@ -390,11 +687,13 @@ export function buildPlaybackTimeline(
             measureEnd: mEndRat,
             startSec,
             durSec: Math.max(0, endSec - startSec),
+            occStartSec: occTStart,
+            restoreOnEntry: step.restoreOnEntry,
             voiceId: item.voiceId,
             ev: item.ev,
             attackVel: beatAttackVel,
             sustainVel: beatSustainVel,
-            steadyVel,
+            steadyVel: contourAtBeat,
           };
           occEventLookup.set(`${occIdx}:${item.ev.id}`, entry);
           orderedNotes.push(entry);
@@ -402,6 +701,21 @@ export function buildPlaybackTimeline(
 
         sIdx = sEnd;
       }
+    }
+
+    if (hasStaffHairpins) {
+      if (activeHp !== null) {
+        flushContourUpTo(activeHp.occ.t1);
+        steadyVel = activeHp.v1;
+        activeHp = null;
+      }
+      pushContourSegment({
+        t0: prevT,
+        t1: Infinity,
+        v0: steadyVel,
+        v1: steadyVel,
+        isHairpin: false,
+      });
     }
 
     const absorbedTargets = new Set<string>();
@@ -443,8 +757,18 @@ export function buildPlaybackTimeline(
         const gDur = graceDur > 0 ? Math.min(graceDur, Math.max(1e-6, graceDur * 0.9)) : 0;
         const totalGrace = graceDur * graceCount;
         let gStart = hostStartSec - totalGrace;
-        const graceVel = Math.max(0.1, entry.steadyVel * 0.76);
         for (const ge of ev.gracePrefix) {
+          let graceBaseVel = entry.steadyVel;
+          if (hasStaffHairpins) {
+            const segAtGrace = findContourSegmentAt(contourSegments, gStart);
+            const useActualGraceTime =
+              (segAtGrace !== null && segAtGrace.isHairpin) ||
+              (entry.restoreOnEntry && gStart < entry.occStartSec - 1e-9);
+            if (useActualGraceTime) {
+              graceBaseVel = sampleContourAt(contourSegments, gStart);
+            }
+          }
+          const graceVel = Math.max(0.1, graceBaseVel * 0.76);
           for (const gp of ge.notes) {
             rawAudioEvents.push({
               eventId: ge.id,
@@ -512,6 +836,9 @@ export function buildPlaybackTimeline(
           priorMappedDur + terminalMappedDur * gate
         );
         const velocity = Math.min(1.0, entry.attackVel * attackBoost);
+        const gainContour = hasStaffHairpins
+          ? buildGainContour(contourSegments, hostStartSec, hostStartSec + durationSec)
+          : undefined;
 
         const baseEvent: AudioNoteEvent = {
           eventId: ev.id,
@@ -523,6 +850,7 @@ export function buildPlaybackTimeline(
           durationSec,
           velocity,
           ...(entry.sustainVel !== undefined ? { sustainVelocity: entry.sustainVel } : {}),
+          ...(gainContour ? { gainContour } : {}),
           isGrace: false,
         };
         rawAudioEvents.push(baseEvent);

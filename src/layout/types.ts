@@ -60,7 +60,8 @@ export interface LineShape {
     | 'barline'
     | 'tupletBracket'
     | 'graceSlash'
-    | 'microLine';
+    | 'microLine'
+    | 'hairpin';
   readonly color?: string;
   readonly highlightTag?: string;
   readonly sourceId?: string;

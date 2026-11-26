@@ -158,6 +158,50 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 }
 `,
   },
+  {
+    label: '14. Key Modulation & Cancellations',
+    wrapWidth: 52,
+    code: `% G major (1#) -> C major (natural cancellation) -> Bb major (2b) across Grand Staff with narrow wrap
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key g \\major \\time 4/4
+    g'4 a'4 b'4 c''4 | d''4 b'4 g'2 |
+    \\key c \\major
+    c''4 b'4 a'4 g'4 | f'4 e'4 d'2 |
+    \\key bes \\major
+    bes'4 a'4 g'4 f'4 | ees'4 d'4 c'2 | bes'1 |.
+  }
+  \\staff {
+    \\clef bass \\key g \\major \\time 4/4
+    g,4_"I" b,4 d4 g4 | d4_"V" a,4 d2 |
+    \\key c \\major
+    c4_"I" g,4 c4 e4 | f4_"IV" c4 g,2_"V" |
+    \\key bes \\major
+    bes,4_"I" f,4 bes,4 d4 | ees4_"IV" g,4 f,2_"V^7" | bes,1_"I" |.
+  }
+}
+`,
+  },
+  {
+    label: '15. Dynamic Hairpins & Tied Swell',
+    wrapWidth: 58,
+    code: `% Continuous \\p \\< ... \\f across tied pitch, \\> to \\!, interior \\sfz, Roman numerals & wrap
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    c'2\\p\\< ~ c'2 ~ | c'4 d'4\\sfz e'4 f'4\\f |
+    g'2\\> e'2\\! | d'4 c'4 b4 d'4 |
+    c'2\\mp\\< ~ c'4 d'4\\f | e'1\\pp |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    c2\\p\\<_"I" g2 | a4_"vi" f4\\sfz_"IV" c'4_"I" a4\\f_"vi" |
+    g2\\>_"V" c'2\\!_"I" | f4_"ii^6" e4 g4_"V^7" g,4 |
+    c2\\mp\\<_"I" f2\\f_"IV" | c1\\pp_"I" |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

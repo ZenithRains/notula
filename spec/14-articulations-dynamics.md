@@ -1,6 +1,6 @@
-# Spec 14 — 奏法记号、力度记号与延长音同步规范
+# Spec 14 — 奏法记号、力度记号、延长音与渐变力度连线规范
 
-本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）与力度记号（`DYN-01`–`DYN-03`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 两阶段防碰撞排版的完整契约；配套试听映射与共用延长音时钟定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`）。
+本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、力度记号（`DYN-01`–`DYN-03`）与渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟与连续渐变增益包络定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`）。
 
 ---
 
@@ -155,7 +155,62 @@
 
 ---
 
-## 3. 黄金测试乐句（Golden Test Snippets）
+## 3. 渐强与渐弱连线（Hairpins）
+
+### `HAIRPIN-01` DSL 后缀语法与 `StaffIR.hairpins` 语义归约 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法与单谱表时序状态机。
+- **定义**：
+  1. **DSL 记法**：支持后缀 `\<`（`cresc`）、`\>`（`dim`）、`\!`（`stop`），以及显式方向 `^\<`、`_\<`、`^\>`、`_\>`；`^\!` / `_\!` 触发警告 `PARSE_INVALID_HAIRPIN_PLACEMENT` 并退化为谱表级结束符 `\!`。音符、和弦、休止符 `r` 与空白占位符 `s` 均可作为起止宿主；倚音内标记触发 `IR_UNSUPPORTED_GRACE_MARK` 并忽略；孤立标记触发 `PARSE_ORPHAN_POSTFIX`。
+  2. **`StaffIR.hairpins`（`HairpinIR[]`）归约规则**：
+     - 同一时间片遇 `\!` 或任意稳态力度（`ppp..fff`）自动闭合当前激活 hairpin（`endReason: 'stop' | 'dynamic'`）；
+     - **诊断守卫**：跨越反复小节线（`|:`, `:|`, `:|:`）报 `IR_HAIRPIN_CROSSES_REPEAT`；激活中未先 `\!` 即遇 `\fp` 或起拍含 `\fp` 报 `IR_HAIRPIN_FP_CONFLICT`；起止显式方向冲突报 `IR_HAIRPIN_SIDE_CONFLICT`；目标稳态力度与方向相悖（如 `\f\< ... \p`）报 `IR_HAIRPIN_CONTRADICTORY_DYNAMIC`；无激活时的 `\!` 报 `IR_HAIRPIN_UNMATCHED_STOP`；重叠加开或同拍未终即止报 `IR_HAIRPIN_OVERLAP` / `IR_HAIRPIN_ZERO_DURATION`；文件末未闭合报 `IR_HAIRPIN_UNCLOSED`。
+- **可测不变量（Invariants）**：
+  - `c'4\p\< d'4 e'4 f'4\f` 生成 1 条 `endReason: 'dynamic'`、`endDynamic: 'f'` 的 `HairpinIR`；`c'4\< d'4\!` 生成 `endReason: 'stop'`；`s4\< s4 s4\f` 合法且零诊断。
+
+---
+
+### `HAIRPIN-02` Bravura SMuFL 线宽、光学中线基准与局部几何常量 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`engravingDefaults.hairpinThickness = 0.16`）与 Gould *Behind Bars* p. 103–106。
+- **定义**：
+  1. **SMuFL 线宽与圆帽包络 `[VERIFIED-SMUFL]`**：两翼线段宽度取 `BRAVURA_METRICS.engravingDefaults.hairpinThickness = 0.16 sp`，SVG/HAST 渲染采用 `stroke-linecap: round`（`strokeLineCap: 'round'`），圆帽半径 `r = thickness / 2 = 0.08 sp`，不输出 `data-event-id`。
+  2. **光学中心对齐基线 `[VERIFY-BOOK]`**：通过 `computeHairpinOpticalCenterOffset(metrics)` 动态由当前 `metrics.glyphs` 中 `dynamicPiano` 与 `dynamicForte` 的垂直边界中点 `(bBoxSW[1] + bBoxNE[1]) / 2` 均值求解（在 Bravura 默认度量下为 `(-0.568 + 1.096)/2 = +0.264 sp` 与 `(-0.608 + 1.776)/2 = +0.584 sp` 之均值 `+0.424 sp`），令连线中心线 `yCenter = baselineY + opticalCenterOffset`，使连线与同基线力度字形及任意自定义 `metrics` 视觉齐平。
+  3. **`HAIRPIN_CONSTANTS` `[VERIFY-BOOK]`**：`aperture = 1.0 sp`（`halfAperture = 0.5 sp`）、`dynGap = 0.45 sp`、`minSpan = 1.5 sp`、`minFragSpan = 0.6 sp`、`sharedOnsetGap = 0.4 sp`。
+- **可测不变量（Invariants）**：
+  - 每条可绘制子段输出 2 条 `role: 'hairpin'`、`thickness = 0.16` 的 `LineShape`（上下两翼对称于 `yCenter`）；全开端翼距 `1.0 sp`，闭合尖端两翼交汇于 `yCenter`。
+
+---
+
+### `HAIRPIN-03` 水平刚性间距、统一基线联动与中间力度水平避让裁剪 `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 103–107；Gourlay (1987) Rod 模型。
+- **定义**：
+  1. **DP 前按结束事件建立水平跨度预索引（O(1) 索引查找）**：在断行 DP 求解之前，仅对起止均在同系统内闭合的候选同系统 hairpin 按结束事件建立预索引表；`solveSystemMeasures` 在求解每组候选小节区间宽度时以 O(1) 键查找获取对应闭合 hairpin（仍严格禁止在 DP 内部执行任何垂直障碍扫描），在起止事件对应拍位切片 `sliceXByEventId` 间注入最小水平净距：至少 `minSpan = 1.5 sp`（叠加同侧起/止力度墨迹及 `dynGap + r`；若同一无字形拍位存在前项 `\!` 与后项新 hairpin 共用起止，额外预留 `sharedOnsetGap = 0.4 sp`）。
+  2. **统一基线求解（`layoutDynamicsAndHairpins`）**：在 `layoutFingerings` 之后、`layoutTextAnnotations` 之前，对系统内每个 `(staff, side)` 分组同时收集力度字形与 hairpin 片段，在各自含圆帽全包区间 `[x0 - r, x1 + r]` 与最大开口包络 `yCenter ± (max(leftHalf, rightHalf) + r)` 上执行 `DYN-03` 全局清障（`dynamicGap = 0.65 sp`、`±2.2 sp` 地板），即使该侧仅有 hairpin 无力度字形亦独立求解统一 `baselineY`。
+  3. **中间及边缘同侧力度避让裁剪与接缝迁移**：对每个同侧力度字形构造外扩禁用区间 `[fMin, fMax] = [glyphMinX - dynGap - r, glyphMaxX + dynGap + r]` 并检验其是否侵入片段开区间 `(frag.x0, frag.x1)`（当 `fMax <= frag.x0 + 1e-9` 或 `fMin >= frag.x1 - 1e-9` 时安全跳过，从而同时捕获字形本体处于 `[frag.x0, frag.x1]` 内或邻接在外但其避让包络侵入片段边缘的情形，如紧密相邻 `\sfz`），以 `[fMin, fMax]` 切分片段，保留各可绘制子段并丢弃长度 `< minFragSpan (0.6 sp)` 的碎片；仅当某端带有跨系统接缝标识（`hasIncomingSeam` / `hasOutgoingSeam`）且裁剪使最外侧可绘制子段边界发生位移时，该接缝端迁至 surviving edge（`effStart = drawable[0].x0`、`effEnd = drawable[last].x1`；未携带接缝或未被裁动一侧保持原 `frag.x0` / `frag.x1`）。若有效跨度 `effEnd - effStart < minFragSpan (0.6 sp)` 则省略整段；否则在 `[effStart, effEnd]` 上保持端点开口比例 `leftFraction` 与 `rightFraction` 不变并重新按新跨度线性计算斜率，沿 `[effStart, effEnd]` 对各可绘制子段线性插值开口度（纯内部裁剪不移位端点时等价于保持原斜率）。
+- **可测不变量（Invariants）**：
+  - 同系统闭合 hairpin 在断行 DP 前于起止拍位间满足刚性水平净距 `>= minSpan (1.5 sp)`（同无字形共拍位串联时额外叠加 `sharedOnsetGap = 0.4 sp`）。
+  - 带有中间或边缘 `\sfz` 的 `\p\< ... \sfz ... \f` 片段绝不贯穿 `\sfz` 字形墨迹：两侧水平墨迹间隙均 `>= dynGap (0.45 sp)`（中心线净距 `>= dynGap + r`），任何 `< minFragSpan (0.6 sp)` 碎片均被舍弃。
+  - 在 `DYN-03` 统一基线下，hairpin 含圆帽与全开口包络与谱干、加线、圆滑线及指法保持垂直防碰撞净空。
+
+---
+
+### `HAIRPIN-04` 跨系统多段线性开口拆分与全四边圆帽边界计入 `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 106–107；`SYS-04`。
+- **定义**：
+  1. **2 及 3+ 系统线形拆分**：若一条 hairpin 跨越 `k >= 1` 处系统断行接缝，第 `i` 处接缝（`1 <= i <= k`）处的分界比例按 `frac = clamp(i / (k + 1), 0.35, 0.65)` 计算（`cresc` 取 `frac`，`dim` 取 `1 - frac`）；若同侧瞬态力度裁动了带有 `hasIncomingSeam` 或 `hasOutgoingSeam` 的接缝边界，按 `HAIRPIN-03` 规则保持该接缝端点开口比例 `leftFraction` / `rightFraction` 于移位后的有效可绘制边界（`effStart` / `effEnd`）并重算 `[effStart, effEnd]` 上的线性斜率：
+     - **传出段**：起始锚点（若同拍有同侧力度则加 `rightInkRel + dynGap + r`）至 `closingBarlineLeftInkX - 0.20 - r`；
+     - **中间段**：`preambleInkRight + 0.45 + r` 至 `closingBarlineLeftInkX - 0.20 - r`；
+     - **传入段**：`preambleInkRight + 0.45 + r` 至终止锚点（若同拍有同侧力度则减 `-leftInkRel + dynGap + r`）。
+     - 若任意片段校正后有效长度 `< minFragSpan (0.6 sp)` 则安全省略（严禁产生反向坐标 `x0 >= x1`）。
+  2. **四边圆帽墨迹包围盒**：
+     - `itemToObstacleBoxes`（`src/layout/articulations.ts`）与 `getItemBBox`（`src/layout/annotations.ts`）对 `role === 'hairpin'` 线段四边统一外扩 `r = thickness / 2`，分别驱动奏法/力度清障及后续罗马数字/上方文本避让；
+     - `measureItemsVerticalEnvelope`（`src/layout/systems.ts`）计入线段上下 `±r` 垂直包络，驱动 `GRAND-02` 大谱表距、`SYS-05` 系统间距与全图 `minY` / `maxY`；
+     - `computeItemsFullBBox`（`src/layout/systems.ts`）委托 `measureItemsVerticalEnvelope` 获取垂直边界，并将 `role === 'hairpin'` 水平右端圆帽外扩 `+r` 计入 `totalWidth`。
+- **可测不变量（Invariants）**：
+  - 跨 2 或 3 系统的 hairpin 相邻系统接缝处开口宽度严格衔接，且全 SVG `viewBox` 完整包含起止圆帽墨迹。
+
+---
+
+## 4. 黄金测试乐句（Golden Test Snippets）
 
 ```lilypond
 % 1. 复合奏法、非豁免圆滑线与延长音同步时钟
@@ -173,4 +228,8 @@
 % 2. Spacer 力度与跨反复力度状态重置
 \clef treble \time 4/4
 |: << { r4 c'4 r2 } \\ { s4\ff s2. } >> d'2 e'2\p :|
+
+% 3. 跨系统渐变连线、延音包络与中间 \sfz 避让裁剪（显式 \break 触发跨系统拆分）
+\clef treble \key c \major \time 4/4
+c'2\p\< ~ c'2 ~ | \break c'4 d'4\sfz e'4 f'4\f | g'2\> e'2\! |.
 ```

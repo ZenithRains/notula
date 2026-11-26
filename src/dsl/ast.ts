@@ -26,6 +26,13 @@ export type TimeSignatureSymbol = 'numeric' | 'common' | 'cut';
 export type ArticulationKind = 'staccato' | 'tenuto' | 'accent' | 'marcato' | 'fermata';
 export type MarkPlacement = 'auto' | 'above' | 'below';
 export type DynamicKind = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff' | 'sfz' | 'fp';
+export type HairpinKind = 'cresc' | 'dim' | 'stop';
+
+export interface HairpinMarkAst {
+  readonly kind: HairpinKind;
+  readonly placement: MarkPlacement;
+  readonly span: Span;
+}
 
 export interface ArticulationAst {
   readonly kind: ArticulationKind;
@@ -110,6 +117,7 @@ export type AstStatement =
       readonly fingerings?: readonly FingeringAst[];
       readonly articulations?: readonly ArticulationAst[];
       readonly dynamics?: readonly DynamicAst[];
+      readonly hairpins?: readonly HairpinMarkAst[];
       readonly span: Span;
     }
   | {
@@ -119,6 +127,7 @@ export type AstStatement =
       readonly belowLabels?: readonly string[];
       readonly articulations?: readonly ArticulationAst[];
       readonly dynamics?: readonly DynamicAst[];
+      readonly hairpins?: readonly HairpinMarkAst[];
       readonly span: Span;
     }
   | {
@@ -134,6 +143,7 @@ export type AstStatement =
       readonly fingerings?: readonly FingeringAst[];
       readonly articulations?: readonly ArticulationAst[];
       readonly dynamics?: readonly DynamicAst[];
+      readonly hairpins?: readonly HairpinMarkAst[];
       readonly span: Span;
     }
   | {
@@ -178,6 +188,7 @@ export type AstStatement =
       readonly kind: 'spacer';
       readonly duration: AstDuration | null;
       readonly dynamics?: readonly DynamicAst[];
+      readonly hairpins?: readonly HairpinMarkAst[];
       readonly span: Span;
     }
   | {

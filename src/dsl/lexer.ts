@@ -20,6 +20,7 @@ export type Token =
   | { readonly type: 'barline'; readonly value: BarlineKind; readonly span: Span }
   | { readonly type: 'ldangle'; readonly span: Span }
   | { readonly type: 'rdangle'; readonly span: Span }
+  | { readonly type: 'hairpin'; readonly value: 'cresc' | 'dim' | 'stop'; readonly span: Span }
   | { readonly type: 'langle'; readonly span: Span }
   | { readonly type: 'rangle'; readonly span: Span }
   | { readonly type: 'doubleBackslash'; readonly span: Span }
@@ -104,9 +105,19 @@ export function tokenize(source: string): {
     const start = pos();
 
     if (ch === '\\') {
-      if (input[offset + 1] === '\\') {
+      const nextCh = input[offset + 1];
+      if (nextCh === '\\') {
         advance(2);
         tokens.push({ type: 'doubleBackslash', span: { start, end: pos() } });
+        continue;
+      }
+      if (nextCh === '<' || nextCh === '>' || nextCh === '!') {
+        advance(2);
+        tokens.push({
+          type: 'hairpin',
+          value: nextCh === '<' ? 'cresc' : nextCh === '>' ? 'dim' : 'stop',
+          span: { start, end: pos() },
+        });
         continue;
       }
       advance();

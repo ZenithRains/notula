@@ -13,6 +13,8 @@ import type {
   DynamicKind,
   FingeringAst,
   FingeringDigit,
+  HairpinKind,
+  HairpinMarkAst,
   MarkPlacement,
   Span,
 } from './ast.js';
@@ -220,6 +222,7 @@ export function parse(source: string): AstDocument {
     fingerings: FingeringAst[];
     articulations: ArticulationAst[];
     dynamics: DynamicAst[];
+    hairpins: HairpinMarkAst[];
     extraBeams: AstStatement[];
     endSpan: Span | null;
   } => {
@@ -232,6 +235,7 @@ export function parse(source: string): AstDocument {
     const fingerings: FingeringAst[] = [];
     const articulations: ArticulationAst[] = [];
     const dynamics: DynamicAst[] = [];
+    const hairpins: HairpinMarkAst[] = [];
     const extraBeams: AstStatement[] = [];
     let endSpan: Span | null = null;
 
@@ -407,6 +411,21 @@ export function parse(source: string): AstDocument {
           } else {
             pushDynamic(cmdTok.name as DynamicKind, placement, mergeSpan(opTok.span, cmdTok.span));
           }
+        } else if (arg.type === 'hairpin') {
+          const hpTok = next() as Extract<Token, { type: 'hairpin' }>;
+          const combinedSpan = mergeSpan(opTok.span, hpTok.span);
+          endSpan = hpTok.span;
+          if (hpTok.value === 'stop') {
+            diagnostics.push({
+              severity: 'warning',
+              code: 'PARSE_INVALID_HAIRPIN_PLACEMENT',
+              message: `Placement prefix "${placement === 'above' ? '^' : '_'}" cannot be applied to hairpin terminator "\\!"; treated as staff-wide stop`,
+              span: combinedSpan,
+            });
+            hairpins.push({ kind: 'stop', placement: 'auto', span: combinedSpan });
+          } else {
+            hairpins.push({ kind: hpTok.value, placement, span: combinedSpan });
+          }
         } else {
           diagnostics.push({
             severity: 'error',
@@ -474,6 +493,12 @@ export function parse(source: string): AstDocument {
         }
         continue;
       }
+      if (t.type === 'hairpin') {
+        const hpTok = next() as Extract<Token, { type: 'hairpin' }>;
+        endSpan = hpTok.span;
+        hairpins.push({ kind: hpTok.value as HairpinKind, placement: 'auto', span: hpTok.span });
+        continue;
+      }
       if (t.type === 'command') {
         if (t.name === 'fermata') {
           const cmdTok = next();
@@ -501,6 +526,7 @@ export function parse(source: string): AstDocument {
       fingerings,
       articulations,
       dynamics,
+      hairpins,
       extraBeams,
       endSpan,
     };
@@ -1138,6 +1164,7 @@ export function parse(source: string): AstDocument {
       fingerings: post.fingerings.length > 0 ? post.fingerings : undefined,
       articulations: post.articulations.length > 0 ? post.articulations : undefined,
       dynamics: post.dynamics.length > 0 ? post.dynamics : undefined,
+      hairpins: post.hairpins.length > 0 ? post.hairpins : undefined,
       span: mergeSpan(open.span, endSpan),
     });
     out.push(...post.extraBeams);
@@ -1181,6 +1208,7 @@ export function parse(source: string): AstDocument {
             fingerings: post.fingerings.length > 0 ? post.fingerings : undefined,
             articulations: post.articulations.length > 0 ? post.articulations : undefined,
             dynamics: post.dynamics.length > 0 ? post.dynamics : undefined,
+            hairpins: post.hairpins.length > 0 ? post.hairpins : undefined,
             span: mergeSpan(pt.span, endSpan),
           });
           out.push(...post.extraBeams);
@@ -1198,6 +1226,7 @@ export function parse(source: string): AstDocument {
             belowLabels: post.belowLabels.length > 0 ? post.belowLabels : undefined,
             articulations: post.articulations.length > 0 ? post.articulations : undefined,
             dynamics: post.dynamics.length > 0 ? post.dynamics : undefined,
+            hairpins: post.hairpins.length > 0 ? post.hairpins : undefined,
             span: mergeSpan(rt.span, endSpan),
           });
           break;
@@ -1211,6 +1240,7 @@ export function parse(source: string): AstDocument {
             kind: 'spacer',
             duration,
             dynamics: post.dynamics.length > 0 ? post.dynamics : undefined,
+            hairpins: post.hairpins.length > 0 ? post.hairpins : undefined,
             span: mergeSpan(st.span, endSpan),
           });
           break;
@@ -1288,6 +1318,17 @@ export function parse(source: string): AstDocument {
             code: 'PARSE_UNEXPECTED_RBRACE',
             message: 'Unexpected "}" outside block',
             span: stray.span,
+          });
+          break;
+        }
+        case 'hairpin': {
+          const strayHp = next() as Extract<Token, { type: 'hairpin' }>;
+          const sym = strayHp.value === 'cresc' ? '\\<' : strayHp.value === 'dim' ? '\\>' : '\\!';
+          diagnostics.push({
+            severity: 'error',
+            code: 'PARSE_ORPHAN_POSTFIX',
+            message: `${sym} must follow a note, chord, rest, or spacer`,
+            span: strayHp.span,
           });
           break;
         }

@@ -215,7 +215,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
     const y2 = toSvgY(item.y2);
     const tPx = item.thickness * pxPerSp;
 
-    if (Math.abs(y1 - y2) < 1e-6) {
+    if (item.role !== 'hairpin' && Math.abs(y1 - y2) < 1e-6) {
       const attrs: Record<string, string> = {
         class: `notula-${item.role}`,
         x: fmtSvgNumber(Math.min(x1, x2)),
@@ -226,7 +226,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
       applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
       applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
       lineNodes.push({ tagName: 'rect', attrs, children: [] });
-    } else if (Math.abs(x1 - x2) < 1e-6) {
+    } else if (item.role !== 'hairpin' && Math.abs(x1 - x2) < 1e-6) {
       const attrs: Record<string, string> = {
         class: `notula-${item.role}`,
         x: fmtSvgNumber(x1 - tPx / 2),
@@ -246,12 +246,14 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
         y2: fmtSvgNumber(y2),
         stroke: item.color ?? color,
         'stroke-width': fmtSvgNumber(tPx),
-        'stroke-linecap': 'butt',
+        'stroke-linecap': item.role === 'hairpin' ? 'round' : 'butt',
       };
       if (item.highlightTag) {
         attrs['data-hl'] = item.highlightTag;
       }
-      applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+      if (item.role !== 'hairpin') {
+        applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+      }
       lineNodes.push({ tagName: 'line', attrs, children: [] });
     }
   }

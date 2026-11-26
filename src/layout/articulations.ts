@@ -15,6 +15,7 @@ import {
   type DynamicLocalSpec,
   type GlyphBox,
   type LayoutItem,
+  type LineShape,
   type Point,
   type PolygonShape,
 } from './types.js';
@@ -30,6 +31,39 @@ export const ARTICULATION_CONSTANTS = {
   dynamicGap: 0.65,
   dynamicHorizontalGap: 0.45,
 } as const;
+
+export const HAIRPIN_CONSTANTS = {
+  aperture: 1.0,
+  halfAperture: 0.5,
+  dynGap: 0.45,
+  minSpan: 1.5,
+  minFragSpan: 0.6,
+  sharedOnsetGap: 0.4,
+} as const;
+
+export function computeHairpinOpticalCenterOffset(metrics: SmuflMetrics): number {
+  const p = metrics.glyphs.dynamicPiano;
+  const f = metrics.glyphs.dynamicForte;
+  if (!p && !f) return 0;
+  const pMid = p ? (p.bBoxSW[1] + p.bBoxNE[1]) / 2 : 0;
+  const fMid = f ? (f.bBoxSW[1] + f.bBoxNE[1]) / 2 : 0;
+  if (p && f) return (pMid + fMid) / 2;
+  return p ? pMid : fMid;
+}
+
+export interface HairpinFragmentInput {
+  readonly id: string;
+  readonly kind: 'cresc' | 'dim';
+  readonly placement: 'above' | 'below';
+  readonly x0: number;
+  readonly x1: number;
+  readonly leftFraction: number;
+  readonly rightFraction: number;
+  readonly hasIncomingSeam?: boolean;
+  readonly hasOutgoingSeam?: boolean;
+  readonly color?: string;
+  readonly highlightTag?: string;
+}
 
 export const DYNAMIC_GLYPH_MAP: Readonly<Record<DynamicKind, SmuflGlyphName>> = {
   ppp: 'dynamicPPP',
@@ -195,9 +229,10 @@ function itemToObstacleBoxes(items: readonly LayoutItem[]): BBox[] {
       boxes.push(item.bbox);
     } else if (item.kind === 'line') {
       const ht = item.thickness / 2;
+      const capPad = item.role === 'hairpin' ? ht : 0;
       boxes.push({
-        minX: Math.min(item.x1, item.x2),
-        maxX: Math.max(item.x1, item.x2),
+        minX: Math.min(item.x1, item.x2) - capPad,
+        maxX: Math.max(item.x1, item.x2) + capPad,
         minY: Math.min(item.y1, item.y2) - ht,
         maxY: Math.max(item.y1, item.y2) + ht,
       });
@@ -671,22 +706,31 @@ export function layoutOuterArticulations(
   return { items };
 }
 
-export function layoutDynamics(
+export function layoutDynamicsAndHairpins(
   dynamicAnchors: readonly DynamicAnchorInput[],
+  hairpinFragments: readonly HairpinFragmentInput[],
   existingItems: readonly LayoutItem[],
   palette: Readonly<Record<string, string>> | undefined,
   metrics: SmuflMetrics
-): GlyphBox[] {
-  if (dynamicAnchors.length === 0) return [];
+): { dynamicItems: GlyphBox[]; hairpinItems: LineShape[] } {
+  if (dynamicAnchors.length === 0 && hairpinFragments.length === 0) {
+    return { dynamicItems: [], hairpinItems: [] };
+  }
   const obstacles = itemToObstacleBoxes(existingItems);
-  const items: GlyphBox[] = [];
+  const dynamicItems: GlyphBox[] = [];
+  const hairpinItems: LineShape[] = [];
+  const thickness = metrics.engravingDefaults.hairpinThickness;
+  const capR = thickness / 2;
+  const opticalCenterOffset = computeHairpinOpticalCenterOffset(metrics);
 
   for (const side of ['below', 'above'] as const) {
-    const group = dynamicAnchors.filter((d) => d.spec.placement === side);
-    if (group.length === 0) continue;
+    const dynGroup = dynamicAnchors.filter((d) => d.spec.placement === side);
+    const hpGroup = hairpinFragments.filter((h) => h.placement === side);
+    if (dynGroup.length === 0 && hpGroup.length === 0) continue;
 
     let baselineY = side === 'below' ? Infinity : -Infinity;
-    for (const d of group) {
+
+    for (const d of dynGroup) {
       const xMin = d.anchorX + d.spec.leftInkRel;
       const xMax = d.anchorX + d.spec.rightInkRel;
 
@@ -711,24 +755,150 @@ export function layoutDynamics(
       }
     }
 
-    for (const d of group) {
+    for (const frag of hpGroup) {
+      if (frag.x1 - frag.x0 < HAIRPIN_CONSTANTS.minFragSpan - 1e-9) continue;
+      const xMin = frag.x0 - capR;
+      const xMax = frag.x1 + capR;
+      const leftHalf = HAIRPIN_CONSTANTS.halfAperture * frag.leftFraction;
+      const rightHalf = HAIRPIN_CONSTANTS.halfAperture * frag.rightFraction;
+      const maxHalfWithCap = Math.max(leftHalf, rightHalf) + capR;
+
+      if (side === 'below') {
+        let localWorstMinY = -2.2;
+        for (const obs of obstacles) {
+          if (overlapsHorizontally(obs, xMin, xMax, 0.1)) {
+            localWorstMinY = Math.min(localWorstMinY, obs.minY);
+          }
+        }
+        const reqBaseline =
+          localWorstMinY -
+          ARTICULATION_CONSTANTS.dynamicGap -
+          maxHalfWithCap -
+          opticalCenterOffset;
+        baselineY = Math.min(baselineY, reqBaseline);
+      } else {
+        let localWorstMaxY = 2.2;
+        for (const obs of obstacles) {
+          if (overlapsHorizontally(obs, xMin, xMax, 0.1)) {
+            localWorstMaxY = Math.max(localWorstMaxY, obs.maxY);
+          }
+        }
+        const reqBaseline =
+          localWorstMaxY +
+          ARTICULATION_CONSTANTS.dynamicGap +
+          maxHalfWithCap -
+          opticalCenterOffset;
+        baselineY = Math.max(baselineY, reqBaseline);
+      }
+    }
+
+    if (!Number.isFinite(baselineY)) continue;
+
+    const sideDynBoxes: BBox[] = [];
+    for (const d of dynGroup) {
       const color = d.spec.color ?? resolveHighlightColor(d.spec.highlightTag, palette);
       const gx = d.anchorX - d.spec.anchorOffsetX;
-      items.push(
-        makeGlyphBox(
-          d.spec.glyphName,
-          gx,
-          baselineY,
-          'dynamic',
-          metrics,
-          1,
-          d.spec.eventId,
-          color,
-          d.spec.highlightTag
-        )
+      const gb = makeGlyphBox(
+        d.spec.glyphName,
+        gx,
+        baselineY,
+        'dynamic',
+        metrics,
+        1,
+        d.spec.eventId,
+        color,
+        d.spec.highlightTag
       );
+      dynamicItems.push(gb);
+      sideDynBoxes.push(gb.bbox);
+    }
+
+    const yCenter = baselineY + opticalCenterOffset;
+    for (const frag of hpGroup) {
+      const totalSpan = frag.x1 - frag.x0;
+      if (totalSpan < HAIRPIN_CONSTANTS.minFragSpan - 1e-9) continue;
+
+      let segments: Array<{ x0: number; x1: number }> = [{ x0: frag.x0, x1: frag.x1 }];
+      for (const db of sideDynBoxes) {
+        const fMin = db.minX - HAIRPIN_CONSTANTS.dynGap - capR;
+        const fMax = db.maxX + HAIRPIN_CONSTANTS.dynGap + capR;
+        if (fMax <= frag.x0 + 1e-9 || fMin >= frag.x1 - 1e-9) continue;
+        const nextSegs: Array<{ x0: number; x1: number }> = [];
+        for (const seg of segments) {
+          if (fMax <= seg.x0 || fMin >= seg.x1) {
+            nextSegs.push(seg);
+          } else {
+            if (fMin > seg.x0) {
+              nextSegs.push({ x0: seg.x0, x1: Math.min(seg.x1, fMin) });
+            }
+            if (fMax < seg.x1) {
+              nextSegs.push({ x0: Math.max(seg.x0, fMax), x1: seg.x1 });
+            }
+          }
+        }
+        segments = nextSegs;
+        if (segments.length === 0) break;
+      }
+
+      const drawable = segments.filter((seg) => seg.x1 - seg.x0 >= HAIRPIN_CONSTANTS.minFragSpan - 1e-9);
+      const effStart =
+        frag.hasIncomingSeam && drawable.length > 0 && drawable[0]!.x0 > frag.x0 + 1e-9
+          ? drawable[0]!.x0
+          : frag.x0;
+      const effEnd =
+        frag.hasOutgoingSeam &&
+        drawable.length > 0 &&
+        drawable[drawable.length - 1]!.x1 < frag.x1 - 1e-9
+          ? drawable[drawable.length - 1]!.x1
+          : frag.x1;
+      const effSpan = effEnd - effStart;
+      if (effSpan < HAIRPIN_CONSTANTS.minFragSpan - 1e-9) continue;
+
+      const color = frag.color ?? resolveHighlightColor(frag.highlightTag, palette);
+      for (const seg of drawable) {
+        const t0 = (seg.x0 - effStart) / effSpan;
+        const t1 = (seg.x1 - effStart) / effSpan;
+        const cLeftFrac = frag.leftFraction + (frag.rightFraction - frag.leftFraction) * t0;
+        const cRightFrac = frag.leftFraction + (frag.rightFraction - frag.leftFraction) * t1;
+        const leftHalf = HAIRPIN_CONSTANTS.halfAperture * cLeftFrac;
+        const rightHalf = HAIRPIN_CONSTANTS.halfAperture * cRightFrac;
+
+        hairpinItems.push(
+          {
+            kind: 'line',
+            x1: seg.x0,
+            y1: yCenter + leftHalf,
+            x2: seg.x1,
+            y2: yCenter + rightHalf,
+            thickness,
+            role: 'hairpin',
+            color,
+            highlightTag: frag.highlightTag,
+          },
+          {
+            kind: 'line',
+            x1: seg.x0,
+            y1: yCenter - leftHalf,
+            x2: seg.x1,
+            y2: yCenter - rightHalf,
+            thickness,
+            role: 'hairpin',
+            color,
+            highlightTag: frag.highlightTag,
+          }
+        );
+      }
     }
   }
 
-  return items;
+  return { dynamicItems, hairpinItems };
+}
+
+export function layoutDynamics(
+  dynamicAnchors: readonly DynamicAnchorInput[],
+  existingItems: readonly LayoutItem[],
+  palette: Readonly<Record<string, string>> | undefined,
+  metrics: SmuflMetrics
+): GlyphBox[] {
+  return layoutDynamicsAndHairpins(dynamicAnchors, [], existingItems, palette, metrics).dynamicItems;
 }

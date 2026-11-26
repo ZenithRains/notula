@@ -119,3 +119,27 @@
 - **硬门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测增至 **20 文件 143 tests（143/143 passing）**；`dist-lib/index-*.js` `215.28 kB`（`66.69 kB` gzip）、`dist-lib/analyze-*.js` `73.99 kB`（`17.69 kB` gzip）、`dist-lib/audio.js` `18.90 kB`（`6.04 kB` gzip）、`dist-lib/integrations.js` `0.23 kB`，零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，Preset 13 & Preset 9，`454df2de`）**：播放中仅发声类切换 `.notula-playing` 蓝色高亮（连线/奏法/力度保持黑色），点击 Stop 后 `.notula-playing` 清零并无损恢复 `@leading`/`#dc2626` 等教学着色，0 console errors。
 - **主动错峰休眠**：已完成 Cycle 3 & Cycle 4 两轮闭环，提交后清理 Worker 并进入 45 分钟（`2700s`）零消耗防撞墙休眠。
+
+---
+
+## Cycle 5 — 调号转调取消还原（`STAFF-07`）与渐变力度连线（`HAIRPIN-01..04` + `AUD-05`）闭环
+
+- **时间**：`2026-11-27 02:51 – 04:11 CST`（Cycle 4 45 分钟冷却结束于 `02:51:46 CST`）
+- **基线版本**：`d1dd581`（Cycle 4，20 文件 / 143 tests 全绿）
+- **本地提交**：`feat(cycle-5): key signature cancellations and dynamic hairpins with continuous audio contour`
+
+### 1. Phase A 实证体检 & Phase B 双 AI 辩论定案
+- **Codex 辩论定案（Strict Clean-Room + Zero Runtime Deps）**：
+  - **Deliverable 1 — 调号转调与小节内 `\key`/`\clef` 延迟生效（`STAFF-07`）**：新增 `MeasureIR.previousKey`、`buildKeySignatureGlyphSequence`（组内 `0.25 sp`、非空双组间 `keyCancelGroupGap = 0.35 sp`，全部还原记号均按新谱号查找五线谱步位），支持升号减号/升号增号/降号减号/降号增号/跨家族换徽与全归 C 大调全部 6 种转调矩阵，系统行首回 C 大调保持 `showKey` 渲染还原组，内嵌变调与 `targetWidth` 齐平右移对齐；小节中途 `\key` / `\clef` 发射 `IR_MID_MEASURE_KEY` / `IR_MID_MEASURE_CLEF` 并完整延迟至下一小节生效，保留当拍已有临时记号规则，并处理复调空白分支/短分支与 `endShowClef` / `endShowKey` 显式重复声明。
+  - **Deliverable 2 — 渐变力度连线与连续音量包络（`HAIRPIN-01..04` + `AUD-05`）**：DSL 新增紧邻词素 `\<` / `\>` / `\!` 与 `^\<` / `_\<` / `^\>` / `_\>`（含 `PARSE_INVALID_HAIRPIN_PLACEMENT` / `PARSE_ORPHAN_POSTFIX`），IR 新增 `HairpinIR` 跨声部合并、反复跨线校准与冲突诊断（`IR_HAIRPIN_*`）；排版层通过 `HAIRPIN-03` 结束事件 `O(1)` 预索引保证 DP 前 `>= minSpan (1.5 sp)` 与共拍 `sharedOnsetGap (0.4 sp)`，统一 `DYN-03` 光学基线（`computeHairpinOpticalCenterOffset(metrics)` 动态由激活 `metrics.glyphs.dynamicPiano` 与 `dynamicForte` 垂直中点均值计算，Bravura 下为 `0.424 sp`）、带外扩 `dynGap + r` 的 `\sfz` 避让裁剪与跨 2/3+ 系统接缝迁移插值（`clamp(i/(k+1), 0.35, 0.65)`），以及 `itemToObstacleBoxes` / `getItemBBox` / `measureItemsVerticalEnvelope` / `computeItemsFullBBox` 全圆帽 `r = hairpinThickness / 2 (0.08 sp)` 包络、Font/Standalone/HAST `strokeLineCap: 'round'` `<line class="notula-hairpin">`；音频层新增 `AUD-05`（分段线性发声轮廓、裸 `\!` `±0.18` 夹紧 `[0.24, 1.00]`、反复复原、无 hairpin 谱表零开销快路径、延音归一化 `gainContour` 与 `NotulaPlayer` 单串联 `contourGain` 调度，守住 `\fp` 同点双跳阶跃与倚音 `AUD-03` 回退）。
+
+### 2. Phase C 落地与 Swarm 并行协作（Coordinator + 2 个互斥 Worker）
+- **Coordinator**：`src/dsl/{ast,lexer,parser}.ts`、`src/ir/{types,analyze}.ts`、`src/svg/emitter.ts`、`tests/key-changes-hairpins.test.ts`（新建）。
+- **`engraving-keys-hairpins`**：`src/layout/{types,staff,articulations,systems,annotations}.ts`。
+- **`audio-spec-presets`**：`src/audio/{timeline,player}.ts`、`playground/main.ts`（新增 Presets 14 & 15）、`tests/{audio-timeline,dist-smoke}.test.ts`、`spec/{02,13,14,REVIEW_CHECKLIST}.md`。
+
+### 3. Phase D 对抗审查、全门禁与真机实拍闭环
+- **Codex 对抗审查与收敛链（共 10 轮严格闭环）**：
+  - `task-2094` (`0 P0 / 5 P1 / 3 P2`) -> `task-2199` (`0 P0 / 2 P1 / 2 P2`) -> `task-2268` (`0 P0 / 1 P1 / 3 P2`) -> `task-2326` (`0 P0 / 1 P1 / 4 P2`) -> `task-2368` (`0 P0 / 0 P1 / 3 P2`) -> `task-2397` (`0 P0 / 0 P1 / 5 P2`) -> `task-2448` (`0 P0 / 0 P1 / 3 P2`) -> `task-2492` (`0 P0 / 0 P1 / 2 P2`) -> `task-2517` (`0 P0 / 0 P1 / 1 P2`) -> 终审 **`task-2535`（`0 P0 · 0 P1 · 0 P2 — Verdict PASS`）**。
+- **硬门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测增至 **21 文件 152 tests（152/152 passing）**；`dist-lib/index-DLWn_GI8.js` `226.51 kB`（`69.74 kB` gzip）、`dist-lib/analyze-Dg_-pcNi.js` `88.47 kB`（`21.12 kB` gzip）、`dist-lib/audio.js` `24.91 kB`（`7.71 kB` gzip）、`dist-lib/integrations.js` `0.23 kB`，零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，Presets 14 & 15，`15b2db50`）**：Preset 14 三行系统（`652.8 × 802.9 px`，Font `63` `<text>` vs Standalone `73` `<path>`）清晰渲染 C 大调还原组与跨家族升降号取消；Preset 15（`.notula-hairpin` 常宽 `16` 条 / `wrap=36` 折行 `20` 条，零 `data-event-id`，`\sfz` 净空与跨系统开口接缝齐整，Play 中 `.notula-playing` = `5` 且 Stop 后归 `0`，0 console errors）。

@@ -8,6 +8,7 @@ import type {
   Diagnostic,
   DynamicKind,
   FingeringDigit,
+  HairpinKind,
   MarkPlacement,
   PitchLetter,
   Span,
@@ -17,6 +18,7 @@ import type {
 export type {
   ArticulationKind,
   DynamicKind,
+  HairpinKind,
   MarkPlacement,
   TimeSignatureSymbol,
 } from '../dsl/ast.js';
@@ -167,10 +169,28 @@ export interface VoiceIR {
   readonly beamGroups: readonly BeamGroupIR[];
 }
 
+export interface HairpinIR {
+  readonly id: string;
+  readonly kind: 'cresc' | 'dim';
+  readonly placement: 'above' | 'below';
+  readonly startMeasure: number;
+  readonly startEventId: string;
+  readonly startBeat: Rational;
+  readonly endMeasure: number;
+  readonly endEventId: string;
+  readonly endBeat: Rational;
+  readonly startDynamic?: DynamicKind;
+  readonly endDynamic?: DynamicKind;
+  readonly endReason: 'stop' | 'dynamic';
+  readonly color?: string;
+  readonly highlightTag?: string;
+}
+
 export interface MeasureIR {
   readonly index: number;
   readonly clef: ClefName;
   readonly key: KeySignatureIR;
+  readonly previousKey?: KeySignatureIR;
   readonly time: TimeSignatureIR;
   readonly showClef: boolean;
   readonly showKey: boolean;
@@ -194,6 +214,7 @@ export interface StaffIR {
   readonly ties: readonly TieLinkIR[];
   readonly slurs: readonly SlurLinkIR[];
   readonly tuplets: readonly TupletIR[];
+  readonly hairpins?: readonly HairpinIR[];
 }
 
 export type StaffGroupKind = 'single' | 'grandStaff' | 'stacked';

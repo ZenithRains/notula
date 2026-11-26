@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎与实时跟随高亮（`AUD-01`–`AUD-04`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络与实时跟随高亮（`AUD-01`–`AUD-05`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -124,6 +124,33 @@
   - Font SVG（`<text>`）、Standalone Paths SVG（`<path>`）、HAST（`dataEventId`）、`stem`/`ledgerLine`（`<rect>`）及单音 `graceSlash`（`<line>`）均携带准确 `data-event-id`；`beam`、`tie`、`slur`、`tupletBracket`、`tupletDigit` 及多音成杠 `graceSlash` 均不携带 `data-event-id`。
   - `<< { c'4-. r4 r2 } \\ { c'4 r4 r2 } >>` 的合并符头及加线输出 `data-event-id="ev-1 ev-4"`，而两声部各自符干仅分别携带 `ev-1` 与 `ev-4`。
   - 多块同时交互时点击新块 Play 立即停止旧块、将旧块按钮重置为 `'Play'` 并清除其高亮。
+
+---
+
+## AUD-05：渐强/渐弱连线连续增益包络（`GainContourPoint` & `contourGain`）
+- **置信度**：`[STANDARD]`（无终点力度默认步进 `±0.18` 为 `[VERIFY-BOOK]`）
+- **规则出处**：`AUD-03` 共用延长音时钟与分段线性动态包络模型。
+- **数学定义**：
+  1. **分谱表连续力度轮廓 $v(t)$**：
+     - 同时兼容 `expandRepeats: true` 与 `expandRepeats: false`：对每个 `StaffIR.hairpins` 中的 `HairpinIR`，在展开步序 `steps` 中匹配连续完整的小节穿越段（`startMeasure..endMeasure` 无中途反复回跳 `restoreOnEntry`），经共用延长音时钟映射为播放秒区间 $[t_0, t_1]$（要求 $t_1 > t_0$）。
+     - 按时间递增建立分谱表分段线性轮廓段 `ContourSegment[]`：
+       - **起点力度 $v_0$**：取 $t_0$ 处先结算前序终止与同时刻稳态力度（含前一个裸 `\!` 持久力度或同拍位稳态记号）后的有效稳态力度；
+       - **终点力度 $v_1$**：若 `hp.endReason === 'dynamic'`，取 `STEADY_DYNAMIC_VELOCITIES[hp.endDynamic]`；否则（裸 `\!`）取 `clamp(v_0 + (kind === 'cresc' ? 0.18 : -0.18), 0.24, 1.00)` `[VERIFY-BOOK]`，并于 $t_1$ 之后持久成为 `steadyVel`；
+       - **连续时间推进**：休止符（`rest`）、空白占位符（`spacer`）及 `fermata` 保持时间均通过共用播放时钟自然推进 $\frac{t - t_0}{t_1 - t_0}$；
+       - **反复边界恢复**：遇向后反复回跳 `restoreOnEntry` 时清除任何未闭合并恢复入口 `savedSteadyVel`，严禁跨越反复线泄漏未完成轮廓。
+  2. **起音采样、瞬态 `sfz`/`fp` 与倚音**：
+     - 音符起音名义力度 `velocity` 采样起音时刻的轮廓值（叠加以首段 `accent`/`marcato` 增益）；在包含 hairpin 的谱表上，当倚音真实前置播放时刻 `gStart` 落入活跃 hairpin 轮廓段或跨越反复回归边界的预置前滚区（`entry.restoreOnEntry && gStart < occStartSec`）时按 `gStart` 时刻采样连续轮廓，无 hairpin 的谱表及其他情形保持 `AUD-03` 主音稳态基值规则（`Math.max(0.10, baseVel * 0.76)`）；
+     - `\sfz` 处于激活 hairpin 内时，保持瞬态强起音 `Math.min(1.0, Math.max(0.92, contourAtBeat + 0.22))` 且写出 `sustainVelocity = contourAtBeat`（hairpin 外保持 `sustainVelocity = undefined`），且不改变轮廓走势；`\fp` 仅在 hairpin 外或显式 `\!` 后出现并独立重置 `steadyVel = 0.46`。
+  3. **延音线合并与门控后归一化 `gainContour`**：
+     - 在**延音线合并与末段门控**确定最终 `[startSec, startSec + durationSec]` 之后，仅对重叠至少一段 hairpin 轮廓且存在非零斜率（`isHairpin && |v1 - v0| > 1e-9`）或段落间阶跃跳变（`|v_next.v0 - v_prev.v1| > 1e-9`，例如在延音中途遇 `\!\fp` 复位）的非倚音发声 `AudioNoteEvent` 生成 `gainContour: readonly GainContourPoint[]`（`{ offsetSec, multiplier }`）。
+     - 所有倍率一律除以起音稳态参考值 `steadyAtAttack` 归一化，避免与 `ev.velocity` 双重相乘：首点 `{ offsetSec: 0, multiplier: 1 }`，保留 `(0, durationSec)` 内全部轮廓拐点（遇同 `offsetSec` 阶跃跳变时同时保留跃变前末点与跃变后新起点），末点 `{ offsetSec: durationSec, multiplier: contour(end) / steadyAtAttack }`；由于 `offsetSec` 相对 `ev.startSec`，天然对起首倚音前置平移 `shiftSec` 不变。
+  4. **`NotulaPlayer` 单串联 `contourGain` 调度**：
+     - 在 `scheduleNote` 中，若 `ev.gainContour` 存在且含多点（或非 `1` 倍率），在共享 `env` 之后串联单个 `contourGain = ctx.createGain()`（`env.connect(contourGain); contourGain.connect(dest)`，使 `'piano'` 双振荡器共同受控且不改变 ADSR、`stop()` 或 `visualSpans`）。
+     - 对首点及任何同 `offsetSec` 阶跃跳变点调用 `setValueAtTime(max(0.01, mult_i), startTime + offset_i)`（避免斜坡抹平 `\fp` 阶跃），其余推进时刻依次调用 `linearRampToValueAtTime(max(0.01, mult_i), startTime + offset_i)`，末点自然保持至包络释音结束。
+- **可测不变量（Invariants）**：
+  - `c'2\p\< ~ c'4 d'4\f` 仅产生 1 个 `c'` 振荡器起音事件并在单串联 `contourGain` 上完成连续斜坡；跨 `\p\< ... \f\> ... \pp` 的延音链产出包含中间拐点的多段 `gainContour`。
+  - 大谱表共用 `fermata` 保持或休止符延长期间，另一谱表的 hairpin 按实际流逝播放秒连续推进；裸 `\!` 产生活性 `±0.18`（夹紧 `[0.24, 1.00]`）并持久影响后续音符及后续 hairpin。
+  - 反复第 2 遍恢复入口稳态力度与轮廓；`expandRepeats: false` 仅生成单遍轮廓；`\sfz` 在 hairpin 内保留瞬态强音同时连续缩放；`\fp` 独立重置为 `0.46`；在含 hairpin 的谱表上，倚音于落入活跃 hairpin 轮廓段或跨越反复回归边界预置前滚区（`entry.restoreOnEntry && gStart < occStartSec`）时按真实前置播放时间 `gStart` 采样，无 hairpin 的谱表及其他情形回退至 `AUD-03` 主音稳态基值规则，且起首倚音平移下 `gainContour.offsetSec` 保持不变。
 
 ---
 

@@ -77,6 +77,10 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     for (const file of audioClosure) {
       expect(file).not.toBe(ENTRY_INDEX);
       expect(file).not.toBe(ENTRY_INTEGRATIONS);
+      const jsCode = fs.readFileSync(file, 'utf8');
+      for (const spec of parseStaticSpecifiers(jsCode)) {
+        expect(spec).not.toMatch(/layout|bravura-glyph-paths|integrations/);
+      }
       const mapPath = `${file}.map`;
       expect(fs.existsSync(mapPath)).toBe(true);
       const map = JSON.parse(fs.readFileSync(mapPath, 'utf8')) as { sources?: string[] };
@@ -290,11 +294,27 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
     }
 
-    // 16-bar Grand Staff reflow benchmark (< 250 ms)
-    const rhBar = "c'8( d'8 e'8 f'8) g'4 <e' g'>4";
-    const lhBar = 'c4 g4 <c g>2';
-    const rh = Array.from({ length: 16 }, () => rhBar).join(' | ');
-    const lh = Array.from({ length: 16 }, () => lhBar).join(' | ');
+    // 16-bar Grand Staff reflow benchmark with active cross-system hairpins (< 250 ms)
+    const rhBars = Array.from({ length: 16 }, (_, idx) => {
+      if (idx === 0) return "c'8\\p\\<( d'8 e'8 f'8) g'4 <e' g'>4";
+      if (idx === 3) return "c'8( d'8 e'8 f'8) g'4 <e' g'>4\\f";
+      if (idx === 4) return "c'8\\>( d'8 e'8 f'8) g'4 <e' g'>4";
+      if (idx === 7) return "c'8( d'8 e'8 f'8) g'4 <e' g'>4\\!";
+      if (idx === 8) return "c'8\\<( d'8 e'8 f'8) g'4 <e' g'>4";
+      if (idx === 11) return "c'8( d'8 e'8 f'8) g'4 <e' g'>4\\ff";
+      if (idx === 12) return "c'8\\>( d'8 e'8 f'8) g'4 <e' g'>4";
+      if (idx === 15) return "c'8( d'8 e'8 f'8) g'4 <e' g'>4\\p";
+      return "c'8( d'8 e'8 f'8) g'4 <e' g'>4";
+    });
+    const lhBars = Array.from({ length: 16 }, (_, idx) => {
+      if (idx === 0) return 'c4\\p\\< g4 <c g>2';
+      if (idx === 3) return 'c4 g4 <c g>2\\f';
+      if (idx === 8) return 'c4\\> g4 <c g>2';
+      if (idx === 11) return 'c4 g4 <c g>2\\p';
+      return 'c4 g4 <c g>2';
+    });
+    const rh = rhBars.join(' | ');
+    const lh = lhBars.join(' | ');
     const grand16 = `\\grandStaff {\n  \\staff { \\clef treble \\time 4/4 ${rh} |. }\n  \\staff { \\clef bass \\time 4/4 ${lh} |. }\n}`;
 
     const t0 = performance.now();
@@ -305,6 +325,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(pass1.layout.systems?.length).toBeGreaterThanOrEqual(2);
     expect(pass2.layout.systems?.length).toBeGreaterThan(pass1.layout.systems!.length);
     expect(pass2.svg).toContain('<svg');
+    expect(pass2.svg).toContain('notula-hairpin');
     expect(elapsedMs).toBeLessThan(250);
   });
 });

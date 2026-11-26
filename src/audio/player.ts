@@ -362,13 +362,41 @@ export class NotulaPlayer {
     }
     env.gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
+    const contour = ev.gainContour;
+    const hasContour =
+      contour !== undefined &&
+      contour.length > 0 &&
+      (contour.length > 1 || Math.abs(contour[0]!.multiplier - 1) > 1e-6);
+
+    let noteOut: AudioNode = dest;
+    if (hasContour) {
+      const contourGain = ctx.createGain();
+      const clampMult = (m: number): number => (Number.isFinite(m) ? Math.max(0.01, m) : 1);
+      const pt0 = contour[0]!;
+      let prevOffset = Number.isFinite(pt0.offsetSec) ? Math.max(0, pt0.offsetSec) : 0;
+      const t0 = startTime + prevOffset;
+      contourGain.gain.setValueAtTime(clampMult(pt0.multiplier), t0);
+      for (let i = 1; i < contour.length; i++) {
+        const pt = contour[i]!;
+        if (!Number.isFinite(pt.offsetSec) || pt.offsetSec < 0) continue;
+        if (Math.abs(pt.offsetSec - prevOffset) <= 1e-9) {
+          contourGain.gain.setValueAtTime(clampMult(pt.multiplier), startTime + pt.offsetSec);
+        } else {
+          contourGain.gain.linearRampToValueAtTime(clampMult(pt.multiplier), startTime + pt.offsetSec);
+          prevOffset = pt.offsetSec;
+        }
+      }
+      contourGain.connect(dest);
+      noteOut = contourGain;
+    }
+
     if (waveform === 'piano') {
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
       filter.frequency.setValueAtTime(2600, startTime);
       filter.frequency.exponentialRampToValueAtTime(1100, startTime + dur);
       filter.connect(env);
-      env.connect(dest);
+      env.connect(noteOut);
 
       const osc1 = ctx.createOscillator();
       osc1.type = 'triangle';
@@ -389,7 +417,7 @@ export class NotulaPlayer {
 
       this.activeNodes.push({ osc: osc1, gain: env }, { osc: osc2, gain: overtoneGain });
     } else {
-      env.connect(dest);
+      env.connect(noteOut);
       const osc = ctx.createOscillator();
       osc.type = waveform;
       osc.frequency.setValueAtTime(ev.frequencyHz, startTime);
