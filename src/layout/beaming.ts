@@ -131,8 +131,14 @@ function segmentHasWedge(
         if (y < lineBot && lineBot - y < thresh) return true;
       }
 
-      // Shallow slope crossing a staff line creates a visible diagonal wedge
-      if (Math.abs(slope) > 1e-5 && Math.abs(slope) < 0.45 && eMin < lineBot && eMax > lineTop) {
+      // Shallow slope crossing or exiting a staff line band creates a visible diagonal wedge
+      if (
+        Math.abs(slope) > 1e-5 &&
+        Math.abs(slope) < 0.45 &&
+        ((eMin < lineBot && eMax > lineTop) ||
+          (eMin <= lineTop && eMax > lineTop + 0.05) ||
+          (eMax >= lineBot && eMin < lineBot - 0.05))
+      ) {
         return true;
       }
     }
@@ -227,7 +233,14 @@ export function layoutBeamGroup(
   }
 
   const dy = yLast - yFirst;
-  const maxDeltaY = Math.min(BEAM_CONSTANTS.maxDeltaYCap, BEAM_CONSTANTS.maxSlope * xSpan);
+  let maxDeltaY = Math.min(
+    BEAM_CONSTANTS.maxDeltaYCap,
+    BEAM_CONSTANTS.maxSlope * xSpan,
+    Math.abs(dy)
+  );
+  if (cols.length === 2 && Math.abs(dy) <= 0.51) {
+    maxDeltaY = Math.min(maxDeltaY, 0.37);
+  }
 
   const candidateDeltas = new Set<number>([0]);
   if (!forcedFlat && Math.abs(dy) > 1e-6) {

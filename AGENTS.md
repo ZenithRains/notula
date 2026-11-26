@@ -4,6 +4,24 @@
 
 ---
 
+## 0. 产品定位与范围红线（Scope & Anti-Goals）
+
+**Notula** 定位于：**面向网页、Markdown、乐理教育者、音乐理论家与 AI 文档的轻量乐谱片段引擎（Music Snippet Engine）**，对标 KaTeX 的极轻体积、同步纯函数渲染与印刷级克制美学（1 个符号 ～ 16 小节单页自适应谱例）。
+
+### 坚决不做（Strict Anti-Goals）
+- 多页分页引擎（Multi-page pagination）与翻页优化（Page-turn optimization）
+- 标题 / 页眉 / 页脚 / 出版级版心装帧
+- 管弦乐多行总谱隐藏空谱表（Hide empty staves）与分谱提取（Part extraction）
+- 整本曲谱桌面出版软件功能
+
+### 必须保留的核心能力
+- **华彩与旋律表达力**：变宽双贝塞尔延音线（Tie）/ 圆滑线（Slur）、任意连音符（Tuplets）、倚音/短倚音（Grace / Acciaccatura）、无拍号自由拍（`\cadenzaOn`）、反复小节线、`\relative` 语法糖、`!`/`?`。
+- **和声与复调教学谱例**：双声部（SATB）与钢琴大谱表（Grand Staff）。
+- **单页响应式自动折行**：容器宽度自适应折行（仅单页断行，不做分页）。
+- **三级嵌入与教学交互**：`Micro-Inline` / `Compact-Inline` / `Display Block`、教学局部着色高亮与分析标注层、零字体独立 SVG Path 导出、轻量 Web Audio 试听。
+
+---
+
 ## 1. 知识产权与净室边界（Clean-Room Policy）
 
 本项目以 **MIT License** 开源发布，必须保持绝对的许可证纯洁性与零传染风险。

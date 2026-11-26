@@ -55,8 +55,8 @@
      - 若 `y_0 == y_{n-1}`，强制水平（目标垂直落差 `targetDeltaY = 0`）；
      - 若 `n >= 3` 且任意中间音符严格越出两端范围（朝上时 `y_i > max(y_0, y_{n-1})`，朝下时 `y_i < min(y_0, y_{n-1})`），强制水平 `targetDeltaY = 0`。
   2. **有限斜率候选生成与上限夹紧**：
-     - 设原始首尾差 `dy = y_{n-1} - y_0`（方向为 `sign(dy) ∈ {-1, 0, +1}`），`maxSlope = 0.40` `[VERIFY-BOOK]`，理论最大合法垂直落差 `maxDeltaY = min(1.5, maxSlope * xSpan)`。
-     - 若未强制水平：以压缩落差 `desiredDeltaY = clamp(dy * 0.65, -maxDeltaY, +maxDeltaY)` 为参考，生成有限候选垂直落差集合 `ΔY ∈ { 0, ±0.5, ±1.0 }`（仅保留与 `dy` 同号且 `|ΔY| <= maxDeltaY` 者，并包含接近 `desiredDeltaY` 者；对于极端短跨度 `maxDeltaY < 0.5`，允许 `desiredDeltaY` 或 `0`）。
+     - 设原始首尾差 `dy = y_{n-1} - y_0`（方向为 `sign(dy) ∈ {-1, 0, +1}`），`maxSlope = 0.40` `[VERIFY-BOOK]`，理论最大合法垂直落差 `maxDeltaY = min(1.5, maxSlope * xSpan, |dy|)`；对于 2 音符二度级进组（`n == 2 && |dy| <= 0.51 sp`），进一步收紧 `maxDeltaY = min(maxDeltaY, 0.37 sp)`，使其在谱表内保持水平或温和的 Sit-to-Hang（`±0.37 sp`）而不跨线产生楔形。
+     - 若未强制水平：以压缩落差 `desiredDeltaY = clamp(dy * 0.65, -maxDeltaY, +maxDeltaY)` 为参考，生成有限候选垂直落差集合 `ΔY ∈ { 0, ±0.37, ±0.5, ±1.0, ±1.5 }`（仅保留与 `dy` 同号且 `|ΔY| <= maxDeltaY` 者，并包含接近 `desiredDeltaY` 者）。
 
 ### `BEAM-05` & `BEAM-06` 有限可行解集协同求解（消楔形 + 最小符干保护 + 斜杠内裁）`[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
 - **出处**：Ted Ross *The Art of Music Engraving* p. 97–110 + `Bravura.json` (`beamThickness = 0.5`, `beamSpacing = 0.25`, `staffLineThickness = 0.13`) + Gould *Behind Bars* p. 25。

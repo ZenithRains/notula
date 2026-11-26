@@ -17,15 +17,15 @@ d''4 g'8 a' b' c'' | d''4 g'4 g'4 | e''4 c''8 d'' e'' fis'' | g''4 g'4 g'4 |.
     label: '2. 16th Beams & Beamlets',
     code: `% Auto-beaming, 4/4 half-bar split, and secondary beamlets
 \\clef treble \\time 4/4
-c'8 d' e' f' g' a' b' c'' | c'8. d'16 e'16 f'8. g'16 e'8 c'16 r16 r4 |.
+c'8 d' e' f' g' a' b' c'' | c'8. d'16 e'16 f'8. g'16 e'8 c'16 r4 |.
 `,
   },
   {
     label: '3. Dense Accidentals & Seconds',
     code: `% Second-interval displacement, 4-note cluster, right-to-left accidental stack
 \\clef treble \\time 4/4
-<c' d'>4 <a' b'>4 <c' d' e' f'>4 <c' d' e'>4. |
-<cis' eis' gis' bis'>4 <des' f' aes' ces''>4 <ais' b'>4 <b' c'' d'' e''>4. |.
+<c' d'>4 <a' b'>8 <c' d' e' f'>4 <c' d' e'>4. |
+<cis' eis' gis' bis'>4 <des' f' aes' ces''>8 <ais' b'>4 <b' c'' d'' e''>4. |.
 `,
   },
   {

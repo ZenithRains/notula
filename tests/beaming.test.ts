@@ -57,4 +57,29 @@ describe('Beaming, Wedge Elimination, and Minimum Stems (BEAM-01..06)', () => {
       }
     }
   });
+
+  it('caps 2-note second-interval beam slant to <= 0.37 sp without staff-line wedges (e\'16 f\'8.)', () => {
+    const tree = layoutScore(analyze(parse("\\clef treble \\time 4/4 e'16 f'8. r2.")), {
+      metrics: BRAVURA_METRICS,
+    });
+    const beams = tree.items.filter((i): i is PolygonShape => i.kind === 'polygon' && i.role === 'beam');
+    expect(beams.length).toBeGreaterThanOrEqual(1);
+    const primary = beams[0]!;
+    const pts = primary.points;
+    expect(Math.abs(pts[1]!.y - pts[0]!.y)).toBeLessThanOrEqual(0.37 + 1e-6);
+
+    const halfStaff = BRAVURA_METRICS.engravingDefaults.staffLineThickness / 2;
+    for (const b of beams) {
+      for (const L of [-2, -1, 0, 1, 2]) {
+        for (const y of [b.points[0]!.y, b.points[1]!.y, b.points[2]!.y, b.points[3]!.y]) {
+          if (y > L + halfStaff) {
+            expect(y - (L + halfStaff)).toBeGreaterThanOrEqual(0.18 - 1e-6);
+          }
+          if (y < L - halfStaff) {
+            expect(L - halfStaff - y).toBeGreaterThanOrEqual(0.18 - 1e-6);
+          }
+        }
+      }
+    }
+  });
 });

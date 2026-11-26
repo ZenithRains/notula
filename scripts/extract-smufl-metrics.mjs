@@ -61,6 +61,25 @@ const MVP_GLYPHS = [
   'timeSigCutCommon',
   // Barline repeat dot (1)
   'repeatDot',
+  // Phase 2 Tuplets (11)
+  'tuplet0',
+  'tuplet1',
+  'tuplet2',
+  'tuplet3',
+  'tuplet4',
+  'tuplet5',
+  'tuplet6',
+  'tuplet7',
+  'tuplet8',
+  'tuplet9',
+  'tupletColon',
+  // Phase 2 Grace slashes (2)
+  'graceNoteSlashStemUp',
+  'graceNoteSlashStemDown',
+  // Phase 2 Articulations (3)
+  'articStaccatoAbove',
+  'articAccentAbove',
+  'articTenutoAbove',
 ];
 
 async function fetchJson(url) {
@@ -179,8 +198,8 @@ export const BRAVURA_METRICS: SmuflMetrics = ${JSON.stringify(
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 37) {
-    throw new Error(`Expected 37 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 53) {
+    throw new Error(`Expected 53 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

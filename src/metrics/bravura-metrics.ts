@@ -37,7 +37,23 @@ export type SmuflGlyphName =
   | 'timeSig9'
   | 'timeSigCommon'
   | 'timeSigCutCommon'
-  | 'repeatDot';
+  | 'repeatDot'
+  | 'tuplet0'
+  | 'tuplet1'
+  | 'tuplet2'
+  | 'tuplet3'
+  | 'tuplet4'
+  | 'tuplet5'
+  | 'tuplet6'
+  | 'tuplet7'
+  | 'tuplet8'
+  | 'tuplet9'
+  | 'tupletColon'
+  | 'graceNoteSlashStemUp'
+  | 'graceNoteSlashStemDown'
+  | 'articStaccatoAbove'
+  | 'articAccentAbove'
+  | 'articTenutoAbove';
 
 export interface GlyphMetric {
   readonly codepoint: string;
@@ -96,7 +112,7 @@ export const BRAVURA_METRICS: SmuflMetrics = {
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 37,
+  "glyphCount": 53,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -890,6 +906,262 @@ export const BRAVURA_METRICS: SmuflMetrics = {
       "width": 0.4,
       "height": 0.4,
       "advanceWidth": 0.4,
+      "anchors": null
+    },
+    "tuplet0": {
+      "codepoint": "U+E880",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.032
+      ],
+      "bBoxNE": [
+        1.272,
+        1.5
+      ],
+      "width": 1.272,
+      "height": 1.532,
+      "advanceWidth": 1.276,
+      "anchors": null
+    },
+    "tuplet1": {
+      "codepoint": "U+E881",
+      "unicode": "",
+      "bBoxSW": [
+        0.04,
+        0
+      ],
+      "bBoxNE": [
+        1.024,
+        1.488
+      ],
+      "width": 0.984,
+      "height": 1.488,
+      "advanceWidth": 0.984,
+      "anchors": null
+    },
+    "tuplet2": {
+      "codepoint": "U+E882",
+      "unicode": "",
+      "bBoxSW": [
+        0.04,
+        -0.024
+      ],
+      "bBoxNE": [
+        1.316,
+        1.5
+      ],
+      "width": 1.276,
+      "height": 1.524,
+      "advanceWidth": 1.276,
+      "anchors": null
+    },
+    "tuplet3": {
+      "codepoint": "U+E883",
+      "unicode": "",
+      "bBoxSW": [
+        0.04,
+        -0.032
+      ],
+      "bBoxNE": [
+        1.224,
+        1.5
+      ],
+      "width": 1.184,
+      "height": 1.532,
+      "advanceWidth": 1.184,
+      "anchors": null
+    },
+    "tuplet4": {
+      "codepoint": "U+E884",
+      "unicode": "",
+      "bBoxSW": [
+        0.04,
+        0
+      ],
+      "bBoxNE": [
+        1.252,
+        1.488
+      ],
+      "width": 1.212,
+      "height": 1.488,
+      "advanceWidth": 1.212,
+      "anchors": null
+    },
+    "tuplet5": {
+      "codepoint": "U+E885",
+      "unicode": "",
+      "bBoxSW": [
+        0.04,
+        -0.032
+      ],
+      "bBoxNE": [
+        1.308,
+        1.492
+      ],
+      "width": 1.268,
+      "height": 1.524,
+      "advanceWidth": 1.268,
+      "anchors": null
+    },
+    "tuplet6": {
+      "codepoint": "U+E886",
+      "unicode": "",
+      "bBoxSW": [
+        0.04,
+        -0.032
+      ],
+      "bBoxNE": [
+        1.256,
+        1.5
+      ],
+      "width": 1.216,
+      "height": 1.532,
+      "advanceWidth": 1.216,
+      "anchors": null
+    },
+    "tuplet7": {
+      "codepoint": "U+E887",
+      "unicode": "",
+      "bBoxSW": [
+        0.12,
+        -0.016
+      ],
+      "bBoxNE": [
+        1.332,
+        1.488
+      ],
+      "width": 1.212,
+      "height": 1.504,
+      "advanceWidth": 1.212,
+      "anchors": null
+    },
+    "tuplet8": {
+      "codepoint": "U+E888",
+      "unicode": "",
+      "bBoxSW": [
+        0.04,
+        -0.032
+      ],
+      "bBoxNE": [
+        1.292,
+        1.5
+      ],
+      "width": 1.252,
+      "height": 1.532,
+      "advanceWidth": 1.252,
+      "anchors": null
+    },
+    "tuplet9": {
+      "codepoint": "U+E889",
+      "unicode": "",
+      "bBoxSW": [
+        0.04,
+        -0.032
+      ],
+      "bBoxNE": [
+        1.256,
+        1.5
+      ],
+      "width": 1.216,
+      "height": 1.532,
+      "advanceWidth": 1.216,
+      "anchors": null
+    },
+    "tupletColon": {
+      "codepoint": "U+E88A",
+      "unicode": "",
+      "bBoxSW": [
+        0.04,
+        0.232
+      ],
+      "bBoxNE": [
+        0.484,
+        1.072
+      ],
+      "width": 0.444,
+      "height": 0.84,
+      "advanceWidth": 0.444,
+      "anchors": null
+    },
+    "graceNoteSlashStemUp": {
+      "codepoint": "U+E564",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        0
+      ],
+      "bBoxNE": [
+        2.02,
+        1.604
+      ],
+      "width": 2.02,
+      "height": 1.604,
+      "advanceWidth": 2.02,
+      "anchors": null
+    },
+    "graceNoteSlashStemDown": {
+      "codepoint": "U+E565",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -1.604
+      ],
+      "bBoxNE": [
+        2.02,
+        0
+      ],
+      "width": 2.02,
+      "height": 1.604,
+      "advanceWidth": 2.02,
+      "anchors": null
+    },
+    "articStaccatoAbove": {
+      "codepoint": "U+E4A2",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        0
+      ],
+      "bBoxNE": [
+        0.336,
+        0.336
+      ],
+      "width": 0.336,
+      "height": 0.336,
+      "advanceWidth": 0.336,
+      "anchors": null
+    },
+    "articAccentAbove": {
+      "codepoint": "U+E4A0",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        0.004
+      ],
+      "bBoxNE": [
+        1.356,
+        0.98
+      ],
+      "width": 1.356,
+      "height": 0.976,
+      "advanceWidth": 1.356,
+      "anchors": null
+    },
+    "articTenutoAbove": {
+      "codepoint": "U+E4A4",
+      "unicode": "",
+      "bBoxSW": [
+        -0.004,
+        0
+      ],
+      "bBoxNE": [
+        1.352,
+        0.192
+      ],
+      "width": 1.356,
+      "height": 0.192,
+      "advanceWidth": 1.352,
       "anchors": null
     }
   }
