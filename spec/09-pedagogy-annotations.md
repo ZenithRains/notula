@@ -14,7 +14,9 @@
      - 音高本体：`Pitch := PitchName OctaveMarks? ("!" | "?")? ("@" ColorOrRole)?`（其中内部 `@role` 仅在和弦 `<...>` 内部有效，故 `<c' e' g'@red>4` 仅将 `@red` 绑定至 `g'`）。
      - 独立音符及闭合和弦在可选时值与附点之后进入统一交错后缀循环：`(~ | "(" | ")" | "[" | "]" | "@" ColorOrRole | "^" StringLit | "_" StringLit | Fingering)*`，故 `b'4@leading` 绑定整个事件；词法中角色名在 `_`、`-`、`>`、`^`、`"` 等标点边界自动停止，确保 `@primary_"I"` 与 `@red-1` 准确切分。
      - 重复项处理：同一事件重复 `@role` 取后者并告警，重复指法按顺序保留并排布。
-- **语义调色板默认值（支持 `RenderOptions.palette` 覆写）**：
+- **语义调色板默认值与原型链安全解析（支持 `RenderOptions.palette` 覆写）**：
+  - `resolveHighlightColor(tagOrHex, customPalette)` 必须使用 **`Object.hasOwn(customPalette, tagOrHex)`** 与 **`Object.hasOwn(DEFAULT_PALETTE, tagOrHex)`** 查找自有属性，且校验返回值满足 `typeof val === 'string' && val.trim().length > 0`；
+  - 严禁通过普通方括号索引 `palette[tagOrHex]` 命中 `Object.prototype` 继承属性（如 `toString`、`constructor`、`__proto__`、`valueOf`），防止返回函数对象或抛出异常（未命中自有键且非合法 `#rgb`/`#rrggbb`/`#rrggbbaa` 时安全回退至 `DEFAULT_PALETTE.primary`）。
 
 | 语义角色 / 别名 | 默认十六进制色值 | 典型教学用途 |
 | :--- | :--- | :--- |
@@ -36,6 +38,7 @@
 - **可测不变量（Invariants）**：
   - `<c' e' g'@red>4` 中，`g'` 符头 `color === '#dc2626'`，`c'` 与 `e'` 符头 `color === undefined`，且 `stem.color === undefined`。
   - `\hl leading { b'8 c''8 }` 中，两个音符符头、符干与共同主符杠均具有 `color === '#dc2626'`。
+  - `\hl toString { c'4 }`、`\hl constructor { d'4 }`、`e'4@__proto__` 均解析为合法字符串颜色（`DEFAULT_PALETTE.primary`），绝不返回函数或抛出异常。
 
 ---
 
@@ -94,12 +97,24 @@ export interface TextBox {
      $$y_{\text{below}} = \min(\text{globalLowestInkY},\; -2.2) - 0.65 - \max(\text{labelLocalMaxY})$$
      使所有下方标签及最高数字栈与上方一切乐谱墨迹保持 `>= 0.65 sp` 净空并齐平同一基线 `[VERIFY-BOOK]`；
   6. 放置上方标签（`^"..."`，`fontSizeSp = 1.35 sp` `[VERIFY-BOOK]`），清除柱墨迹/指法/圆滑线/连音符 `>= 0.65 sp`，并与**所有**横向重叠的已放置上方标签逐一比对墨迹底边与顶边（净距 `0.25 sp`），逐级向上抬升。
-- **纯函数文本宽度估算（Latin + CJK 混排）**：
-  - 严禁调用 DOM `measureText()`；使用 ASCII 字符比例宽表（窄字符 `0.34`、常规 `0.56`、宽字符 `0.78`）+ CJK 全角汉字固定宽 `1.0 * fontSizeSp`，叠加 `+8%` 经验余量并计入左右微距得到 `bbox`。
+- **纯函数文本宽度估算与罗马数字光学标定（Latin + CJK 混排）**：
+  - 严禁调用 DOM `measureText()`；使用字符比例宽表：
+    - 常规字符：窄字符（`ilIj1.,:;'|! `）`0.34`、宽字符（`MWmwV@%&QGO`）`0.78`、其余大写字母 `0.64`、其余字符 `0.56`、CJK 全角汉字（`0x4E00..0x9FFF`、`0x3000..0x30FF`、`0xFF00..0xFFEF`）固定 `1.0 * fontSizeSp`；
+    - **罗马数字光学标定宽表** `[VERIFY-BOOK]`：`I = 0.36`、`i = 0.30`、`V = 0.72`、`v = 0.52`、`X = 0.70`、`x = 0.52`、`♭ = 0.44`、`♯ = 0.50`、`° = 0.40`、`ø = 0.56`、`/ = 0.38`、`+ = 0.56`；
+    - `estimateTextWidthSp(text, fontSizeSp, italic = false, safetyBoost = 1.08)`：对罗马数字主干与副属后缀使用 `safetyBoost = 1.04`（斜体另乘 `1.04`），对普通分析文本默认使用 `safetyBoost = 1.08`，避免过宽估计导致紧邻和声柱被过度撑开。
+- **BBox 驱动的 `figbass` 数字低音堆叠与基线锚定（`buildFiguredBassStack`，与 `EMB-03` 共享）**：
+  - 每层数字/变音符号（`figbass0..9`、`figbassSharp`、`figbassFlat`、`figbassNatural` 及回退字符）按左侧真实墨迹对齐（`rowMinX` 对齐），从缩放后的 SMuFL `bBoxSW` / `bBoxNE` 计算该行真实墨迹纵包络 `[rowMinY, rowMaxY]`。
+  - 相邻两层严格按 **`figStackMinGap = 0.18 sp`** `[VERIFY-BOOK]` 垂直堆叠（`upperRow.minY - lowerRow.maxY === 0.18 sp`）。
+  - 相对基线 `y = 0` 锚定规则：
+    - **单层数字**（`figures.length === 1`，如 `I6`、`V7`）：作为右上角标放置，最底层墨迹底边 **`bottomMinY = 0.35 sp`**；
+    - **多层堆叠**（`figures.length >= 2`，如 `V^6_5`、`I^6_4`、`6/4/3`）：底层墨迹底边 **`bottomMinY = -0.05 sp`**（贴近主干基线 `y = 0` 上下均衡展开）。
+  - **真墨迹伸出与间距**：主干与数字低音栈之间留白 **`rootToFigGap = 0.08 sp`** `[VERIFY-BOOK]`；若存在副属斜杠后缀（如 `/V`），以数字栈实际最大右边界 **`stackMaxX`**（而非名义步进宽度）再加 `0.08 sp` 推进 `cursorX`，杜绝 `/V` 撞上宽升降号或数字墨迹。
 - **跨列 / 跨小节下方标签 Rod 防碰撞**：
   - 间距扫描阶段记录上一个带有下方标签的列 `{ x_i, relMaxX_i }`。对后续任意带下方标签的列 `j`（**即使中间隔有若干无标签音符或小节线**），强制施加：
     $$x_j - x_i \ge \text{relMaxX}_i - \text{relMinX}_j + 0.45\text{ sp}$$
     `[VERIFY-BOOK]`，并将首尾标签若超出谱表左右边界的伸出量纳入行总宽与左右边距。
+- **可测不变量（Invariants）**：
+  - `buildRomanNumeralItems("V^6_5/V", ...)` 与 `buildFiguredBassStack(["6", "4", "3"], ...)` 中任意相邻数字层满足 `upperRow.minY - lowerRow.maxY >= 0.18 - 1e-6 sp`，且 `/V` 左侧边界 `>= stackMaxX + 0.08 - 1e-6 sp`。
 
 ### 黄金测试乐句（Golden Test Snippets）
 ```lilypond

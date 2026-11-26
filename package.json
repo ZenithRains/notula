@@ -34,7 +34,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "metrics:extract": "node scripts/extract-smufl-paths.mjs && node scripts/extract-smufl-metrics.mjs",
+    "metrics:extract": "node scripts/extract-smufl-metrics.mjs && node scripts/extract-smufl-paths.mjs",
     "metrics:paths": "node scripts/extract-smufl-paths.mjs"
   },
   "devDependencies": {

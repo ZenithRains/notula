@@ -1,4 +1,4 @@
-import { add, cmp, toNumber, ZERO, type Rational } from '../core/rational.js';
+import { cmp, toNumber, tryAdd, ZERO, type Rational } from '../core/rational.js';
 import type { MeasureIR, NoteOrChordEventIR, ScoreIR } from '../ir/types.js';
 
 export interface AudioNoteEvent {
@@ -24,19 +24,24 @@ export interface TimelineOptions {
   readonly expandRepeats?: boolean; // default true
 }
 
+export const MAX_PLAYBACK_OCCURRENCES = 512;
+
 export function midiToFrequency(midi: number): number {
-  return 440 * Math.pow(2, (midi - 69) / 12);
+  const safeMidi = Number.isFinite(midi) ? Math.max(0, Math.min(127, midi)) : 69;
+  return 440 * Math.pow(2, (safeMidi - 69) / 12);
 }
 
 function buildMeasureOrder(measures: readonly MeasureIR[], expandRepeats: boolean): number[] {
   if (!expandRepeats) {
-    return measures.map((_, i) => i);
+    const count = Math.min(measures.length, MAX_PLAYBACK_OCCURRENCES);
+    return Array.from({ length: count }, (_, i) => i);
   }
   const order: number[] = [];
   let repeatStart = 0;
   const repeated = new Set<number>();
 
   for (let i = 0; i < measures.length; i++) {
+    if (order.length >= MAX_PLAYBACK_OCCURRENCES) break;
     const m = measures[i]!;
     if (m.openingBarline === '|:') {
       repeatStart = i;
@@ -67,7 +72,10 @@ export function buildPlaybackTimeline(
   ir: ScoreIR,
   options: TimelineOptions = {}
 ): PlaybackTimeline {
-  const bpm = options.bpm && Number.isFinite(options.bpm) && options.bpm > 0 ? options.bpm : 100;
+  const bpm =
+    options.bpm !== undefined && Number.isFinite(options.bpm)
+      ? Math.max(10, Math.min(600, options.bpm))
+      : 100;
   const expandRepeats = options.expandRepeats ?? true;
   const secPerWhole = (60 / bpm) * 4;
 
@@ -79,18 +87,31 @@ export function buildPlaybackTimeline(
   const order = buildMeasureOrder(primaryMeasures, expandRepeats);
 
   // Measure duration across all staves for each measure index
+  const measureDurationsRational: Array<Rational | null> = [];
   const measureDurationsWhole: number[] = primaryMeasures.map((pm, mIdx) => {
     let maxEnd: Rational = ZERO;
+    let approxMax = 0;
+    let overflowed = false;
     for (const staff of ir.staves) {
       const m = staff.measures[mIdx];
       if (!m) continue;
       for (const ev of m.events) {
-        const end = add(ev.beatStart, ev.duration);
-        if (cmp(end, maxEnd) > 0) maxEnd = end;
+        const end = tryAdd(ev.beatStart, ev.duration);
+        if (end) {
+          if (cmp(end, maxEnd) > 0) maxEnd = end;
+        } else {
+          overflowed = true;
+          approxMax = Math.max(approxMax, toNumber(ev.beatStart) + toNumber(ev.duration));
+        }
       }
     }
-    const whole = toNumber(maxEnd);
-    return whole > 0 ? whole : toNumber(pm.time.measureCapacity);
+    const whole = Math.max(toNumber(maxEnd), approxMax);
+    if (whole > 0) {
+      measureDurationsRational.push(overflowed || approxMax > toNumber(maxEnd) ? null : maxEnd);
+      return whole;
+    }
+    measureDurationsRational.push(pm.time.measureCapacity);
+    return toNumber(pm.time.measureCapacity);
   });
 
   const occStartSec: number[] = [];
@@ -111,6 +132,10 @@ export function buildPlaybackTimeline(
 
     interface OccNoteEntry {
       readonly occIdx: number;
+      readonly mIdx: number;
+      readonly beatStart: Rational;
+      readonly beatEnd: Rational | null;
+      readonly measureEnd: Rational | null;
       readonly startSec: number;
       readonly durSec: number;
       readonly voiceId: string;
@@ -125,12 +150,20 @@ export function buildPlaybackTimeline(
       const m = staff.measures[mIdx];
       if (!m) continue;
       const mStart = occStartSec[occIdx]!;
+      const mEndRat =
+        measureDurationsRational[mIdx] === undefined
+          ? m.time.measureCapacity
+          : measureDurationsRational[mIdx]!;
 
       for (const v of m.voices) {
         for (const ev of v.events) {
           if (ev.kind !== 'notes') continue;
           const entry: OccNoteEntry = {
             occIdx,
+            mIdx,
+            beatStart: ev.beatStart,
+            beatEnd: tryAdd(ev.beatStart, ev.duration),
+            measureEnd: mEndRat,
             startSec: mStart + toNumber(ev.beatStart) * secPerWhole,
             durSec: toNumber(ev.duration) * secPerWhole,
             voiceId: v.voiceId,
@@ -175,25 +208,39 @@ export function buildPlaybackTimeline(
         const occKey = `${occIdx}:${tiePitchKey(ev.id, pitch.diatonicPitch, pitch.alter)}`;
         if (absorbedTargets.has(occKey)) continue;
 
-        // Walk tie chain across current or next occurrences
+        // Walk tie chain across contiguous time-adjacent occurrences
         let totalDurSec = hostDurSec;
-        let curOcc = occIdx;
-        let curEvId = ev.id;
-        for (let guard = 0; guard < order.length; guard++) {
+        let curEntry = entry;
+        const visited = new Set<string>();
+        visited.add(occKey);
+        const maxChainSteps = orderedNotes.length + 1;
+        for (let guard = 0; guard < maxChainSteps; guard++) {
           const nextEvId = forwardTie.get(
-            tiePitchKey(curEvId, pitch.diatonicPitch, pitch.alter)
+            tiePitchKey(curEntry.ev.id, pitch.diatonicPitch, pitch.alter)
           );
           if (!nextEvId) break;
           const nextEntry =
-            occEventLookup.get(`${curOcc}:${nextEvId}`) ??
-            occEventLookup.get(`${curOcc + 1}:${nextEvId}`);
+            occEventLookup.get(`${curEntry.occIdx}:${nextEvId}`) ??
+            occEventLookup.get(`${curEntry.occIdx + 1}:${nextEvId}`);
           if (!nextEntry) break;
+          const isContiguous =
+            nextEntry.occIdx === curEntry.occIdx
+              ? curEntry.beatEnd !== null
+                ? cmp(curEntry.beatEnd, nextEntry.beatStart) === 0
+                : Math.abs(curEntry.startSec + curEntry.durSec - nextEntry.startSec) <= 1e-6
+              : nextEntry.occIdx === curEntry.occIdx + 1 &&
+                  curEntry.beatEnd !== null &&
+                  curEntry.measureEnd !== null
+                ? cmp(curEntry.beatEnd, curEntry.measureEnd) === 0 &&
+                  cmp(nextEntry.beatStart, ZERO) === 0
+                : Math.abs(curEntry.startSec + curEntry.durSec - nextEntry.startSec) <= 1e-6;
+          if (!isContiguous) break;
+          const nextOccKey = `${nextEntry.occIdx}:${tiePitchKey(nextEvId, pitch.diatonicPitch, pitch.alter)}`;
+          if (visited.has(nextOccKey)) break;
+          visited.add(nextOccKey);
+          absorbedTargets.add(nextOccKey);
           totalDurSec += nextEntry.durSec;
-          absorbedTargets.add(
-            `${nextEntry.occIdx}:${tiePitchKey(nextEvId, pitch.diatonicPitch, pitch.alter)}`
-          );
-          curOcc = nextEntry.occIdx;
-          curEvId = nextEvId;
+          curEntry = nextEntry;
         }
 
         audioEvents.push({

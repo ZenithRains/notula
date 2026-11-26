@@ -20,7 +20,14 @@ export interface SvgEmitOptions {
 }
 
 function fmt(n: number): string {
-  return Number(n.toFixed(3)).toString();
+  if (!Number.isFinite(n)) return '0';
+  const v = Number(n.toFixed(3));
+  return (v === 0 ? 0 : v).toString();
+}
+
+function sanitizeFinite(val: number | undefined, fallback: number, min: number, max: number): number {
+  if (val === undefined || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
 }
 
 function escapeXml(str: string): string {
@@ -28,15 +35,16 @@ function escapeXml(str: string): string {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
 }
 
 export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string {
   const metrics = options.metrics ?? BRAVURA_METRICS;
   const isCompact = tree.mode === 'compact';
-  const pxPerSp = options.pxPerSp ?? 10;
-  const padX = options.paddingX ?? (isCompact ? 0.45 : 1.2);
-  const padY = options.paddingY ?? (isCompact ? 0.55 : 1.5);
+  const pxPerSp = sanitizeFinite(options.pxPerSp, 10, 1, 200);
+  const padX = sanitizeFinite(options.paddingX, isCompact ? 0.45 : 1.2, 0, 50);
+  const padY = sanitizeFinite(options.paddingY, isCompact ? 0.55 : 1.5, 0, 50);
   const color = options.color ?? '#18181b';
 
   const totalSpW = tree.width + padX * 2;
@@ -52,7 +60,7 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
   const ptStr = (pt: Point): string => `${fmt(toSvgX(pt.x))},${fmt(toSvgY(pt.y))}`;
 
   const useEm = options.sizeUnit === 'em';
-  const emPerSp = options.emPerSp ?? 0.22;
+  const emPerSp = sanitizeFinite(options.emPerSp, 0.22, 0.05, 2);
   const stylePieces: string[] = [];
   if (useEm) {
     stylePieces.push(`width:${fmt(totalSpW * emPerSp)}em`, `height:${fmt(totalSpH * emPerSp)}em`);
@@ -166,16 +174,17 @@ export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string 
     const gx = toSvgX(item.x);
     const gy = toSvgY(item.y);
     if (standalone) {
-      const d = pathMap.paths[item.glyphName];
+      const dRaw = Object.hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
+      const d = escapeXml(typeof dRaw === 'string' ? dRaw : '');
       const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
       parts.push(
-        `    <path class="notula-glyph notula-${item.role}" data-glyph="${item.glyphName}" transform="translate(${fmt(gx)},${fmt(gy)}) scale(${fmt(s)})" d="${d}"${hlAttrs(item.color, item.highlightTag, true)} />`
+        `    <path class="notula-glyph notula-${item.role}" data-glyph="${escapeXml(item.glyphName)}" transform="translate(${fmt(gx)},${fmt(gy)}) scale(${fmt(s)})" d="${d}"${hlAttrs(item.color, item.highlightTag, true)} />`
       );
     } else {
       const gm = metrics.glyphs[item.glyphName];
       const fontSize = 4 * item.scale * pxPerSp;
       parts.push(
-        `    <text class="notula-glyph notula-${item.role}" data-glyph="${item.glyphName}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fontSize)}"${hlAttrs(item.color, item.highlightTag, true)}>${gm.unicode}</text>`
+        `    <text class="notula-glyph notula-${item.role}" data-glyph="${escapeXml(item.glyphName)}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fontSize)}"${hlAttrs(item.color, item.highlightTag, true)}>${escapeXml(gm.unicode)}</text>`
       );
     }
   }

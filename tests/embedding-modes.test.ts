@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PEDAGOGY_CONSTANTS } from '../src/layout/annotations.js';
 import {
   compile,
   compileMicro,
@@ -104,5 +105,45 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
       (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'figbass',
     );
     expect(figGlyphs.length).toBeGreaterThanOrEqual(2);
+    const rnSorted = [...figGlyphs].sort((a, b) => a.bbox.minY - b.bbox.minY);
+    expect(rnSorted[1]!.bbox.minY - rnSorted[0]!.bbox.maxY).toBeGreaterThanOrEqual(
+      PEDAGOGY_CONSTANTS.figStackMinGap - 1e-6,
+    );
+
+    for (const figExpr of ['\\fig "#6/4/3"', '\\fig "b7/n5/3"']) {
+      const microFig = compileMicro(figExpr);
+      expect(microFig.heightEm).toBeLessThanOrEqual(1.45);
+      const figs = microFig.tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'figbass',
+      );
+      const rowsByY: Array<{ minY: number; maxY: number }> = [];
+      for (const g of figs) {
+        const hit = rowsByY.find((r) => Math.abs(r.minY - g.bbox.minY) < 0.25);
+        if (hit) {
+          hit.minY = Math.min(hit.minY, g.bbox.minY);
+          hit.maxY = Math.max(hit.maxY, g.bbox.maxY);
+        } else {
+          rowsByY.push({ minY: g.bbox.minY, maxY: g.bbox.maxY });
+        }
+      }
+      rowsByY.sort((a, b) => a.minY - b.minY);
+      expect(rowsByY).toHaveLength(3);
+      for (let r = 1; r < rowsByY.length; r++) {
+        expect(rowsByY[r]!.minY - rowsByY[r - 1]!.maxY).toBeGreaterThanOrEqual(
+          PEDAGOGY_CONSTANTS.figStackMinGap - 1e-6,
+        );
+      }
+    }
+
+    // Sanitize heightEm against NaN/Infinity/out-of-range
+    const nanMicro = compileMicro('\\rn "V^6_5/V"', { heightEm: Number.NaN });
+    expect(nanMicro.heightEm).toBeGreaterThanOrEqual(1.2);
+    expect(nanMicro.heightEm).toBeLessThanOrEqual(1.45);
+    expect(nanMicro.svg).not.toContain('NaN');
+
+    const infMicro = compileMicro('F#', { heightEm: Number.POSITIVE_INFINITY });
+    expect(infMicro.heightEm).toBeGreaterThanOrEqual(1.2);
+    expect(infMicro.heightEm).toBeLessThanOrEqual(1.45);
+    expect(infMicro.svg).not.toContain('Infinity');
   });
 });

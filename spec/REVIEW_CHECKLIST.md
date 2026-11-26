@@ -38,16 +38,17 @@
 | `GRC-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `graceScale = 0.65`，符干宽 `0.09 sp`，内部/宿主间距 `0.45 sp` | 倚音在双拍子拥挤小节内与小节线/前音符的间隙压缩极限 | Gould p. 127–131 |
 | `GRC-03` | `spec/08-tuplets-cadenza-grace-repeats.md` | 多音成杠短倚音对角斜线（长度 `1.4 sp`，斜率 `+0.8`） | 单音（使用 SMuFL 锚点）vs 多音成杠倚音的斜线角度与穿透位置 | Gould p. 129–130 |
 | `PED-03` | `spec/09-pedagogy-annotations.md` | `fingeringGap = 0.55 sp`，和弦指法堆叠间隙 `fingeringStackGap = 0.25 sp` | 密集和弦多指法与高音加线/圆滑线并存时的紧凑度 | Gould p. 308–312 |
-| `PED-04` | `spec/09-pedagogy-annotations.md` | 上方标签 `1.35 sp`（间隙 `0.65` / 错层 `1.45`），下方和声 `1.45 sp`（基线低于 `-2.2` 再降 `1.55 sp`，横距 `0.45 sp`） | 纯函数字体宽估算误差导致极宽罗马数字与相邻音符碰撞风险 | 教学排版视觉校验 |
+| `PED-04` | `spec/09-pedagogy-annotations.md` | 上方标签 `1.35 sp`（间隙 `0.65` / 错层 `0.25`），下方和声 `1.45 sp`（基线低于 `-2.2` 再降 `0.65 sp`，横距 `0.45 sp`）；`figStackMinGap = 0.18 sp`、`rootToFigGap = 0.08 sp`、1 层 `0.35` / 2+ 层 `-0.05 sp` 锚定；罗马光学宽表（`I=0.36, i=0.30, V=0.72, v=0.52, X=0.70, x=0.52, ♭=0.44, ♯=0.50, °=0.40, ø=0.56, /=0.38, +=0.56`，`safetyBoost = 1.04`） | 数字栈垂直净空过紧或罗马字母与系统默认衬线字体实宽偏差 | 教学排版视觉校验 |
 | `EMB-02` | `spec/10-embedding-modes.md` | `Compact-Inline` 紧凑留白：`clefLeftPad = 0.40`, `preambleToFirstNoteGap = 0.70`, `preBarlineGap = 0.45`, `emPerSp = 0.22 em` | 压缩前导后首音带低音升降号时的贴紧感 | 正文混排视觉校验 |
-| `EMB-03` | `spec/10-embedding-modes.md` | `Micro-Inline` 高度 `1.45 em`，音名配变音 `scale = 0.65` | 不同中文字号/英文字号混排时基线垂直对齐（`vertical-align: -0.25em`） | 网页正文混排实拍 |
+| `EMB-03` | `spec/10-embedding-modes.md` | `Micro-Inline` 高度 `1.45 em`（夹紧 `[1.2, 1.6]`），音名配变音 `scale = 0.65`，共享 `figStackMinGap = 0.18 sp` | 不同中文字号/英文字号混排时基线垂直对齐（`vertical-align: -0.25em`） | 网页正文混排实拍 |
 | `POLY-03` | `spec/11-polyphony-grandstaff.md` | 同度合并条件；二度 `v2` 右移 `headW - stemThickness`；交叉/逆向二度 `v1` 右移 `v2HeadMaxX + 0.15`；未合并同度右移 `v1HeadMaxX + 0.10` | 全/二分/四分混用与附点兼容时二度或同度位移视觉平衡 | Gould p. 46–52 / Ross p. 142–147 |
 | `POLY-04` | `spec/11-polyphony-grandstaff.md` | 跨声部变音记号共用全障碍集，外缘避让净空 `accColumnGap = 0.18 sp` | 两声部皆含多重变化音时水平总宽度溢出控制 | Gould p. 80–82 |
 | `POLY-06` | `spec/11-polyphony-grandstaff.md` | `v1` 休止符 `y = +2.0 / +1.5 sp`，`v2` 休止符 `y = -1.0 / -2.0 / -1.5 sp`，冲突步进 `1.0 sp` | 大跨度旋律下休止符外推高度及辅助线清晰度 | Gould p. 161–164 |
 | `GRAND-02` | `spec/11-polyphony-grandstaff.md` | 最小谱表中心距 `10.0 sp`，冲突时按 `-staffMinY[s-1] + staffMaxY[s] + 1.4 sp` 撑开 | 加线密集区、中央行分析标注与圆滑线间距 | Gould p. 499 |
 | `GRAND-03` | `spec/11-polyphony-grandstaff.md` | 参数化双 S 贝塞尔花括弧：`staffStartX = 1.50 sp`, `braceWidth = 1.05 sp`, `braceGap = 0.40 sp` | 弧肚极值饱满度与细尖收尾美观度实拍校验 | Ross p. 166–169 / Gould p. 498 |
 | `SYS-02` | `spec/12-system-breaking.md` | DP 断行行代价（单小节惩罚 `12`，末行 `0.65 * maxWidth` ragged-last-line 阈值） | 稀疏末行视觉美感与极窄容器回退策略 | Gourlay (1987) |
-| `SYS-05` | `spec/12-system-breaking.md` | 系统垂直净空 `systemGap = 3.5 sp`，相邻系统邻谱中心距地板 `10.0 sp` | 多行大谱表之间呼吸感与页面纵长平衡 | Gould p. 488–490 |
+| `SYS-04` | `spec/12-system-breaking.md` | 跨系统弧线间距：`incomingEdgePad = 0.45 sp`、`minIncomingTieSpan = 1.15 sp`、`minIncomingSlurSpan = 1.10 sp`、`outgoingBarlinePad = 0.20 sp` | 续行系统前导区带 `|:` 或重升调号时传入弧过短，或传出弧贴近 `:|` 圆点 | Gould p. 67–68, 117–118 |
+| `SYS-05` | `spec/12-system-breaking.md` | 系统垂直净空 `systemGap = 3.5 sp`（夹紧 `[1.0, 20.0]`），相邻系统邻谱中心距地板 `10.0 sp` | 多行大谱表之间呼吸感与页面纵长平衡 | Gould p. 488–490 |
 
 ---
 
@@ -138,3 +139,22 @@
 1. **`PED-04` 跨列/跨小节和声 Rod 与六步结算顺序**：改为按前驱带标签列追踪跨列、跨小节 Rod 冲突；固定先算柱位置、再建符杠/连线（含 `graceItems` 入圆滑线障碍）、再放指法、最后定全行统一和声基线 `y_below` 及全面重叠检查的上方标签。
 2. **`PED-01` / `PED-02` 统一后缀文法**：锁定音高内部 `@tag`（仅和弦内）与音符/和弦后置交错后缀，角色名在 `_`/`-`/`>` 等处截断，指法先取完整整数再校验 `0..5`。
 3. **`EMB-03` 基线锚定 `em` 预算与大小写切分**：以正文基线为 `y = 0`，采用 `ascentBudgetEm = 1.15` / `descentBudgetEm = 0.30` 约束 `\note 32` 等高字形不超 `1.45 em` 预算，严格区分 `Bb` 与 `b`/`bb` 并修正 `metNote*` / `fingering*` / `figbass*` 精确 BBox 数值。
+
+---
+
+## 8. Codex Audit Pass #4 (Cycle 1 Debate) 已收敛设计不变量
+
+Cycle 1 针对安全边界、跨系统排版几何、教学数字低音与生态导出进行了系统性对抗审查与收敛，核心闭环不变量如下：
+
+1. **有理数安全表示与词法/语法/IR 资源预算（`SAFE-01` / `TUP-01`）**：
+   - 新增先约分再乘加的 `tryRational` / `tryAdd` / `tryMul`，在任意非有限安全整数输入、零分母或溢出 `Number.MAX_SAFE_INTEGER` 时返回 `null`，由 IR 捕获并发出 `IR_RATIONAL_OVERFLOW`（附带 `stmt.span`）安全恢复。
+   - 锁定硬性资源上限：`MAX_INPUT_LENGTH = 65536`（`LEX_INPUT_TOO_LONG`）、`MAX_NESTING_DEPTH = 32`（`PARSE_MAX_NESTING_DEPTH`）、`MAX_TIME_NUMERATOR = 64`（`PARSE_INVALID_TIME_NUM`）、`MAX_OCTAVE_MARKS = 6`（`PARSE_EXTREME_OCTAVE`）、`\tuplet N/M` 上限 `<= 1024`、`MAX_MEASURES = 256`、`MAX_EVENTS_PER_STAFF = 4096`、`MAX_NOTES_PER_CHORD = 16`、`MAX_GRACE_PER_HOST = 16`（`IR_BUDGET_EXCEEDED`）及 `getBeatBoundaries <= 128` 迭代上限。
+2. **原型链安全高亮与 BBox 驱动数字低音堆叠（`PED-01`、`PED-04`、`EMB-03`）**：
+   - `resolveHighlightColor` 强制使用 `Object.hasOwn` 且校验非空字符串，阻断 `toString` / `constructor` / `__proto__` 原型链污染。
+   - `PED-04` 与 `EMB-03` 共享 `buildFiguredBassStack`：按真实 SMuFL `bBoxSW/bBoxNE` 左对齐并强制层间净空 `figStackMinGap = 0.18 sp`，单层采用 `bottomMinY = 0.35 sp` 上标、2+ 层采用 `bottomMinY = -0.05 sp` 贴底锚定，按栈真实最大右墨迹 `stackMaxX + 0.08 sp` 推进后续 `/V`，并应用校准后的罗马数字光学宽表（`safetyBoost = 1.04`）与 `rootToFigGap = 0.08 sp`；`Micro-Inline` 的 `heightEm` 夹紧于 `[1.2, 1.6]`（默认 `<= 1.45 em`）。
+3. **跨系统断行曲线方向统一与前导/尾小节线精确避让（`SYS-02`、`SYS-04`、`SYS-05`）**：
+   - 延音线（含 `ceil(k/2)` 上 / `floor(k/2)` 下和弦拆分与单音符干优先级）与圆滑线均在拆分前通过全局 `computeTieGroupDirections` 与 `computeSlurDirection` 统一极性。
+   - `solveSystemMeasures` 在 DP 与最终排版中统一以 `preambleInkRightByStaff[s]`（含 `|:` 反复小节线）为左界，为续行传入延音线/圆滑线预留 `incomingEdgePad = 0.45 sp` 与 `minIncomingTieSpan = 1.15 sp` / `minIncomingSlurSpan = 1.10 sp`；传出段与桥接段以 `closingBarlineLeftInkX - 0.20 sp` 收尾，避开 `:|` 圆点；`maxWidth`、`targetWidth`、`systemGap`（夹紧 `[1.0, 20.0] sp`）均做有限正数守卫。
+4. **试听防死循环与 Markdown / SVG / 构建管线加固（`AUD-01`、`AUD-02`、`ECO-01`、`PATH-01`、`PATH-02`）**：
+   - `buildPlaybackTimeline` 使用以 `(occIdx, eventId, diatonicPitch, alter)` 为键的 `visited` 集合与 `orderedNotes.length + 1` 步数守卫彻底修复同小节多音延音链重复累加/循环问题，`bpm` 夹紧 `[10, 600]`、`volume` 夹紧 `[0.02, 1]`、反复展开上限 `512` 次。
+   - Markdown 插件在 `fence` 与 `code_inline` 两条回退分支均应用 `escapeHtml` 并夹紧集成参数；SVG Emitter 夹紧渲染参数、转义 `'` 为 `&apos;` 且以 `fmt(n)` 防非有限值；`package.json` 的 `metrics:extract` 锁定先提取度量后提取矢量路径的正确顺序。

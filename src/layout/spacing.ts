@@ -1,4 +1,4 @@
-import { cmp, div, maxR, minR, rational, toNumber, type Rational } from '../core/rational.js';
+import { cmp, maxR, minR, rational, toNumber, type Rational } from '../core/rational.js';
 import type { BarlineKind } from '../dsl/ast.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { makeGlyphBox, type ColumnLayout, type GlyphBox, type LineShape } from './types.js';
@@ -24,12 +24,15 @@ export function resolveScoreDMin(minEventDuration: Rational): Rational {
 }
 
 export function computeSMin(dMin: Rational): number {
-  const ratio = toNumber(div(dMin, SIXTEENTH));
+  const dNum = toNumber(dMin);
+  const ratio = dNum > 0 ? dNum / (1 / 16) : 1;
   return 2.0 + 0.6 * Math.max(0, Math.log2(ratio));
 }
 
 export function computeIdealSpace(duration: Rational, dMin: Rational, sMin: number): number {
-  const ratio = toNumber(div(duration, dMin));
+  const durNum = toNumber(duration);
+  const dMinNum = toNumber(dMin);
+  const ratio = dMinNum > 0 ? durNum / dMinNum : 0;
   if (!Number.isFinite(ratio) || ratio <= 0) {
     return sMin * 0.5;
   }

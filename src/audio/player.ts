@@ -27,8 +27,12 @@ export class NotulaPlayer {
     this.stop();
 
     const ir = typeof scoreOrDsl === 'string' ? analyze(parse(scoreOrDsl)) : scoreOrDsl;
+    const bpm =
+      options.bpm !== undefined && Number.isFinite(options.bpm)
+        ? Math.max(10, Math.min(600, options.bpm))
+        : undefined;
     const timeline = buildPlaybackTimeline(ir, {
-      bpm: options.bpm,
+      bpm,
       expandRepeats: options.expandRepeats,
     });
 
@@ -55,7 +59,11 @@ export class NotulaPlayer {
     compressor.threshold.value = -14;
     compressor.ratio.value = 4;
     const masterGain = ctx.createGain();
-    masterGain.gain.value = Math.max(0.02, Math.min(1, options.volume ?? 0.35));
+    const volume =
+      options.volume !== undefined && Number.isFinite(options.volume)
+        ? Math.max(0.02, Math.min(1, options.volume))
+        : 0.35;
+    masterGain.gain.value = volume;
     compressor.connect(masterGain);
     masterGain.connect(ctx.destination);
     this.masterGain = masterGain;
@@ -131,6 +139,14 @@ export class NotulaPlayer {
     ev: AudioNoteEvent,
     waveform: 'piano' | 'triangle' | 'sine'
   ): void {
+    if (
+      !Number.isFinite(ev.frequencyHz) ||
+      ev.frequencyHz <= 0 ||
+      !Number.isFinite(ev.durationSec) ||
+      !Number.isFinite(startTime)
+    ) {
+      return;
+    }
     const dur = Math.max(0.04, ev.durationSec * 0.94);
     const attack = 0.008;
     const release = Math.min(0.08, dur * 0.3);

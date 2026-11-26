@@ -41,6 +41,7 @@ export const PEDAGOGY_CONSTANTS = {
   belowGap: 0.65,
   textColumnGap: 0.45,
   figScale: 1.05,
+  figStackMinGap: 0.18,
 } as const;
 
 export function resolveHighlightColor(
@@ -48,15 +49,26 @@ export function resolveHighlightColor(
   customPalette?: Readonly<Record<string, string>>
 ): string | undefined {
   if (!tagOrHex) return undefined;
-  if (customPalette && customPalette[tagOrHex]) return customPalette[tagOrHex];
-  if (DEFAULT_PALETTE[tagOrHex]) return DEFAULT_PALETTE[tagOrHex];
+  if (customPalette && Object.hasOwn(customPalette, tagOrHex)) {
+    const val = customPalette[tagOrHex];
+    if (typeof val === 'string' && val.trim().length > 0) return val;
+  }
+  if (Object.hasOwn(DEFAULT_PALETTE, tagOrHex)) {
+    const val = DEFAULT_PALETTE[tagOrHex];
+    if (typeof val === 'string' && val.trim().length > 0) return val;
+  }
   if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(tagOrHex)) {
     return tagOrHex;
   }
   return DEFAULT_PALETTE.primary;
 }
 
-export function estimateTextWidthSp(text: string, fontSizeSp: number, italic = false): number {
+export function estimateTextWidthSp(
+  text: string,
+  fontSizeSp: number,
+  italic = false,
+  safetyBoost = 1.08
+): number {
   let units = 0;
   for (const ch of text) {
     const code = ch.codePointAt(0) ?? 0;
@@ -66,9 +78,33 @@ export function estimateTextWidthSp(text: string, fontSizeSp: number, italic = f
       (code >= 0xff00 && code <= 0xffef)
     ) {
       units += 1.0;
-    } else if ('ilIj1.,:;\'|! '.includes(ch)) {
+    } else if (ch === 'I') {
+      units += 0.36;
+    } else if (ch === 'i') {
+      units += 0.30;
+    } else if ('lj1.,:;\'|! '.includes(ch)) {
       units += 0.34;
-    } else if ('MWmwV@%&QGO'.includes(ch)) {
+    } else if (ch === 'V') {
+      units += 0.72;
+    } else if (ch === 'v') {
+      units += 0.52;
+    } else if (ch === 'X') {
+      units += 0.70;
+    } else if (ch === 'x') {
+      units += 0.52;
+    } else if (ch === '♭') {
+      units += 0.44;
+    } else if (ch === '♯') {
+      units += 0.50;
+    } else if (ch === '°') {
+      units += 0.40;
+    } else if (ch === 'ø') {
+      units += 0.56;
+    } else if (ch === '/') {
+      units += 0.38;
+    } else if (ch === '+') {
+      units += 0.56;
+    } else if ('MWmw@%&QGO'.includes(ch)) {
       units += 0.78;
     } else if (/[A-Z]/.test(ch)) {
       units += 0.64;
@@ -77,7 +113,7 @@ export function estimateTextWidthSp(text: string, fontSizeSp: number, italic = f
     }
   }
   const italicBoost = italic ? 1.04 : 1.0;
-  return units * fontSizeSp * italicBoost * 1.08;
+  return units * fontSizeSp * italicBoost * safetyBoost;
 }
 
 export function makeTextBox(
@@ -92,9 +128,11 @@ export function makeTextBox(
     bold?: boolean;
     color?: string;
     highlightTag?: string;
+    safetyBoost?: number;
   }
 ): TextBox {
-  const w = estimateTextWidthSp(text, fontSizeSp, options?.italic);
+  const safetyBoost = options?.safetyBoost ?? (role === 'romanRoot' ? 1.04 : 1.08);
+  const w = estimateTextWidthSp(text, fontSizeSp, options?.italic, safetyBoost);
   const ascent = fontSizeSp * 0.78;
   const descent = fontSizeSp * 0.22;
   const minX = align === 'center' ? x - w / 2 : align === 'end' ? x - w : x;
@@ -178,6 +216,118 @@ function figbassGlyphForChar(ch: string): SmuflGlyphName | null {
   return null;
 }
 
+export function buildFiguredBassStack(
+  figures: readonly string[],
+  fontSizeSp: number,
+  metrics: SmuflMetrics,
+  scale: number,
+  color?: string,
+  highlightTag?: string,
+  fallbackTextRole: TextBox['role'] = 'romanFigure'
+): { items: LayoutItem[]; width: number; minY: number; maxY: number } {
+  if (figures.length === 0) {
+    return { items: [], width: 0, minY: 0, maxY: 0 };
+  }
+
+  interface RawRow {
+    readonly items: LayoutItem[];
+    readonly localMinY: number;
+    readonly localMaxY: number;
+    readonly width: number;
+  }
+
+  const rows: RawRow[] = [];
+  for (const fig of figures) {
+    const rowItems: LayoutItem[] = [];
+    let rx = 0;
+    let rowMinY = Infinity;
+    let rowMaxY = -Infinity;
+    let rowMaxInkX = 0;
+    let first = true;
+
+    for (const ch of fig) {
+      const gName = figbassGlyphForChar(ch);
+      if (gName) {
+        const gm = metrics.glyphs[gName];
+        const originX = first ? -gm.bBoxSW[0] * scale : rx;
+        const gb = makeGlyphBox(
+          gName,
+          originX,
+          0,
+          'figbass',
+          metrics,
+          scale,
+          undefined,
+          color,
+          highlightTag
+        );
+        rowItems.push(gb);
+        rx = originX + gm.advanceWidth * scale;
+        rowMaxInkX = Math.max(rowMaxInkX, gb.bbox.maxX);
+        rowMinY = Math.min(rowMinY, gb.bbox.minY);
+        rowMaxY = Math.max(rowMaxY, gb.bbox.maxY);
+        first = false;
+      } else {
+        const tb = makeTextBox(ch, rx, 0, fontSizeSp, 'start', fallbackTextRole, {
+          color,
+          highlightTag,
+        });
+        rowItems.push(tb);
+        rx = tb.bbox.maxX;
+        rowMaxInkX = Math.max(rowMaxInkX, tb.bbox.maxX);
+        rowMinY = Math.min(rowMinY, tb.bbox.minY);
+        rowMaxY = Math.max(rowMaxY, tb.bbox.maxY);
+        first = false;
+      }
+    }
+
+    if (rowItems.length > 0) {
+      rows.push({
+        items: rowItems,
+        localMinY: rowMinY,
+        localMaxY: rowMaxY,
+        width: rowMaxInkX,
+      });
+    }
+  }
+
+  if (rows.length === 0) {
+    return { items: [], width: 0, minY: 0, maxY: 0 };
+  }
+
+  const items: LayoutItem[] = [];
+  const rowShifts = new Array<number>(rows.length).fill(0);
+  const lastIdx = rows.length - 1;
+  const anchorMinY = rows.length === 1 ? 0.35 : -0.05;
+  rowShifts[lastIdx] = anchorMinY - rows[lastIdx]!.localMinY;
+  let prevMaxY = rows[lastIdx]!.localMaxY + rowShifts[lastIdx]!;
+
+  for (let r = lastIdx - 1; r >= 0; r--) {
+    const targetMinY = prevMaxY + PEDAGOGY_CONSTANTS.figStackMinGap;
+    rowShifts[r] = targetMinY - rows[r]!.localMinY;
+    prevMaxY = rows[r]!.localMaxY + rowShifts[r]!;
+  }
+
+  let maxW = 0;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r]!;
+    const dy = rowShifts[r]!;
+    maxW = Math.max(maxW, row.width);
+    for (const it of row.items) {
+      const shifted = shiftItemY(it, dy);
+      items.push(shifted);
+      if (shifted.kind === 'glyph' || shifted.kind === 'text') {
+        minY = Math.min(minY, shifted.bbox.minY);
+        maxY = Math.max(maxY, shifted.bbox.maxY);
+      }
+    }
+  }
+
+  return { items, width: maxW, minY, maxY };
+}
+
 export function buildRomanNumeralItems(
   raw: string,
   fontSizeSp: number,
@@ -203,6 +353,7 @@ export function buildRomanNumeralItems(
   const rootBox = makeTextBox(parsed.rootText, cursorX, 0, fontSizeSp, 'start', role, {
     color,
     highlightTag,
+    safetyBoost: 1.04,
   });
   items.push(rootBox);
   cursorX = rootBox.bbox.maxX;
@@ -210,39 +361,31 @@ export function buildRomanNumeralItems(
   maxY = Math.max(maxY, rootBox.bbox.maxY);
 
   if (parsed.figures.length > 0) {
-    cursorX += 0.12;
-    const scale = parsed.figures.length === 1 ? PEDAGOGY_CONSTANTS.figScale : PEDAGOGY_CONSTANTS.figScale * 0.88;
-    const rowStep = 1.05 * scale;
-    const baseTopY = parsed.figures.length === 1 ? 0.45 : 0.45 + (parsed.figures.length - 1) * rowStep * 0.55;
-
-    let maxRowW = 0;
-    for (let rIdx = 0; rIdx < parsed.figures.length; rIdx++) {
-      const fig = parsed.figures[rIdx]!;
-      const rowY = baseTopY - rIdx * rowStep;
-      let rx = cursorX;
-      for (const ch of fig) {
-        const gName = figbassGlyphForChar(ch);
-        if (gName) {
-          const gm = metrics.glyphs[gName];
-          const gb = makeGlyphBox(gName, rx, rowY, 'figbass', metrics, scale, undefined, color, highlightTag);
-          items.push(gb);
-          rx += gm.advanceWidth * scale;
-          minY = Math.min(minY, gb.bbox.minY);
-          maxY = Math.max(maxY, gb.bbox.maxY);
-        } else {
-          const tb = makeTextBox(ch, rx, rowY, fontSizeSp * 0.72, 'start', 'romanFigure', {
-            color,
-            highlightTag,
-          });
-          items.push(tb);
-          rx = tb.bbox.maxX;
-          minY = Math.min(minY, tb.bbox.minY);
-          maxY = Math.max(maxY, tb.bbox.maxY);
-        }
+    cursorX += 0.08;
+    const fontRatio = fontSizeSp / PEDAGOGY_CONSTANTS.belowFontSizeSp;
+    const scale =
+      (parsed.figures.length === 1 ? PEDAGOGY_CONSTANTS.figScale : PEDAGOGY_CONSTANTS.figScale * 0.88) *
+      fontRatio;
+    const figStack = buildFiguredBassStack(
+      parsed.figures,
+      fontSizeSp * 0.72,
+      metrics,
+      scale,
+      color,
+      highlightTag,
+      role === 'microText' ? 'microText' : 'romanFigure'
+    );
+    let maxInkX = cursorX + figStack.width;
+    for (const it of figStack.items) {
+      const moved = shiftItemX(it, cursorX);
+      items.push(moved);
+      if (moved.kind === 'glyph' || moved.kind === 'text') {
+        maxInkX = Math.max(maxInkX, moved.bbox.maxX);
+        minY = Math.min(minY, moved.bbox.minY);
+        maxY = Math.max(maxY, moved.bbox.maxY);
       }
-      maxRowW = Math.max(maxRowW, rx - cursorX);
     }
-    cursorX += maxRowW;
+    cursorX = maxInkX;
   }
 
   if (parsed.secondary) {
@@ -250,6 +393,7 @@ export function buildRomanNumeralItems(
     const secBox = makeTextBox(parsed.secondary, cursorX, 0, fontSizeSp, 'start', role, {
       color,
       highlightTag,
+      safetyBoost: 1.04,
     });
     items.push(secBox);
     cursorX = secBox.bbox.maxX;
@@ -274,7 +418,7 @@ export function buildBelowAnnotationLocalItems(
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  let rowBaselineY = 0;
+  let cursorTopY = Infinity;
 
   for (let i = 0; i < labels.length; i++) {
     const built = buildRomanNumeralItems(
@@ -286,7 +430,7 @@ export function buildBelowAnnotationLocalItems(
       'romanRoot'
     );
     const shiftX = centerRelX - built.width / 2;
-    const shiftY = rowBaselineY;
+    const shiftY = i === 0 ? 0 : cursorTopY - built.maxY;
 
     for (const it of built.items) {
       const moved = shiftItemY(shiftItemX(it, shiftX), shiftY);
@@ -298,7 +442,7 @@ export function buildBelowAnnotationLocalItems(
         maxY = Math.max(maxY, moved.bbox.maxY);
       }
     }
-    rowBaselineY -= (built.maxY - built.minY) + 0.35;
+    cursorTopY = built.minY + shiftY - 0.35;
   }
 
   return { items, minX, maxX, minY, maxY };

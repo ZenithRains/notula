@@ -1,4 +1,17 @@
-import { add, cmp, eq, minR, mul, ONE, rational, ZERO, type Rational } from '../core/rational.js';
+import {
+  add,
+  cmp,
+  eq,
+  minR,
+  mul,
+  ONE,
+  rational,
+  tryAdd,
+  tryMul,
+  tryRational,
+  ZERO,
+  type Rational,
+} from '../core/rational.js';
 import type {
   Alteration,
   AstDocument,
@@ -29,6 +42,15 @@ import type {
   VoiceIR,
   VoiceStemRole,
 } from './types.js';
+
+export const MAX_MEASURES = 256;
+export const MAX_EVENTS_PER_STAFF = 4096;
+export const MAX_NOTES_PER_CHORD = 16;
+export const MAX_GRACE_PER_HOST = 16;
+export const MAX_STAVES = 8;
+export const MIN_RELATIVE_OCTAVE = -2;
+export const MAX_RELATIVE_OCTAVE = 9;
+const MAX_BEAT_BOUNDARIES = 128;
 
 const LETTER_INDEX: Record<PitchLetter, number> = {
   c: 0,
@@ -117,10 +139,18 @@ function durationToRational(baseDen: BaseDurationDen, dots: 0 | 1 | 2): Rational
 }
 
 function makeTimeSig(numerator: number, denominator: number): TimeSignatureIR {
+  const cap = tryRational(numerator, denominator);
+  if (!cap) {
+    return {
+      numerator: 4,
+      denominator: 4,
+      measureCapacity: rational(4, 4),
+    };
+  }
   return {
     numerator,
     denominator,
-    measureCapacity: rational(numerator, denominator),
+    measureCapacity: cap,
   };
 }
 
@@ -135,10 +165,10 @@ function getBeatBoundaries(time: TimeSignatureIR): Rational[] {
   if (denominator === 8 && numerator % 3 === 0 && numerator >= 3) {
     const beat = rational(3, 8);
     const bounds: Rational[] = [];
-    let cur = beat;
-    while (cmp(cur, cap) < 0) {
+    let cur: Rational | null = beat;
+    while (cur && cmp(cur, cap) < 0 && bounds.length < MAX_BEAT_BOUNDARIES) {
       bounds.push(cur);
-      cur = add(cur, beat);
+      cur = tryAdd(cur, beat);
     }
     return bounds;
   }
@@ -148,12 +178,13 @@ function getBeatBoundaries(time: TimeSignatureIR): Rational[] {
   }
 
   const beatDen = isPowerOfTwo(denominator) ? denominator : cap.den;
-  const beat = rational(1, beatDen);
+  const beat = tryRational(1, beatDen);
+  if (!beat) return [];
   const bounds: Rational[] = [];
-  let cur = beat;
-  while (cmp(cur, cap) < 0) {
+  let cur: Rational | null = beat;
+  while (cur && cmp(cur, cap) < 0 && bounds.length < MAX_BEAT_BOUNDARIES) {
     bounds.push(cur);
-    cur = add(cur, beat);
+    cur = tryAdd(cur, beat);
   }
   return bounds;
 }
@@ -256,7 +287,8 @@ function computeMeasureBeams(
         });
         const firstEv = events[combined[0]!]!;
         const lastEv = events[combined[3]!]!;
-        const endPos = add(lastEv.beatStart, lastEv.duration);
+        const endPos = tryAdd(lastEv.beatStart, lastEv.duration);
+        if (!endPos) continue;
         const crossesHalf = cmp(firstEv.beatStart, halfBar) < 0 && cmp(endPos, halfBar) > 0;
         if (allPureEighths && !crossesHalf) {
           emitContiguousRuns(combined);
@@ -292,6 +324,13 @@ interface IdCounters {
   tuplet: number;
 }
 
+interface StaffBudget {
+  events: number;
+  eventsStopped: boolean;
+  eventWarned: boolean;
+  measureWarned: boolean;
+}
+
 interface StreamContextConfig {
   readonly staffId: string;
   readonly voiceId: string;
@@ -311,6 +350,7 @@ interface StreamContextConfig {
   readonly startRelativeStack: readonly number[];
   readonly startHighlightStack: readonly string[];
   readonly counters: IdCounters;
+  readonly staffBudget: StaffBudget;
   readonly allowEmptyMeasureFallback: boolean;
 }
 
@@ -382,6 +422,7 @@ function analyzeVoiceStream(
     readonly span: Span;
   }
   let pendingGrace: PendingGraceDraft[] = [];
+  let graceOverflowWarned = false;
 
   interface PendingTie {
     readonly fromEventId: string;
@@ -396,6 +437,7 @@ function analyzeVoiceStream(
   let lastNoteEventId: string | null = null;
 
   const currentMeasureGlobalIndex = (): number => cfg.startMeasureIndex + measures.length;
+  let measureStopped = false;
 
   const resetForNextMeasure = (): void => {
     events = [];
@@ -418,8 +460,27 @@ function analyzeVoiceStream(
   const commitMeasure = (
     barline: BarlineKind,
     capacityReached: boolean,
-    explicitBarline = false
+    explicitBarline = false,
+    triggerSpan?: Span
   ): void => {
+    if (currentMeasureGlobalIndex() >= MAX_MEASURES) {
+      if (!cfg.staffBudget.measureWarned) {
+        cfg.staffBudget.measureWarned = true;
+        diagnostics.push({
+          severity: 'error',
+          code: 'IR_BUDGET_EXCEEDED',
+          message: `Measure count exceeds maximum (${MAX_MEASURES}); remaining measures skipped`,
+          span: triggerSpan ?? events[0]?.span ?? {
+            start: { line: 1, column: 1, offset: 0 },
+            end: { line: 1, column: 1, offset: 0 },
+          },
+        });
+      }
+      measureStopped = true;
+      resetForNextMeasure();
+      return;
+    }
+
     if (openBeamStartIdx !== null && openBeamSpan !== null) {
       diagnostics.push({
         severity: 'warning',
@@ -478,14 +539,41 @@ function analyzeVoiceStream(
         span: pendingGrace[0]!.span,
       });
       pendingGrace = [];
+      graceOverflowWarned = false;
     }
   };
 
+  let extremePitchWarned = false;
   const resolveAstPitch = (p: AstPitch, updateRel: boolean): AstPitch => {
-    if (relativeStack.length === 0) return p;
+    if (relativeStack.length === 0) {
+      if (p.octave < MIN_RELATIVE_OCTAVE || p.octave > MAX_RELATIVE_OCTAVE) {
+        const clampedOct = Math.max(MIN_RELATIVE_OCTAVE, Math.min(MAX_RELATIVE_OCTAVE, p.octave));
+        if (!extremePitchWarned) {
+          extremePitchWarned = true;
+          diagnostics.push({
+            severity: 'warning',
+            code: 'IR_EXTREME_PITCH_CLAMPED',
+            message: `Pitch octave (${p.octave}) clamped to [${MIN_RELATIVE_OCTAVE}, ${MAX_RELATIVE_OCTAVE}]`,
+            span: p.span,
+          });
+        }
+        return { ...p, octave: clampedOct };
+      }
+      return p;
+    }
     const prevDiatonic = relativeStack[relativeStack.length - 1]!;
     const explicitDelta = p.octave - 3;
-    const oct = resolveNearestOctave(LETTER_INDEX[p.letter], explicitDelta, prevDiatonic);
+    const rawOct = resolveNearestOctave(LETTER_INDEX[p.letter], explicitDelta, prevDiatonic);
+    const oct = Math.max(MIN_RELATIVE_OCTAVE, Math.min(MAX_RELATIVE_OCTAVE, rawOct));
+    if (oct !== rawOct && !extremePitchWarned) {
+      extremePitchWarned = true;
+      diagnostics.push({
+        severity: 'warning',
+        code: 'IR_EXTREME_PITCH_CLAMPED',
+        message: `Relative pitch octave (${rawOct}) clamped to [${MIN_RELATIVE_OCTAVE}, ${MAX_RELATIVE_OCTAVE}]`,
+        span: p.span,
+      });
+    }
     const resolvedDiatonic = oct * 7 + LETTER_INDEX[p.letter];
     if (updateRel) {
       relativeStack[relativeStack.length - 1] = resolvedDiatonic;
@@ -494,17 +582,28 @@ function analyzeVoiceStream(
   };
 
   const dedupChordPitches = (rawPitches: readonly AstPitch[]): AstPitch[] => {
+    let boundedRaw = rawPitches;
+    if (rawPitches.length > MAX_NOTES_PER_CHORD) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'IR_BUDGET_EXCEEDED',
+        message: `Chord note count (${rawPitches.length}) exceeds maximum (${MAX_NOTES_PER_CHORD}); extra notes skipped`,
+        span: rawPitches[MAX_NOTES_PER_CHORD]!.span,
+      });
+      boundedRaw = rawPitches.slice(0, MAX_NOTES_PER_CHORD);
+    }
+
     let resolvedList: AstPitch[];
-    if (relativeStack.length > 0 && rawPitches.length > 0) {
-      const firstResolved = resolveAstPitch(rawPitches[0]!, true);
+    if (relativeStack.length > 0 && boundedRaw.length > 0) {
+      const firstResolved = resolveAstPitch(boundedRaw[0]!, true);
       resolvedList = [firstResolved];
-      for (let i = 1; i < rawPitches.length; i++) {
-        resolvedList.push(resolveAstPitch(rawPitches[i]!, true));
+      for (let i = 1; i < boundedRaw.length; i++) {
+        resolvedList.push(resolveAstPitch(boundedRaw[i]!, true));
       }
       relativeStack[relativeStack.length - 1] =
         firstResolved.octave * 7 + LETTER_INDEX[firstResolved.letter];
     } else {
-      resolvedList = [...rawPitches];
+      resolvedList = [...boundedRaw];
     }
 
     const deduped: AstPitch[] = [];
@@ -580,6 +679,18 @@ function analyzeVoiceStream(
           gDen = st.duration.baseDen;
           gDots = st.duration.dots;
         }
+        if (pendingGrace.length >= MAX_GRACE_PER_HOST) {
+          if (!graceOverflowWarned) {
+            graceOverflowWarned = true;
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_BUDGET_EXCEEDED',
+              message: `Grace note count per host exceeds maximum (${MAX_GRACE_PER_HOST}); extra grace notes skipped`,
+              span: st.span,
+            });
+          }
+          continue;
+        }
         const resolved = resolveAstPitch(st.pitch, true);
         pendingGrace.push({
           acciaccatura,
@@ -593,6 +704,18 @@ function analyzeVoiceStream(
         if (st.duration) {
           gDen = st.duration.baseDen;
           gDots = st.duration.dots;
+        }
+        if (pendingGrace.length >= MAX_GRACE_PER_HOST) {
+          if (!graceOverflowWarned) {
+            graceOverflowWarned = true;
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_BUDGET_EXCEEDED',
+              message: `Grace note count per host exceeds maximum (${MAX_GRACE_PER_HOST}); extra grace notes skipped`,
+              span: st.span,
+            });
+          }
+          continue;
         }
         const deduped = dedupChordPitches(st.pitches);
         if (deduped.length > 0) {
@@ -667,6 +790,7 @@ function analyzeVoiceStream(
       startRelativeStack: relativeStack,
       startHighlightStack: highlightStack,
       counters: cfg.counters,
+      staffBudget: cfg.staffBudget,
       allowEmptyMeasureFallback: false,
     });
 
@@ -689,6 +813,7 @@ function analyzeVoiceStream(
       startRelativeStack: relativeStack,
       startHighlightStack: highlightStack,
       counters: cfg.counters,
+      staffBudget: cfg.staffBudget,
       allowEmptyMeasureFallback: false,
     });
 
@@ -714,6 +839,19 @@ function analyzeVoiceStream(
 
     const totalMerged = Math.max(sub1.measures.length, sub2.measures.length);
     for (let k = 0; k < totalMerged; k++) {
+      if (currentMeasureGlobalIndex() >= MAX_MEASURES) {
+        if (!cfg.staffBudget.measureWarned) {
+          cfg.staffBudget.measureWarned = true;
+          diagnostics.push({
+            severity: 'error',
+            code: 'IR_BUDGET_EXCEEDED',
+            message: `Measure count exceeds maximum (${MAX_MEASURES}); remaining measures skipped`,
+            span: stmt.span,
+          });
+        }
+        measureStopped = true;
+        break;
+      }
       const m1 = sub1.measures[k];
       const m2 = sub2.measures[k];
       const refM = m1 ?? m2!;
@@ -783,6 +921,7 @@ function analyzeVoiceStream(
     activeTuplets: Array<{ id: string; num: number; den: number; eventIds: string[] }>
   ): void => {
     for (const stmt of list) {
+      if (measureStopped || cfg.staffBudget.eventsStopped) break;
       switch (stmt.kind) {
         case 'clef': {
           discardOrphanGrace();
@@ -954,6 +1093,17 @@ function analyzeVoiceStream(
             });
             break;
           }
+          const ratio = tryRational(stmt.den, stmt.num);
+          const nextMult = ratio ? tryMul(ratioMult, ratio) : null;
+          if (!nextMult) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_RATIONAL_OVERFLOW',
+              message: `Tuplet ratio ${stmt.num}/${stmt.den} caused rational precision overflow`,
+              span: stmt.span,
+            });
+            break;
+          }
           if (activeTuplets.length > 0) {
             diagnostics.push({
               severity: 'warning',
@@ -968,7 +1118,6 @@ function analyzeVoiceStream(
             den: stmt.den,
             eventIds: [] as string[],
           };
-          const nextMult = mul(ratioMult, rational(stmt.den, stmt.num));
           activeTuplets.push(tup);
           processStatements(stmt.body, nextMult, activeTuplets);
           activeTuplets.pop();
@@ -981,12 +1130,41 @@ function analyzeVoiceStream(
         case 'note':
         case 'chord': {
           flushPendingIfAny();
+          if (measureStopped || cfg.staffBudget.eventsStopped) break;
+
+          if (cfg.staffBudget.events >= MAX_EVENTS_PER_STAFF) {
+            if (!cfg.staffBudget.eventWarned) {
+              cfg.staffBudget.eventWarned = true;
+              diagnostics.push({
+                severity: 'error',
+                code: 'IR_BUDGET_EXCEEDED',
+                message: `Event count per staff exceeds maximum (${MAX_EVENTS_PER_STAFF}); remaining events skipped`,
+                span: stmt.span,
+              });
+            }
+            cfg.staffBudget.eventsStopped = true;
+            pendingGrace = [];
+            graceOverflowWarned = false;
+            break;
+          }
 
           if (stmt.duration) {
             currentDurationDen = stmt.duration.baseDen;
             currentDots = stmt.duration.dots;
           }
-          const dur = mul(durationToRational(currentDurationDen, currentDots), ratioMult);
+          const dur = tryMul(durationToRational(currentDurationDen, currentDots), ratioMult);
+          const nextBarPos = dur ? tryAdd(barPos, dur) : null;
+          if (!dur || !nextBarPos) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_RATIONAL_OVERFLOW',
+              message: 'Event duration or measure position exceeded rational safe integer precision',
+              span: stmt.span,
+            });
+            pendingGrace = [];
+            graceOverflowWarned = false;
+            break;
+          }
           minEventDuration = minEventDuration ? minR(minEventDuration, dur) : dur;
 
           let gracePrefix: GraceEventIR[] | undefined;
@@ -1003,6 +1181,7 @@ function analyzeVoiceStream(
               span: gd.span,
             }));
             pendingGrace = [];
+            graceOverflowWarned = false;
           }
 
           const eventHl = stmt.highlight ?? highlightStack[highlightStack.length - 1];
@@ -1084,9 +1263,10 @@ function analyzeVoiceStream(
             span: stmt.span,
           };
           events.push(ev);
+          cfg.staffBudget.events += 1;
           lastNoteEventId = evId;
           if (cadenzaActive) cadenzaEventIds.add(evId);
-          barPos = add(barPos, dur);
+          barPos = nextBarPos;
 
           if (stmt.slurStart) {
             if (activeSlurStartId !== null) {
@@ -1166,12 +1346,37 @@ function analyzeVoiceStream(
             pendingTie = null;
           }
           flushPendingIfAny();
+          if (measureStopped || cfg.staffBudget.eventsStopped) break;
+
+          if (cfg.staffBudget.events >= MAX_EVENTS_PER_STAFF) {
+            if (!cfg.staffBudget.eventWarned) {
+              cfg.staffBudget.eventWarned = true;
+              diagnostics.push({
+                severity: 'error',
+                code: 'IR_BUDGET_EXCEEDED',
+                message: `Event count per staff exceeds maximum (${MAX_EVENTS_PER_STAFF}); remaining events skipped`,
+                span: stmt.span,
+              });
+            }
+            cfg.staffBudget.eventsStopped = true;
+            break;
+          }
 
           if (stmt.duration) {
             currentDurationDen = stmt.duration.baseDen;
             currentDots = stmt.duration.dots;
           }
-          const dur = mul(durationToRational(currentDurationDen, currentDots), ratioMult);
+          const dur = tryMul(durationToRational(currentDurationDen, currentDots), ratioMult);
+          const nextBarPos = dur ? tryAdd(barPos, dur) : null;
+          if (!dur || !nextBarPos) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_RATIONAL_OVERFLOW',
+              message: 'Rest duration or measure position exceeded rational safe integer precision',
+              span: stmt.span,
+            });
+            break;
+          }
           minEventDuration = minEventDuration ? minR(minEventDuration, dur) : dur;
 
           const evId = `ev-${++cfg.counters.event}`;
@@ -1204,7 +1409,8 @@ function analyzeVoiceStream(
             stemRole: currentStemRole !== 'neutral' ? currentStemRole : undefined,
             span: stmt.span,
           });
-          barPos = add(barPos, dur);
+          cfg.staffBudget.events += 1;
+          barPos = nextBarPos;
 
           if (!cadenzaActive) {
             const capCmp = cmp(barPos, measureTime.measureCapacity);
@@ -1217,7 +1423,7 @@ function analyzeVoiceStream(
                 message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
                 span: stmt.span,
               });
-              commitMeasure('|', false);
+              commitMeasure('|', false, false, stmt.span);
             }
           }
           break;
@@ -1235,12 +1441,37 @@ function analyzeVoiceStream(
             pendingTie = null;
           }
           flushPendingIfAny();
+          if (measureStopped || cfg.staffBudget.eventsStopped) break;
+
+          if (cfg.staffBudget.events >= MAX_EVENTS_PER_STAFF) {
+            if (!cfg.staffBudget.eventWarned) {
+              cfg.staffBudget.eventWarned = true;
+              diagnostics.push({
+                severity: 'error',
+                code: 'IR_BUDGET_EXCEEDED',
+                message: `Event count per staff exceeds maximum (${MAX_EVENTS_PER_STAFF}); remaining events skipped`,
+                span: stmt.span,
+              });
+            }
+            cfg.staffBudget.eventsStopped = true;
+            break;
+          }
 
           if (stmt.duration) {
             currentDurationDen = stmt.duration.baseDen;
             currentDots = stmt.duration.dots;
           }
-          const dur = mul(durationToRational(currentDurationDen, currentDots), ratioMult);
+          const dur = tryMul(durationToRational(currentDurationDen, currentDots), ratioMult);
+          const nextBarPos = dur ? tryAdd(barPos, dur) : null;
+          if (!dur || !nextBarPos) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'IR_RATIONAL_OVERFLOW',
+              message: 'Spacer duration or measure position exceeded rational safe integer precision',
+              span: stmt.span,
+            });
+            break;
+          }
           const evId = `ev-${++cfg.counters.event}`;
           const tupIds = activeTuplets.length > 0 ? activeTuplets.map((t) => t.id) : undefined;
           for (const t of activeTuplets) t.eventIds.push(evId);
@@ -1258,7 +1489,8 @@ function analyzeVoiceStream(
             staffId: cfg.staffId,
             span: stmt.span,
           });
-          barPos = add(barPos, dur);
+          cfg.staffBudget.events += 1;
+          barPos = nextBarPos;
 
           if (!cadenzaActive) {
             const capCmp = cmp(barPos, measureTime.measureCapacity);
@@ -1271,7 +1503,7 @@ function analyzeVoiceStream(
                 message: `Measure duration (${barPos.num}/${barPos.den}) exceeded time signature capacity (${measureTime.measureCapacity.num}/${measureTime.measureCapacity.den})`,
                 span: stmt.span,
               });
-              commitMeasure('|', false);
+              commitMeasure('|', false, false, stmt.span);
             }
           }
           break;
@@ -1428,6 +1660,12 @@ function analyzeSingleStaffStatements(
   staffIndex: number,
   counters: IdCounters
 ): { staff: StaffIR; diagnostics: Diagnostic[]; minEventDuration: Rational | null } {
+  const staffBudget: StaffBudget = {
+    events: 0,
+    eventsStopped: false,
+    eventWarned: false,
+    measureWarned: false,
+  };
   const res = analyzeVoiceStream(stmts, {
     staffId,
     voiceId: 'v1',
@@ -1447,6 +1685,7 @@ function analyzeSingleStaffStatements(
     startRelativeStack: [],
     startHighlightStack: [],
     counters,
+    staffBudget,
     allowEmptyMeasureFallback: true,
   });
 
@@ -1486,6 +1725,16 @@ export function analyze(ast: AstDocument): ScoreIR {
     staffNodes = topStaves;
   }
 
+  if (staffNodes.length > MAX_STAVES) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'IR_BUDGET_EXCEEDED',
+      message: `Staff count (${staffNodes.length}) exceeds maximum (${MAX_STAVES}); extra staves skipped`,
+      span: staffNodes[MAX_STAVES]!.span,
+    });
+    staffNodes = staffNodes.slice(0, MAX_STAVES);
+  }
+
   let staves: StaffIR[];
   let globalMinDuration: Rational | null = null;
 
@@ -1503,7 +1752,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     });
 
     // Synchronize measure count, breakAfter, openingBarline, and barline strength across staves
-    const maxMeasures = Math.max(...staves.map((s) => s.measures.length));
+    const maxMeasures = Math.min(MAX_MEASURES, Math.max(...staves.map((s) => s.measures.length)));
     const hasMismatch = staves.some((s) => s.measures.length !== maxMeasures);
     if (hasMismatch) {
       diagnostics.push({

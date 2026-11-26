@@ -39,6 +39,8 @@ export type Token =
   | { readonly type: 'slash'; readonly span: Span }
   | { readonly type: 'eof'; readonly span: Span };
 
+export const MAX_INPUT_LENGTH = 65536;
+
 const PITCH_RE = /^([a-g])(isis|eses|is|es)?$/;
 
 function alterFromSuffix(suffix: string | undefined): Alteration {
@@ -56,9 +58,15 @@ function alterFromSuffix(suffix: string | undefined): Alteration {
   }
 }
 
-export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagnostic[] } {
+export function tokenize(source: string): {
+  tokens: Token[];
+  diagnostics: Diagnostic[];
+  truncated: boolean;
+} {
   const tokens: Token[] = [];
   const diagnostics: Diagnostic[] = [];
+  const truncated = source.length > MAX_INPUT_LENGTH;
+  const input = truncated ? source.slice(0, MAX_INPUT_LENGTH) : source;
 
   let offset = 0;
   let line = 1;
@@ -67,8 +75,8 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
   const pos = (): Position => ({ line, column, offset });
 
   const advance = (count = 1): void => {
-    for (let i = 0; i < count && offset < source.length; i++) {
-      if (source[offset] === '\n') {
+    for (let i = 0; i < count && offset < input.length; i++) {
+      if (input[offset] === '\n') {
         line += 1;
         column = 1;
       } else {
@@ -78,8 +86,8 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
     }
   };
 
-  while (offset < source.length) {
-    const ch = source[offset]!;
+  while (offset < input.length) {
+    const ch = input[offset]!;
 
     if (/\s/.test(ch)) {
       advance();
@@ -87,7 +95,7 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
     }
 
     if (ch === '%') {
-      while (offset < source.length && source[offset] !== '\n') {
+      while (offset < input.length && input[offset] !== '\n') {
         advance();
       }
       continue;
@@ -96,17 +104,17 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
     const start = pos();
 
     if (ch === '\\') {
-      if (source[offset + 1] === '\\') {
+      if (input[offset + 1] === '\\') {
         advance(2);
         tokens.push({ type: 'doubleBackslash', span: { start, end: pos() } });
         continue;
       }
       advance();
       const nameStart = offset;
-      while (offset < source.length && /[a-zA-Z]/.test(source[offset]!)) {
+      while (offset < input.length && /[a-zA-Z]/.test(input[offset]!)) {
         advance();
       }
-      const name = source.slice(nameStart, offset);
+      const name = input.slice(nameStart, offset);
       const span: Span = { start, end: pos() };
       if (name.length === 0) {
         diagnostics.push({
@@ -125,16 +133,16 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       advance();
       let value = '';
       let closed = false;
-      while (offset < source.length) {
-        const cur = source[offset]!;
+      while (offset < input.length) {
+        const cur = input[offset]!;
         if (cur === '"') {
           advance();
           closed = true;
           break;
         }
-        if (cur === '\\' && offset + 1 < source.length) {
+        if (cur === '\\' && offset + 1 < input.length) {
           advance();
-          value += source[offset]!;
+          value += input[offset]!;
           advance();
           continue;
         }
@@ -155,10 +163,10 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
     }
 
     if (ch === ':') {
-      if (source.slice(offset, offset + 3) === ':|:') {
+      if (input.slice(offset, offset + 3) === ':|:') {
         advance(3);
         tokens.push({ type: 'barline', value: ':|:', span: { start, end: pos() } });
-      } else if (source.slice(offset, offset + 2) === ':|') {
+      } else if (input.slice(offset, offset + 2) === ':|') {
         advance(2);
         tokens.push({ type: 'barline', value: ':|', span: { start, end: pos() } });
       } else {
@@ -174,13 +182,13 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
     }
 
     if (ch === '|') {
-      if (source.slice(offset, offset + 2) === '|:') {
+      if (input.slice(offset, offset + 2) === '|:') {
         advance(2);
         tokens.push({ type: 'barline', value: '|:', span: { start, end: pos() } });
-      } else if (source.slice(offset, offset + 2) === '|.') {
+      } else if (input.slice(offset, offset + 2) === '|.') {
         advance(2);
         tokens.push({ type: 'barline', value: '|.', span: { start, end: pos() } });
-      } else if (source.slice(offset, offset + 2) === '||') {
+      } else if (input.slice(offset, offset + 2) === '||') {
         advance(2);
         tokens.push({ type: 'barline', value: '||', span: { start, end: pos() } });
       } else {
@@ -190,12 +198,12 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
       continue;
     }
 
-    if (ch === '<' && source[offset + 1] === '<') {
+    if (ch === '<' && input[offset + 1] === '<') {
       advance(2);
       tokens.push({ type: 'ldangle', span: { start, end: pos() } });
       continue;
     }
-    if (ch === '>' && source[offset + 1] === '>') {
+    if (ch === '>' && input[offset + 1] === '>') {
       advance(2);
       tokens.push({ type: 'rdangle', span: { start, end: pos() } });
       continue;
@@ -228,7 +236,7 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
 
     if (ch === '.') {
       const dotStart = offset;
-      while (offset < source.length && source[offset] === '.') {
+      while (offset < input.length && input[offset] === '.') {
         advance();
       }
       tokens.push({
@@ -241,13 +249,15 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
 
     if (/[0-9]/.test(ch)) {
       const numStart = offset;
-      while (offset < source.length && /[0-9]/.test(source[offset]!)) {
+      while (offset < input.length && /[0-9]/.test(input[offset]!)) {
         advance();
       }
-      const raw = source.slice(numStart, offset);
+      const raw = input.slice(numStart, offset);
+      const parsed = Number.parseInt(raw, 10);
+      const value = Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER + 1;
       tokens.push({
         type: 'int',
-        value: Number.parseInt(raw, 10),
+        value,
         raw,
         span: { start, end: pos() },
       });
@@ -256,10 +266,10 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
 
     if (/[a-zA-Z]/.test(ch)) {
       const wordStart = offset;
-      while (offset < source.length && /[a-zA-Z]/.test(source[offset]!)) {
+      while (offset < input.length && /[a-zA-Z]/.test(input[offset]!)) {
         advance();
       }
-      const word = source.slice(wordStart, offset);
+      const word = input.slice(wordStart, offset);
 
       if (word === 'r') {
         tokens.push({ type: 'rest', span: { start, end: pos() } });
@@ -277,8 +287,8 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
         let upCount = 0;
         let downCount = 0;
         let mixed = false;
-        while (offset < source.length && (source[offset] === "'" || source[offset] === ',')) {
-          if (source[offset] === "'") {
+        while (offset < input.length && (input[offset] === "'" || input[offset] === ',')) {
+          if (input[offset] === "'") {
             if (downCount > 0) mixed = true;
             upCount += 1;
           } else {
@@ -322,6 +332,14 @@ export function tokenize(source: string): { tokens: Token[]; diagnostics: Diagno
   }
 
   const eofPos = pos();
+  if (truncated) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'LEX_INPUT_TOO_LONG',
+      message: `Input length (${source.length}) exceeds maximum (${MAX_INPUT_LENGTH}); truncated`,
+      span: { start: eofPos, end: eofPos },
+    });
+  }
   tokens.push({ type: 'eof', span: { start: eofPos, end: eofPos } });
-  return { tokens, diagnostics };
+  return { tokens, diagnostics, truncated };
 }

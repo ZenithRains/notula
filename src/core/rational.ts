@@ -14,9 +14,9 @@ function gcdBig(a: bigint, b: bigint): bigint {
   return x === 0n ? 1n : x;
 }
 
-function fromBig(num: bigint, den: bigint): Rational {
+function tryFromBig(num: bigint, den: bigint): Rational | null {
   if (den === 0n) {
-    throw new RangeError('Rational denominator cannot be zero');
+    return null;
   }
   let n = num;
   let d = den;
@@ -33,9 +33,27 @@ function fromBig(num: bigint, den: bigint): Rational {
   const numOut = Number(n);
   const denOut = Number(d);
   if (!Number.isSafeInteger(numOut) || !Number.isSafeInteger(denOut)) {
-    throw new RangeError('Rational value exceeds safe integer precision');
+    return null;
   }
   return { num: numOut, den: denOut };
+}
+
+function fromBig(num: bigint, den: bigint): Rational {
+  if (den === 0n) {
+    throw new RangeError('Rational denominator cannot be zero');
+  }
+  const res = tryFromBig(num, den);
+  if (!res) {
+    throw new RangeError('Rational value exceeds safe integer precision');
+  }
+  return res;
+}
+
+export function tryRational(num: number, den = 1): Rational | null {
+  if (!Number.isSafeInteger(num) || !Number.isSafeInteger(den) || den === 0) {
+    return null;
+  }
+  return tryFromBig(BigInt(num), BigInt(den));
 }
 
 export function rational(num: number, den = 1): Rational {
@@ -51,12 +69,49 @@ export function rational(num: number, den = 1): Rational {
 export const ZERO: Rational = { num: 0, den: 1 };
 export const ONE: Rational = { num: 1, den: 1 };
 
+export function tryAdd(a: Rational, b: Rational): Rational | null {
+  const na = tryRational(a.num, a.den);
+  const nb = tryRational(b.num, b.den);
+  if (!na || !nb) return null;
+  if (na.num === 0) return nb;
+  if (nb.num === 0) return na;
+
+  const aDen = BigInt(na.den);
+  const bDen = BigInt(nb.den);
+  const g = gcdBig(aDen, bDen);
+  const aDenRed = aDen / g;
+  const bDenRed = bDen / g;
+  return tryFromBig(BigInt(na.num) * bDenRed + BigInt(nb.num) * aDenRed, aDenRed * bDen);
+}
+
 export function add(a: Rational, b: Rational): Rational {
   return fromBig(BigInt(a.num) * BigInt(b.den) + BigInt(b.num) * BigInt(a.den), BigInt(a.den) * BigInt(b.den));
 }
 
+export function trySub(a: Rational, b: Rational): Rational | null {
+  if (!Number.isSafeInteger(b.num) || !Number.isSafeInteger(b.den)) {
+    return null;
+  }
+  return tryAdd(a, { num: -b.num, den: b.den });
+}
+
 export function sub(a: Rational, b: Rational): Rational {
   return fromBig(BigInt(a.num) * BigInt(b.den) - BigInt(b.num) * BigInt(a.den), BigInt(a.den) * BigInt(b.den));
+}
+
+export function tryMul(a: Rational, b: Rational): Rational | null {
+  const na = tryRational(a.num, a.den);
+  const nb = tryRational(b.num, b.den);
+  if (!na || !nb) return null;
+  if (na.num === 0 || nb.num === 0) return { num: 0, den: 1 };
+
+  const aNum = BigInt(na.num);
+  const aDen = BigInt(na.den);
+  const bNum = BigInt(nb.num);
+  const bDen = BigInt(nb.den);
+  const g1 = gcdBig(aNum, bDen);
+  const g2 = gcdBig(bNum, aDen);
+  return tryFromBig((aNum / g1) * (bNum / g2), (aDen / g2) * (bDen / g1));
 }
 
 export function mul(a: Rational, b: Rational): Rational {
@@ -91,5 +146,8 @@ export function maxR(a: Rational, b: Rational): Rational {
 }
 
 export function toNumber(r: Rational): number {
+  if (!Number.isFinite(r.num) || !Number.isFinite(r.den) || r.den === 0) {
+    return 0;
+  }
   return r.num / r.den;
 }

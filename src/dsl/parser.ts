@@ -11,7 +11,12 @@ import type {
   FingeringDigit,
   Span,
 } from './ast.js';
-import { tokenize, type Token } from './lexer.js';
+import { MAX_INPUT_LENGTH, tokenize, type Token } from './lexer.js';
+
+export { MAX_INPUT_LENGTH };
+export const MAX_NESTING_DEPTH = 32;
+export const MAX_TIME_NUMERATOR = 64;
+export const MAX_OCTAVE_MARKS = 6;
 
 const VALID_BASE_DENS = new Set([1, 2, 4, 8, 16, 32]);
 const VALID_TIME_DENS = new Set([1, 2, 4, 8, 16, 32, 64]);
@@ -27,11 +32,36 @@ export function parse(source: string): AstDocument {
   const diagnostics: Diagnostic[] = [...lexDiags];
 
   let idx = 0;
+  let nestingDepth = 0;
   const peek = (): Token => tokens[idx] ?? tokens[tokens.length - 1]!;
   const next = (): Token => {
     const t = peek();
     if (t.type !== 'eof') idx += 1;
     return t;
+  };
+
+  const skipBalancedBraces = (openSpan: Span): Span => {
+    let balance = 1;
+    let endSpan = openSpan;
+    while (peek().type !== 'eof' && balance > 0) {
+      const t = next();
+      endSpan = t.span;
+      if (t.type === 'lbrace') balance += 1;
+      else if (t.type === 'rbrace') balance -= 1;
+    }
+    return endSpan;
+  };
+
+  const skipBalancedPolyphony = (openSpan: Span): Span => {
+    let balance = 1;
+    let endSpan = openSpan;
+    while (peek().type !== 'eof' && balance > 0) {
+      const t = next();
+      endSpan = t.span;
+      if (t.type === 'ldangle') balance += 1;
+      else if (t.type === 'rdangle') balance -= 1;
+    }
+    return endSpan;
   };
 
   const parseRoleOrColor = (ctxSpan: Span): { value: string; span: Span } | null => {
@@ -95,10 +125,22 @@ export function parse(source: string): AstDocument {
       }
     }
 
+    let octave = pt.octave;
+    const octaveDelta = octave - 3;
+    if (octaveDelta > MAX_OCTAVE_MARKS || octaveDelta < -MAX_OCTAVE_MARKS) {
+      octave = 3 + Math.sign(octaveDelta) * MAX_OCTAVE_MARKS;
+      diagnostics.push({
+        severity: 'warning',
+        code: 'PARSE_EXTREME_OCTAVE',
+        message: `Octave shift (${octaveDelta > 0 ? '+' : ''}${octaveDelta}) exceeds +/-${MAX_OCTAVE_MARKS}; clamped`,
+        span: pt.span,
+      });
+    }
+
     return {
       letter: pt.letter,
       alter: pt.alter,
-      octave: pt.octave,
+      octave,
       forcedAccidental,
       highlight,
       span: mergeSpan(pt.span, endSpan),
@@ -383,7 +425,9 @@ export function parse(source: string): AstDocument {
     };
   };
 
-  const parseBlock = (openContextSpan: Span): { body: AstStatement[]; endSpan: Span } => {
+  const parseBlock = (
+    openContextSpan: Span
+  ): { body: AstStatement[]; endSpan: Span; depthExceeded?: boolean } => {
     const openBrace = peek();
     if (openBrace.type !== 'lbrace') {
       diagnostics.push({
@@ -395,19 +439,34 @@ export function parse(source: string): AstDocument {
       return { body: [], endSpan: openContextSpan };
     }
     next();
-    const body = parseStatementList(true, false);
-    const closeBrace = peek();
-    if (closeBrace.type === 'rbrace') {
-      const rb = next();
-      return { body, endSpan: rb.span };
+    nestingDepth += 1;
+    try {
+      if (nestingDepth > MAX_NESTING_DEPTH) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'PARSE_MAX_NESTING_DEPTH',
+          message: `Block nesting depth exceeds maximum (${MAX_NESTING_DEPTH})`,
+          span: openBrace.span,
+        });
+        const endSpan = skipBalancedBraces(openBrace.span);
+        return { body: [], endSpan, depthExceeded: true };
+      }
+      const body = parseStatementList(true, false);
+      const closeBrace = peek();
+      if (closeBrace.type === 'rbrace') {
+        const rb = next();
+        return { body, endSpan: rb.span };
+      }
+      diagnostics.push({
+        severity: 'error',
+        code: 'PARSE_UNCLOSED_BLOCK',
+        message: 'Unclosed block "{" missing "}"',
+        span: openBrace.span,
+      });
+      return { body, endSpan: closeBrace.span };
+    } finally {
+      nestingDepth -= 1;
     }
-    diagnostics.push({
-      severity: 'error',
-      code: 'PARSE_UNCLOSED_BLOCK',
-      message: 'Unclosed block "{" missing "}"',
-      span: openBrace.span,
-    });
-    return { body, endSpan: closeBrace.span };
   };
 
   const parseCommand = (out: AstStatement[]): void => {
@@ -486,7 +545,7 @@ export function parse(source: string): AstDocument {
 
       case 'time': {
         const numTok = peek();
-        if (numTok.type !== 'int' || numTok.value <= 0) {
+        if (numTok.type !== 'int') {
           diagnostics.push({
             severity: 'error',
             code: 'PARSE_EXPECTED_TIME_NUM',
@@ -497,14 +556,31 @@ export function parse(source: string): AstDocument {
         }
         next();
 
-        const slashTok = peek();
-        if (slashTok.type !== 'slash') {
+        const numValid =
+          Number.isSafeInteger(numTok.value) &&
+          numTok.value >= 1 &&
+          numTok.value <= MAX_TIME_NUMERATOR;
+        if (!numValid) {
+          const rawPreview =
+            numTok.raw.length > 24 ? `${numTok.raw.slice(0, 24)}...` : numTok.raw;
           diagnostics.push({
             severity: 'error',
-            code: 'PARSE_EXPECTED_TIME_SLASH',
-            message: 'Expected "/" in \\time numerator/denominator',
-            span: slashTok.span,
+            code: 'PARSE_INVALID_TIME_NUM',
+            message: `Time signature numerator must be an integer in [1, ${MAX_TIME_NUMERATOR}] (got ${rawPreview})`,
+            span: numTok.span,
           });
+        }
+
+        const slashTok = peek();
+        if (slashTok.type !== 'slash') {
+          if (numValid) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'PARSE_EXPECTED_TIME_SLASH',
+              message: 'Expected "/" in \\time numerator/denominator',
+              span: slashTok.span,
+            });
+          }
           break;
         }
         next();
@@ -521,6 +597,8 @@ export function parse(source: string): AstDocument {
           break;
         }
         next();
+
+        if (!numValid) break;
 
         out.push({
           kind: 'time',
@@ -597,11 +675,22 @@ export function parse(source: string): AstDocument {
         next();
 
         const { body, endSpan } = parseBlock(cmd.span);
-        if (numTok.value < 2 || denTok.value < 1) {
+        if (
+          !Number.isSafeInteger(numTok.value) ||
+          !Number.isSafeInteger(denTok.value) ||
+          numTok.value < 2 ||
+          denTok.value < 1 ||
+          numTok.value > 1024 ||
+          denTok.value > 1024
+        ) {
+          const numPreview =
+            numTok.raw.length > 24 ? `${numTok.raw.slice(0, 24)}...` : numTok.raw;
+          const denPreview =
+            denTok.raw.length > 24 ? `${denTok.raw.slice(0, 24)}...` : denTok.raw;
           diagnostics.push({
             severity: 'error',
             code: 'PARSE_INVALID_TUPLET_RATIO',
-            message: `Tuplet ratio ${numTok.value}/${denTok.value} requires N >= 2 and M >= 1`,
+            message: `Tuplet ratio ${numPreview}/${denPreview} requires integers N in [2, 1024] and M in [1, 1024]`,
             span: mergeSpan(numTok.span, denTok.span),
           });
         } else {
@@ -708,33 +797,51 @@ export function parse(source: string): AstDocument {
       case 'grandStaff': {
         let rawBody: AstStatement[] = [];
         let endSpan = cmd.span;
+        let depthExceeded = false;
         if (peek().type === 'lbrace') {
           const res = parseBlock(cmd.span);
           rawBody = res.body;
           endSpan = res.endSpan;
+          depthExceeded = Boolean(res.depthExceeded);
         } else if (peek().type === 'ldangle') {
           const open = next();
-          rawBody = [];
-          while (peek().type !== 'eof' && peek().type !== 'rdangle') {
-            if (peek().type === 'doubleBackslash') {
-              next();
-              continue;
+          nestingDepth += 1;
+          try {
+            if (nestingDepth > MAX_NESTING_DEPTH) {
+              diagnostics.push({
+                severity: 'error',
+                code: 'PARSE_MAX_NESTING_DEPTH',
+                message: `Block nesting depth exceeds maximum (${MAX_NESTING_DEPTH})`,
+                span: open.span,
+              });
+              endSpan = skipBalancedPolyphony(open.span);
+              depthExceeded = true;
+            } else {
+              rawBody = [];
+              while (peek().type !== 'eof' && peek().type !== 'rdangle') {
+                if (peek().type === 'doubleBackslash') {
+                  next();
+                  continue;
+                }
+                const chunk = parseStatementList(true, true);
+                rawBody.push(...chunk);
+                if (peek().type === 'doubleBackslash') next();
+                else break;
+              }
+              if (peek().type === 'rdangle') {
+                endSpan = next().span;
+              } else {
+                diagnostics.push({
+                  severity: 'error',
+                  code: 'PARSE_UNCLOSED_POLYPHONY',
+                  message: 'Unclosed "<<" in \\grandStaff',
+                  span: open.span,
+                });
+                endSpan = peek().span;
+              }
             }
-            const chunk = parseStatementList(true, true);
-            rawBody.push(...chunk);
-            if (peek().type === 'doubleBackslash') next();
-            else break;
-          }
-          if (peek().type === 'rdangle') {
-            endSpan = next().span;
-          } else {
-            diagnostics.push({
-              severity: 'error',
-              code: 'PARSE_UNCLOSED_POLYPHONY',
-              message: 'Unclosed "<<" in \\grandStaff',
-              span: open.span,
-            });
-            endSpan = peek().span;
+          } finally {
+            nestingDepth -= 1;
           }
         } else {
           diagnostics.push({
@@ -759,12 +866,14 @@ export function parse(source: string): AstDocument {
           }
         }
         if (staves.length === 0) {
-          diagnostics.push({
-            severity: 'error',
-            code: 'PARSE_EMPTY_GRANDSTAFF',
-            message: '\\grandStaff must contain at least one \\staff { ... } block',
-            span: mergeSpan(cmd.span, endSpan),
-          });
+          if (!depthExceeded) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'PARSE_EMPTY_GRANDSTAFF',
+              message: '\\grandStaff must contain at least one \\staff { ... } block',
+              span: mergeSpan(cmd.span, endSpan),
+            });
+          }
         } else {
           out.push({
             kind: 'grandStaff',
@@ -924,40 +1033,55 @@ export function parse(source: string): AstDocument {
         }
         case 'ldangle': {
           const open = next();
-          const voices: AstStatement[][] = [];
-          while (peek().type !== 'eof' && peek().type !== 'rdangle') {
-            if (peek().type === 'lbrace') {
-              voices.push(parseBlock(open.span).body);
-            } else {
-              const branch = parseStatementList(stopAtRBrace, true);
-              voices.push(branch);
-              if (peek().type !== 'doubleBackslash' && peek().type !== 'rdangle') {
+          nestingDepth += 1;
+          try {
+            if (nestingDepth > MAX_NESTING_DEPTH) {
+              diagnostics.push({
+                severity: 'error',
+                code: 'PARSE_MAX_NESTING_DEPTH',
+                message: `Block nesting depth exceeds maximum (${MAX_NESTING_DEPTH})`,
+                span: open.span,
+              });
+              skipBalancedPolyphony(open.span);
+              break;
+            }
+            const voices: AstStatement[][] = [];
+            while (peek().type !== 'eof' && peek().type !== 'rdangle') {
+              if (peek().type === 'lbrace') {
+                voices.push(parseBlock(open.span).body);
+              } else {
+                const branch = parseStatementList(stopAtRBrace, true);
+                voices.push(branch);
+                if (peek().type !== 'doubleBackslash' && peek().type !== 'rdangle') {
+                  break;
+                }
+              }
+              if (peek().type === 'doubleBackslash') {
+                next();
+              } else if (peek().type !== 'rdangle') {
                 break;
               }
             }
-            if (peek().type === 'doubleBackslash') {
-              next();
-            } else if (peek().type !== 'rdangle') {
-              break;
+            let endSpan = open.span;
+            if (peek().type === 'rdangle') {
+              endSpan = next().span;
+            } else {
+              diagnostics.push({
+                severity: 'error',
+                code: 'PARSE_UNCLOSED_POLYPHONY',
+                message: 'Unclosed polyphony block "<<" missing ">>"',
+                span: open.span,
+              });
+              endSpan = peek().span;
             }
-          }
-          let endSpan = open.span;
-          if (peek().type === 'rdangle') {
-            endSpan = next().span;
-          } else {
-            diagnostics.push({
-              severity: 'error',
-              code: 'PARSE_UNCLOSED_POLYPHONY',
-              message: 'Unclosed polyphony block "<<" missing ">>"',
-              span: open.span,
+            out.push({
+              kind: 'polyphony',
+              voices,
+              span: mergeSpan(open.span, endSpan),
             });
-            endSpan = peek().span;
+          } finally {
+            nestingDepth -= 1;
           }
-          out.push({
-            kind: 'polyphony',
-            voices,
-            span: mergeSpan(open.span, endSpan),
-          });
           break;
         }
         case 'langle':

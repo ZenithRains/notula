@@ -11,14 +11,15 @@
 - **DSL 定义**：
   - `TupletStmt := "\tuplet" PositiveInt "/" PositiveInt "{" Statement* "}"`
   - 语义：`N` 个记谱音符占用原本 `M` 个同级音符的时值（如 `\tuplet 3/2 { c'8 d' e' }` 表示 3 个八分音符占 2 个八分音符的时间 = `1/4`；`\tuplet 5/4 { c'16 d' e' f' g' }` 表示 5 个十六分音符占 4 个十六分音符 = `1/4`）。
-  - 校验：`N >= 2` 且 `M >= 1`（否则报 `PARSE_INVALID_TUPLET_RATIO`）；禁止空花括号 `{}`（报 `IR_EMPTY_TUPLET`）。
-- **IR 缩放规则**：
-  - 定义比例因子 `tupletRatio = rational(M, N)`。
+  - 校验：`N >= 2`、`M >= 1`，且满足安全整数与比例上限 `Number.isSafeInteger(N) && Number.isSafeInteger(M) && N <= 1024 && M <= 1024`（否则报 `PARSE_INVALID_TUPLET_RATIO`）；禁止空花括号 `{}`（报 `IR_EMPTY_TUPLET`）。
+- **IR 缩放规则（含 `SAFE-01` 有理数可表示性约束）**：
+  - 定义比例因子 `tupletRatio = tryRational(M, N)`；在嵌套连音符中通过 `tryMul(scale, tryRational(M, N))` 累乘，并在事件时值乘法与小节 `barPos` 累加（`tryAdd`）中全程校验未超出 `Number.MAX_SAFE_INTEGER`。
+  - 若分母或中间乘积溢出安全整数范围，发出诊断 `IR_RATIONAL_OVERFLOW`（附带 `stmt.span`）并安全跳过/回退，绝不抛出 `RangeError`。
   - 若允许嵌套连音符，内层事件累乘外层 `tupletRatio`；但在 MVP 几何层仅绘制最外层或非重叠括号（若发现嵌套连音符发出告警 `IR_NESTED_TUPLET`）。
   - 对连音符内部每个音符/和弦/休止符事件：`effectiveDuration = baseEventDuration * tupletRatio`，`baseDen` 保持不变以决定符头/符杠层数（如 `\tuplet 3/2 { c'8 d' e' }` 三音均因 `baseDen === 8` 成杠，而 `\tuplet 3/2 { c'4 d'8 }` 仅一音可成杠），**`effectiveDuration` 用于累加 `barPos` 与 Gourlay 水平间距计算**！
   - **连音符符杠边界隔离**：自动符杠绝不跨越 `\tuplet` 进出边界合并相邻普通音符；单一 `\tuplet` 内部的连续可成杠音符（包含五连音/七连音等华彩连音群）在未跨拍/自由拍下保持为一个完整符杠组。
   - 组尾 `}` 恰好满拍时保留 `pendingAutoClose = true`，交由紧随的小节线消费或下一事件触发隐式闭合；若连音符跨小节，保留同一连音组 ID 并在小节线处断杠且强制显示括号。
-  - **可测不变量**：`\tuplet 3/2 { c'8 d' e' }` 三音总时值精确等于 `1/4`（分母 `4`，分子 `1`，零浮点误差）；`\tuplet 5/4 { c'16 d' e' f' g' }` 五音总时值精确等于 `1/4`。
+  - **可测不变量**：`\tuplet 3/2 { c'8 d' e' }` 三音总时值精确等于 `1/4`（分母 `4`，分子 `1`，零浮点误差）；`\tuplet 5/4 { c'16 d' e' f' g' }` 五音总时值精确等于 `1/4`；深层嵌套连音符导致分母超出 `Number.MAX_SAFE_INTEGER` 时稳定发出 `IR_RATIONAL_OVERFLOW` 且零未捕获异常。
 
 ### `TUP-02` 连音符括号与 SMuFL 数字几何 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
 - **出处**：`spec/smufl-mvp-metrics.json`（`tuplet0`..`tuplet9`、`tupletColon`、`tupletBracketThickness = 0.16`）、Gould *Behind Bars* p. 196–200。
@@ -110,6 +111,35 @@
   - `!`（Forced Accidental）：无论 `barState` 或 `keyMap` 当前期望变音是否已等于 `alter`，强制令 `displayedAccidental = alter`（并刷新 `barState`）。
   - `?`（Cautionary Accidental）：强制令 `displayedAccidental = alter` 且标记 `cautionary: true`（Phase 1C 可直接绘制常规记号或两侧加小圆括号，在 Spec 中标注括号字体为后续微件增强）。
 
+---
+
+## 6. 有理数安全表示与资源预算（Resource Budgets & Rational Safety）
+
+### `SAFE-01` 任意连音有理数溢出保护与词法/语法/IR 资源上限 `[STANDARD]`
+- **出处**：JavaScript IEEE-754 安全整数界限（`Number.MAX_SAFE_INTEGER = 2^53 - 1`）、恶意输入与深度递归 DoS 防护规范。
+- **数学定义与预算表**：
+  1. **安全有理数原语（Pre-reduced Rational Arithmetic）**：
+     - `tryRational(num, den): Rational | null`、`tryAdd(a, b): Rational | null`、`tryMul(a, b): Rational | null` 在执行乘法前先用最大公约数 `gcd` 交叉约分；
+     - 若输入非有限安全整数、`den === 0`，或任意中间乘积/最终分子分母绝对值超过 `Number.MAX_SAFE_INTEGER`，返回 `null` 而不抛出 `RangeError`。
+     - Music IR 在嵌套 `\tuplet` 比例累乘、事件时值计算与 `barPos` 累加中捕获 `null` 并发出诊断 `IR_RATIONAL_OVERFLOW`（附带 `stmt.span`），随后安全回退或跳过该事件。
+  2. **硬性资源预算（超出即截断或告警恢复，绝不崩溃/OOM）**：
+
+| 维度 | 常量名 | 预算上限 | 超限行为与诊断码 |
+| :--- | :--- | :--- | :--- |
+| 源文本长度 | `MAX_INPUT_LENGTH` | `65536` 字符 | 在 `65536` 处安全截断扫描并报 `LEX_INPUT_TOO_LONG` |
+| 块级嵌套深度 | `MAX_NESTING_DEPTH` | `32` 层 | 跨 `{}`、`\tuplet`、`\relative`、`\hl`、`\grace`、`\acciaccatura`、`\staff`、`\grandStaff`、`<< >>` 计数；超限报 `PARSE_MAX_NESTING_DEPTH` 并安全恢复 |
+| 拍号分子上限 | `MAX_TIME_NUMERATOR` | `64`（即 `[1, 64]`） | 超出报 `PARSE_INVALID_TIME_NUM`（分母仍须属 `VALID_TIME_DENS`） |
+| 连续八度记号 | `MAX_OCTAVE_MARKS` | `6` 个 `'`/`, ` | 超出 6 个的部分截断并报告警 `PARSE_EXTREME_OCTAVE` |
+| 连音比上限 | `TUP-01` 扩充 | `N >= 2, M >= 1` 且 `N, M <= 1024` | 非安全整数或超限报 `PARSE_INVALID_TUPLET_RATIO` |
+| 单谱表小节数 | `MAX_MEASURES` | `256` | 超限报 `IR_BUDGET_EXCEEDED` 并停止追加 |
+| 单谱表事件数 | `MAX_EVENTS_PER_STAFF` | `4096` | 超限报 `IR_BUDGET_EXCEEDED` 并停止追加 |
+| 单和弦音符数 | `MAX_NOTES_PER_CHORD` | `16` | 超限报 `IR_BUDGET_EXCEEDED` 并停止追加 |
+| 单宿主倚音数 | `MAX_GRACE_PER_HOST` | `16` | 超限报 `IR_BUDGET_EXCEEDED` 并停止追加 |
+| 拍界划分循环 | `getBeatBoundaries` | `<= 128` 次迭代 | 防止极端拍号下拍界数组膨胀或死循环 |
+
+- **可测不变量（Invariants）**：
+  - 对连续嵌套超过 `32` 层的 `{ ... }` 或 `\tuplet 3/2 { ... }`、长度超过 `65536` 的字符串、`\time 999999/4` 或导致 `den > MAX_SAFE_INTEGER` 的嵌套连音输入，`compile()` 均不抛出未捕获异常，并在合理时间内返回含对应诊断码（`LEX_INPUT_TOO_LONG`、`PARSE_MAX_NESTING_DEPTH`、`PARSE_INVALID_TIME_NUM`、`IR_RATIONAL_OVERFLOW` 或 `IR_BUDGET_EXCEEDED`）的结果。
+
 ### 黄金测试乐句（Golden Test Snippets）
 ```lilypond
 % 1. 相对音高、三连音、反复小节线与强制临时记号
@@ -121,4 +151,7 @@
 % 2. 自由拍华彩（\cadenzaOn + \acciaccatura + 五连音 + 延音线）
 \clef treble \cadenzaOn
 \acciaccatura { fis''8 } g''4( e''8 \tuplet 5/4 { d''16 c'' b' a' g' } fis'4 ~ fis'8[ e'8] d'2) |.
+
+% 3. 嵌套连音有理数溢出边界（期望发出 IR_RATIONAL_OVERFLOW 而非崩溃）
+\tuplet 3/2 { \tuplet 5/4 { \tuplet 7/4 { ... } } }
 ```

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BRAVURA_METRICS,
   DEFAULT_PALETTE,
   compile,
+  resolveHighlightColor,
   type BBox,
   type BezierCurveShape,
   type GlyphBox,
@@ -9,6 +11,11 @@ import {
   type PolygonShape,
   type TextBox,
 } from '../src/index.js';
+import {
+  PEDAGOGY_CONSTANTS,
+  buildFiguredBassStack,
+  buildRomanNumeralItems,
+} from '../src/layout/annotations.js';
 
 function bboxesOverlap(a: BBox, b: BBox, tol = 1e-4): boolean {
   return a.minX < b.maxX - tol && a.maxX > b.minX + tol && a.minY < b.maxY - tol && a.maxY > b.minY + tol;
@@ -165,5 +172,114 @@ describe('Pedagogy highlights, annotations, and fingerings (Phase 2)', () => {
     expect(romanRoots[0]!.text).toBe('I');
     expect(fingerings).toHaveLength(1);
     expect(fingerings[0]!.glyphName).toBe('fingering1');
+  });
+
+  it('guards resolveHighlightColor against prototype keys in \\hl and custom palettes', () => {
+    expect(resolveHighlightColor('toString')).toBe(DEFAULT_PALETTE.primary);
+    expect(resolveHighlightColor('constructor')).toBe(DEFAULT_PALETTE.primary);
+    expect(resolveHighlightColor('__proto__')).toBe(DEFAULT_PALETTE.primary);
+
+    const poisonedPalette = { toString: (() => '#000') as unknown as string, primary: '   ' };
+    expect(resolveHighlightColor('toString', poisonedPalette)).toBe(DEFAULT_PALETTE.primary);
+    expect(resolveHighlightColor('primary', poisonedPalette)).toBe(DEFAULT_PALETTE.primary);
+
+    const res = compile('\\clef treble \\hl toString { c\'4 } \\hl constructor { d\'4 }', {});
+    expect(res.diagnostics).toHaveLength(0);
+    const heads = res.layout.items.filter(
+      (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'notehead'
+    );
+    expect(heads).toHaveLength(2);
+    expect(heads[0]!.color).toBe(DEFAULT_PALETTE.primary);
+    expect(heads[1]!.color).toBe(DEFAULT_PALETTE.primary);
+  });
+
+  it('enforces >= 0.18 sp vertical ink clearance in figured bass stacks across Display and Compact', () => {
+    const stack1 = buildFiguredBassStack(['6'], 1.044, BRAVURA_METRICS, PEDAGOGY_CONSTANTS.figScale);
+    expect(stack1.minY).toBeCloseTo(0.35, 5);
+
+    const stack2 = buildFiguredBassStack(
+      ['#6', '4', '3'],
+      1.044,
+      BRAVURA_METRICS,
+      PEDAGOGY_CONSTANTS.figScale * 0.88
+    );
+    expect(stack2.minY).toBeCloseTo(-0.05, 5);
+
+    const rn = buildRomanNumeralItems('V^6_5/V', PEDAGOGY_CONSTANTS.belowFontSizeSp, BRAVURA_METRICS);
+    const rnFigs = rn.items
+      .filter((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'figbass')
+      .sort((a, b) => a.bbox.minY - b.bbox.minY);
+    const rnTexts = rn.items.filter((i): i is TextBox => i.kind === 'text');
+    expect(rnFigs).toHaveLength(2);
+    expect(rnTexts).toHaveLength(2);
+    expect(rnFigs[1]!.bbox.minY - rnFigs[0]!.bbox.maxY).toBeGreaterThanOrEqual(
+      PEDAGOGY_CONSTANTS.figStackMinGap - 1e-6
+    );
+    // Root -> figures gap 0.08 sp and figures -> /V gap >= 0.08 sp
+    const figMinX = Math.min(...rnFigs.map((g) => g.bbox.minX));
+    const figMaxX = Math.max(...rnFigs.map((g) => g.bbox.maxX));
+    expect(figMinX - rnTexts[0]!.bbox.maxX).toBeCloseTo(0.08, 5);
+    expect(rnTexts[1]!.bbox.minX - figMaxX).toBeGreaterThanOrEqual(0.08 - 1e-6);
+
+    for (const mode of ['display', 'compact'] as const) {
+      const compiled = compile(
+        '\\clef treble \\time 4/4 <g\' b\' d\'\' f\'\'>4_"V^#6_4_3" <c\' e\' g\'>4_"V^b6_5/V" r2 |.',
+        { mode }
+      );
+      expect(compiled.diagnostics).toHaveLength(0);
+      const figs = compiled.layout.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'figbass'
+      );
+      expect(figs.length).toBeGreaterThanOrEqual(6);
+
+      // Group figbass glyphs by chord (left vs right half) and check consecutive row ink clearances
+      const midX =
+        (Math.min(...figs.map((g) => g.x)) + Math.max(...figs.map((g) => g.x))) / 2;
+      for (const group of [figs.filter((g) => g.x < midX), figs.filter((g) => g.x >= midX)]) {
+        const rowsByMinY: Array<{ minY: number; maxY: number }> = [];
+        for (const g of group) {
+          const existing = rowsByMinY.find((r) => Math.abs(r.minY - g.bbox.minY) < 0.25);
+          if (existing) {
+            existing.minY = Math.min(existing.minY, g.bbox.minY);
+            existing.maxY = Math.max(existing.maxY, g.bbox.maxY);
+          } else {
+            rowsByMinY.push({ minY: g.bbox.minY, maxY: g.bbox.maxY });
+          }
+        }
+        rowsByMinY.sort((a, b) => a.minY - b.minY);
+        expect(rowsByMinY.length).toBeGreaterThanOrEqual(2);
+        for (let r = 1; r < rowsByMinY.length; r++) {
+          expect(rowsByMinY[r]!.minY - rowsByMinY[r - 1]!.maxY).toBeGreaterThanOrEqual(
+            PEDAGOGY_CONSTANTS.figStackMinGap - 1e-6
+          );
+        }
+      }
+    }
+  });
+
+  it('prevents vertical overlap between multiple below-staff Roman numeral labels on the same chord', () => {
+    const compiled = compile(
+      '\\clef treble \\time 4/4 <c\' e\' g\'>1_"V^6"_"V^6_6_6" |.',
+      { mode: 'display' }
+    );
+    expect(compiled.diagnostics).toHaveLength(0);
+    // Group items belonging to row 0 (top label V^6) vs row 1 (bottom label V^6_6_6)
+    const texts = compiled.layout.items.filter(
+      (i): i is TextBox => i.kind === 'text' && i.role === 'romanRoot'
+    );
+    expect(texts).toHaveLength(2);
+    const topLabelMaxY = Math.max(...texts.map((t) => t.bbox.maxY));
+    const botLabelText = texts.sort((a, b) => a.bbox.minY - b.bbox.minY)[0]!;
+    const botLabelFigs = compiled.layout.items.filter(
+      (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'figbass' && i.bbox.maxY <= topLabelMaxY
+    );
+    // The 3-tier 6_6_6 stack's top glyph maxY must stay strictly below the top label V^6's bottom minY
+    const topRowTexts = texts.sort((a, b) => b.bbox.minY - a.bbox.minY)[0]!;
+    const lowerGroupItems = [
+      botLabelText,
+      ...botLabelFigs.filter((f) => Math.abs(f.y - botLabelText.y) < 3.5 && f.bbox.maxY < topRowTexts.bbox.minY + 0.5),
+    ];
+    const lowerGroupMaxY = Math.max(...lowerGroupItems.map((i) => i.bbox.maxY));
+    expect(topRowTexts.bbox.minY - lowerGroupMaxY).toBeGreaterThanOrEqual(0.35 - 1e-6);
   });
 });

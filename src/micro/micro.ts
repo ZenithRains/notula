@@ -1,4 +1,8 @@
-import { buildRomanNumeralItems, makeTextBox, resolveHighlightColor } from '../layout/annotations.js';
+import {
+  buildFiguredBassStack,
+  buildRomanNumeralItems,
+  makeTextBox,
+} from '../layout/annotations.js';
 import {
   makeGlyphBox,
   shiftItemX,
@@ -29,47 +33,53 @@ export interface MicroLayoutResult {
   readonly svg: string;
 }
 
+export const MAX_MICRO_LENGTH = 4096;
+export const MAX_MICRO_TOKENS = 64;
+const MAX_MICRO_FIG_ROWS = 8;
+const MAX_MICRO_FIG_CHARS = 16;
+
 type MicroToken =
   | { readonly kind: 'command'; readonly name: string; readonly arg: string }
   | { readonly kind: 'word'; readonly text: string };
 
 function tokenizeMicro(expr: string): MicroToken[] {
+  const bounded = expr.length > MAX_MICRO_LENGTH ? expr.slice(0, MAX_MICRO_LENGTH) : expr;
   const tokens: MicroToken[] = [];
   let i = 0;
 
   const skipWs = (): void => {
-    while (i < expr.length && /\s/.test(expr[i]!)) i += 1;
+    while (i < bounded.length && /\s/.test(bounded[i]!)) i += 1;
   };
 
-  while (i < expr.length) {
+  while (i < bounded.length && tokens.length < MAX_MICRO_TOKENS) {
     skipWs();
-    if (i >= expr.length) break;
+    if (i >= bounded.length) break;
 
-    if (expr[i] === '\\') {
+    if (bounded[i] === '\\') {
       i += 1;
       const cmdStart = i;
-      while (i < expr.length && /[a-zA-Z]/.test(expr[i]!)) i += 1;
-      const name = expr.slice(cmdStart, i);
+      while (i < bounded.length && /[a-zA-Z]/.test(bounded[i]!)) i += 1;
+      const name = bounded.slice(cmdStart, i);
       skipWs();
       let arg = '';
-      if (i < expr.length && expr[i] === '"') {
+      if (i < bounded.length && bounded[i] === '"') {
         i += 1;
         const sStart = i;
-        while (i < expr.length && expr[i] !== '"') i += 1;
-        arg = expr.slice(sStart, i);
-        if (expr[i] === '"') i += 1;
+        while (i < bounded.length && bounded[i] !== '"') i += 1;
+        arg = bounded.slice(sStart, i);
+        if (bounded[i] === '"') i += 1;
       } else {
         const aStart = i;
-        while (i < expr.length && !/\s/.test(expr[i]!)) i += 1;
-        arg = expr.slice(aStart, i);
+        while (i < bounded.length && !/\s/.test(bounded[i]!)) i += 1;
+        arg = bounded.slice(aStart, i);
       }
       tokens.push({ kind: 'command', name, arg });
       continue;
     }
 
     const wStart = i;
-    while (i < expr.length && !/\s/.test(expr[i]!)) i += 1;
-    tokens.push({ kind: 'word', text: expr.slice(wStart, i) });
+    while (i < bounded.length && !/\s/.test(bounded[i]!)) i += 1;
+    tokens.push({ kind: 'word', text: bounded.slice(wStart, i) });
   }
 
   return tokens;
@@ -131,15 +141,8 @@ function restGlyphForDen(den: string): SmuflGlyphName {
   }
 }
 
-function figbassGlyph(ch: string): SmuflGlyphName | null {
-  if (ch >= '0' && ch <= '9') return `figbass${ch}` as SmuflGlyphName;
-  if (ch === '#') return 'figbassSharp';
-  if (ch === 'b') return 'figbassFlat';
-  if (ch === 'n') return 'figbassNatural';
-  return null;
-}
-
 function fmt(n: number): string {
+  if (!Number.isFinite(n)) return '0';
   return Number(n.toFixed(3)).toString();
 }
 
@@ -153,7 +156,11 @@ function escapeXml(str: string): string {
 
 export function compileMicro(expr: string, options: MicroRenderOptions = {}): MicroLayoutResult {
   const metrics = options.metrics ?? BRAVURA_METRICS;
-  const targetBudgetH = Math.max(1.2, Math.min(1.6, options.heightEm ?? 1.45));
+  const rawHeightEm = options.heightEm;
+  const targetBudgetH =
+    rawHeightEm !== undefined && Number.isFinite(rawHeightEm)
+      ? Math.max(1.2, Math.min(1.6, rawHeightEm))
+      : 1.45;
   const color = options.color ?? '#18181b';
 
   const tokens = tokenizeMicro(expr);
@@ -250,32 +257,25 @@ export function compileMicro(expr: string, options: MicroRenderOptions = {}): Mi
       }
 
       if (tok.name === 'fig') {
-        const rows = tok.arg.split('/').filter((r) => r.length > 0);
+        const rows = tok.arg
+          .split('/')
+          .filter((r) => r.length > 0)
+          .slice(0, MAX_MICRO_FIG_ROWS)
+          .map((r) => r.slice(0, MAX_MICRO_FIG_CHARS));
         const scale = rows.length <= 2 ? 1.45 : 1.1;
-        const rowStep = 1.15 * scale;
-        const topY = Math.max(0.95, (rows.length - 1) * rowStep * 0.72);
-        let maxW = 0;
-
-        for (let r = 0; r < rows.length; r++) {
-          const row = rows[r]!;
-          const rowY = topY - r * rowStep;
-          let rx = cursorX;
-          for (const ch of row) {
-            const gName = figbassGlyph(ch);
-            if (gName) {
-              const gm = metrics.glyphs[gName];
-              const gb = makeGlyphBox(gName, rx, rowY, 'figbass', metrics, scale);
-              pushItem(gb);
-              rx += gm.advanceWidth * scale;
-            } else {
-              const tb = makeTextBox(ch, rx, rowY, 1.5 * scale, 'start', 'microText');
-              pushItem(tb);
-              rx = tb.bbox.maxX;
-            }
-          }
-          maxW = Math.max(maxW, rx - cursorX);
+        const stack = buildFiguredBassStack(
+          rows,
+          1.5 * scale,
+          metrics,
+          scale,
+          undefined,
+          undefined,
+          'microText'
+        );
+        for (const it of stack.items) {
+          pushItem(shiftItemX(it, cursorX));
         }
-        cursorX += maxW;
+        cursorX += stack.width;
         continue;
       }
 
@@ -401,16 +401,17 @@ export function compileMicro(expr: string, options: MicroRenderOptions = {}): Mi
       const gx = toSvgX(it.x);
       const gy = toSvgY(it.y);
       if (standalone) {
-        const d = pathMap.paths[it.glyphName];
+        const dRaw = Object.hasOwn(pathMap.paths, it.glyphName) ? pathMap.paths[it.glyphName] : '';
+        const d = escapeXml(typeof dRaw === 'string' ? dRaw : '');
         const s = (4 * it.scale * pxPerSp) / pathMap.unitsPerEm;
         parts.push(
-          `    <path class="notula-glyph notula-${it.role}" data-glyph="${it.glyphName}" transform="translate(${fmt(gx)},${fmt(gy)}) scale(${fmt(s)})" d="${d}" />`
+          `    <path class="notula-glyph notula-${it.role}" data-glyph="${escapeXml(it.glyphName)}" transform="translate(${fmt(gx)},${fmt(gy)}) scale(${fmt(s)})" d="${d}" />`
         );
       } else {
         const gm = metrics.glyphs[it.glyphName];
         const fs = 4 * it.scale * pxPerSp;
         parts.push(
-          `    <text class="notula-glyph notula-${it.role}" data-glyph="${it.glyphName}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fs)}">${gm.unicode}</text>`
+          `    <text class="notula-glyph notula-${it.role}" data-glyph="${escapeXml(it.glyphName)}" x="${fmt(gx)}" y="${fmt(gy)}" font-family="Bravura, serif" font-size="${fmt(fs)}">${escapeXml(gm.unicode)}</text>`
         );
       }
     } else if (it.kind === 'text') {

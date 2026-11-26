@@ -18,6 +18,13 @@ export const TIE_SLUR_CONSTANTS = {
   slurCollisionPad: 0.28,
 } as const;
 
+export const CROSS_SYSTEM_CONSTANTS = {
+  incomingEdgePad: 0.45,
+  minIncomingTieSpan: 1.15,
+  outgoingBarlinePad: 0.20,
+  minIncomingSlurSpan: 1.10,
+} as const;
+
 function cubicPoint(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
   const u = 1 - t;
   const u2 = u * u;
@@ -79,6 +86,87 @@ export function buildVariableBezier(
   };
 }
 
+export function computeTieGroupDirections(
+  ties: readonly TieLinkIR[],
+  columnsById: ReadonlyMap<string, { col: ColumnLayout; x: number }>
+): Map<string, 1 | -1> {
+  const result = new Map<string, 1 | -1>();
+  if (ties.length === 0) return result;
+
+  interface MatchedTie {
+    readonly link: TieLinkIR;
+    readonly fromCol: ColumnLayout;
+    readonly toCol: ColumnLayout;
+    readonly leftHeadStep: number;
+  }
+
+  const grouped = new Map<string, MatchedTie[]>();
+  for (const link of ties) {
+    const fromEntry = columnsById.get(link.fromEventId);
+    const toEntry = columnsById.get(link.toEventId);
+    if (
+      !fromEntry ||
+      !toEntry ||
+      fromEntry.col.event.kind !== 'notes' ||
+      toEntry.col.event.kind !== 'notes'
+    ) {
+      continue;
+    }
+    const fromRank = [...fromEntry.col.event.notes]
+      .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
+      .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
+    const toRank = [...toEntry.col.event.notes]
+      .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
+      .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
+    const leftHead = fromEntry.col.heads[fromRank];
+    const rightHead = toEntry.col.heads[toRank];
+    if (fromRank < 0 || toRank < 0 || !leftHead || !rightHead) continue;
+
+    const key = `${link.fromEventId}->${link.toEventId}`;
+    const arr = grouped.get(key) ?? [];
+    arr.push({
+      link,
+      fromCol: fromEntry.col,
+      toCol: toEntry.col,
+      leftHeadStep: leftHead.staffStep,
+    });
+    grouped.set(key, arr);
+  }
+
+  for (const group of grouped.values()) {
+    const sorted = [...group].sort((a, b) => b.link.diatonicPitch - a.link.diatonicPitch);
+    const k = sorted.length;
+    if (k > 1) {
+      const upCount = Math.ceil(k / 2);
+      for (let idx = 0; idx < k; idx++) {
+        const item = sorted[idx]!;
+        const dir: 1 | -1 = idx < upCount ? 1 : -1;
+        result.set(`${item.link.fromEventId}->${item.link.toEventId}:${item.link.diatonicPitch}`, dir);
+      }
+    } else {
+      const item = sorted[0]!;
+      const { fromCol, toCol, leftHeadStep, link } = item;
+      let dir: 1 | -1;
+      if (fromCol.stemRole === 'up') {
+        dir = 1;
+      } else if (fromCol.stemRole === 'down') {
+        dir = -1;
+      } else if (fromCol.stemDir !== null && toCol.stemDir !== null) {
+        dir = fromCol.stemDir === toCol.stemDir ? (fromCol.stemDir === 'up' ? -1 : 1) : 1;
+      } else if (fromCol.stemDir !== null) {
+        dir = fromCol.stemDir === 'up' ? -1 : 1;
+      } else if (toCol.stemDir !== null) {
+        dir = toCol.stemDir === 'up' ? -1 : 1;
+      } else {
+        dir = leftHeadStep >= 0 ? 1 : -1;
+      }
+      result.set(`${link.fromEventId}->${link.toEventId}:${link.diatonicPitch}`, dir);
+    }
+  }
+
+  return result;
+}
+
 export function layoutTies(
   ties: readonly TieLinkIR[],
   columnsById: ReadonlyMap<string, { col: ColumnLayout; x: number }>,
@@ -88,128 +176,80 @@ export function layoutTies(
   if (ties.length === 0) return [];
   const endT = metrics.engravingDefaults.tieEndpointThickness;
   const midT = metrics.engravingDefaults.tieMidpointThickness;
-
-  // Group ties by pair (fromEventId, toEventId) to assign symmetric directions on chords
-  const grouped = new Map<string, TieLinkIR[]>();
-  for (const t of ties) {
-    const key = `${t.fromEventId}->${t.toEventId}`;
-    const arr = grouped.get(key) ?? [];
-    arr.push(t);
-    grouped.set(key, arr);
-  }
+  const dirMap = computeTieGroupDirections(ties, columnsById);
 
   const shapes: BezierCurveShape[] = [];
 
-  for (const group of grouped.values()) {
-    const firstLink = group[0]!;
-    const fromEntry = columnsById.get(firstLink.fromEventId);
-    const toEntry = columnsById.get(firstLink.toEventId);
+  for (const link of ties) {
+    const dir = dirMap.get(`${link.fromEventId}->${link.toEventId}:${link.diatonicPitch}`);
+    if (dir === undefined) continue;
+
+    const fromEntry = columnsById.get(link.fromEventId);
+    const toEntry = columnsById.get(link.toEventId);
     if (!fromEntry || !toEntry || fromEntry.col.event.kind !== 'notes' || toEntry.col.event.kind !== 'notes') {
       continue;
     }
 
-    // Sort group links from highest pitch to lowest pitch for TIE-02 chord split
-    const sortedLinks = [...group].sort((a, b) => b.diatonicPitch - a.diatonicPitch);
-    const k = sortedLinks.length;
-    const upCount = Math.ceil(k / 2);
+    const fromNotes = fromEntry.col.event.notes;
+    const toNotes = toEntry.col.event.notes;
+    const fromRank = [...fromNotes]
+      .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
+      .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
+    const toRank = [...toNotes]
+      .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
+      .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
 
-    for (let idx = 0; idx < k; idx++) {
-      const link = sortedLinks[idx]!;
-      const fromNotes = fromEntry.col.event.notes;
-      const toNotes = toEntry.col.event.notes;
-      const fromPitchIdx = fromNotes.findIndex((n) => n.diatonicPitch === link.diatonicPitch);
-      const toPitchIdx = toNotes.findIndex((n) => n.diatonicPitch === link.diatonicPitch);
-      if (fromPitchIdx < 0 || toPitchIdx < 0) continue;
+    const leftHead = fromEntry.col.heads[fromRank];
+    const rightHead = toEntry.col.heads[toRank];
+    if (!leftHead || !rightHead) continue;
 
-      const fromHead = fromEntry.col.heads.find((h) =>
-        Math.abs(h.y - fromEntry.col.heads[0]!.y) >= 0 &&
-        fromEntry.col.event.kind === 'notes'
-      );
-      void fromHead;
-
-      // Locate matching PositionedHead by staffStep via ascending sorted notes match
-      const fromSorted = [...fromNotes]
-        .map((n, i) => ({ n, head: fromEntry.col.heads.find((h) => Math.round(h.y * 2) === fromEntry.col.heads[i]?.staffStep) }))
-        ;
-      void fromSorted;
-
-      // Direct step lookup: heads are sorted ascending by staffStep, notes in event may not be
-      // Find step from clef? Better: match note's diatonicPitch via sorted indices!
-      // Actually let's match by counting order of diatonicPitch since staffStep is monotonic with diatonicPitch!
-      const fromRank = [...fromNotes]
-        .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
-        .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
-      const toRank = [...toNotes]
-        .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
-        .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
-
-      const leftHead = fromEntry.col.heads[fromRank];
-      const rightHead = toEntry.col.heads[toRank];
-      if (!leftHead || !rightHead) continue;
-
-      let dir: 1 | -1;
-      if (k === 1) {
-        if (fromEntry.col.stemRole === 'up') {
-          dir = 1;
-        } else if (fromEntry.col.stemRole === 'down') {
-          dir = -1;
-        } else if (fromEntry.col.stemDir === null) {
-          dir = leftHead.staffStep >= 0 ? 1 : -1;
-        } else {
-          dir = fromEntry.col.stemDir === 'up' ? -1 : 1;
-        }
-      } else {
-        dir = idx < upCount ? 1 : -1;
+    let leftEdgeX = fromEntry.x + leftHead.glyph.bbox.maxX;
+    for (const d of fromEntry.col.dots) {
+      if (Math.abs(d.y - leftHead.y) <= 0.6) {
+        leftEdgeX = Math.max(leftEdgeX, fromEntry.x + d.bbox.maxX);
       }
+    }
+    const rightEdgeX = toEntry.x + rightHead.glyph.bbox.minX;
 
-      let leftEdgeX = fromEntry.x + leftHead.glyph.bbox.maxX;
-      for (const d of fromEntry.col.dots) {
-        if (Math.abs(d.y - leftHead.y) <= 0.6) {
-          leftEdgeX = Math.max(leftEdgeX, fromEntry.x + d.bbox.maxX);
-        }
+    let x0 = leftEdgeX + TIE_SLUR_CONSTANTS.tieHorizontalGap;
+    let x3 = rightEdgeX - TIE_SLUR_CONSTANTS.tieHorizontalGap;
+    if (x3 - x0 < 0.4) {
+      const mid = (leftEdgeX + rightEdgeX) / 2;
+      x0 = mid - 0.25;
+      x3 = mid + 0.25;
+    }
+
+    const spanX = x3 - x0;
+    const y0 = leftHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
+    const y3 = rightHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
+
+    let archH = Math.max(0.55, Math.min(1.35, 0.45 + 0.08 * spanX));
+    // TIE-03: midpoint staff-line avoidance
+    const yPeak = (y0 + y3) / 2 + dir * archH;
+    for (const L of [-2, -1, 0, 1, 2]) {
+      if (Math.abs(yPeak - L) <= 0.12) {
+        archH += 0.22;
+        break;
       }
-      const rightEdgeX = toEntry.x + rightHead.glyph.bbox.minX;
+    }
 
-      let x0 = leftEdgeX + TIE_SLUR_CONSTANTS.tieHorizontalGap;
-      let x3 = rightEdgeX - TIE_SLUR_CONSTANTS.tieHorizontalGap;
-      if (x3 - x0 < 0.4) {
-        const mid = (leftEdgeX + rightEdgeX) / 2;
-        x0 = mid - 0.25;
-        x3 = mid + 0.25;
-      }
+    const controlLift = (4 / 3) * archH;
+    const p0: Point = { x: x0, y: y0 };
+    const p3: Point = { x: x3, y: y3 };
+    const p1: Point = { x: x0 + spanX * 0.25, y: y0 + (y3 - y0) * 0.25 + dir * controlLift };
+    const p2: Point = { x: x0 + spanX * 0.75, y: y0 + (y3 - y0) * 0.75 + dir * controlLift };
 
-      const spanX = x3 - x0;
-      const y0 = leftHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
-      const y3 = rightHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
+    const fromPitch = fromNotes.find((n) => n.diatonicPitch === link.diatonicPitch);
+    const toPitch = toNotes.find((n) => n.diatonicPitch === link.diatonicPitch);
+    const tieTag =
+      fromPitch?.highlight && fromPitch.highlight === toPitch?.highlight
+        ? fromPitch.highlight
+        : undefined;
+    const tieColor = resolveHighlightColor(tieTag, palette);
 
-      let archH = Math.max(0.55, Math.min(1.35, 0.45 + 0.08 * spanX));
-      // TIE-03: midpoint staff-line avoidance
-      const yPeak = (y0 + y3) / 2 + dir * archH;
-      for (const L of [-2, -1, 0, 1, 2]) {
-        if (Math.abs(yPeak - L) <= 0.12) {
-          archH += 0.22;
-          break;
-        }
-      }
-
-      const controlLift = (4 / 3) * archH;
-      const p0: Point = { x: x0, y: y0 };
-      const p3: Point = { x: x3, y: y3 };
-      const p1: Point = { x: x0 + spanX * 0.25, y: y0 + (y3 - y0) * 0.25 + dir * controlLift };
-      const p2: Point = { x: x0 + spanX * 0.75, y: y0 + (y3 - y0) * 0.75 + dir * controlLift };
-
-      const fromPitch = fromNotes.find((n) => n.diatonicPitch === link.diatonicPitch);
-      const toPitch = toNotes.find((n) => n.diatonicPitch === link.diatonicPitch);
-      const tieTag =
-        fromPitch?.highlight && fromPitch.highlight === toPitch?.highlight
-          ? fromPitch.highlight
-          : undefined;
-      const tieColor = resolveHighlightColor(tieTag, palette);
-
-      const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
-      if (bezier) {
-        shapes.push({ ...bezier, role: 'tie', color: tieColor, highlightTag: tieTag });
-      }
+    const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
+    if (bezier) {
+      shapes.push({ ...bezier, role: 'tie', color: tieColor, highlightTag: tieTag });
     }
   }
 
@@ -450,6 +490,27 @@ export function layoutSlurs(
   return shapes;
 }
 
+export function computeSlurDirection(
+  spannedOrFrom: readonly ColumnLayout[] | ColumnLayout,
+  toCol?: ColumnLayout
+): 1 | -1 {
+  const spanned: readonly ColumnLayout[] = Array.isArray(spannedOrFrom)
+    ? spannedOrFrom
+    : toCol
+      ? [spannedOrFrom, toCol]
+      : [spannedOrFrom];
+  const forcedRole = spanned.find((c) => c.stemRole === 'up' || c.stemRole === 'down')?.stemRole;
+  if (forcedRole === 'up') return 1;
+  if (forcedRole === 'down') return -1;
+  const noteDirs = spanned
+    .map((c) => c.stemDir)
+    .filter((d): d is 'up' | 'down' => d !== null);
+  if (noteDirs.length > 0 && noteDirs.every((d) => d === 'up')) {
+    return -1;
+  }
+  return 1;
+}
+
 /**
  * SYS-04: Cross-system split Tie half renderer (outgoing to right barline, incoming from courtesy preamble).
  */
@@ -457,9 +518,11 @@ export function layoutCrossSystemTieHalf(
   tie: TieLinkIR,
   kind: 'outgoing' | 'incoming',
   entry: { col: ColumnLayout; x: number },
-  boundaryX: number,
+  boundaryInkX: number,
   metrics: SmuflMetrics,
-  palette?: Readonly<Record<string, string>>
+  palette?: Readonly<Record<string, string>>,
+  dir?: 1 | -1,
+  sharedHighlightTag?: string
 ): BezierCurveShape | null {
   if (entry.col.event.kind !== 'notes') return null;
   const endT = metrics.engravingDefaults.tieEndpointThickness;
@@ -471,11 +534,12 @@ export function layoutCrossSystemTieHalf(
   const head = entry.col.heads[rank];
   if (!head) return null;
 
-  let dir: 1 | -1;
-  if (entry.col.stemRole === 'up') dir = 1;
-  else if (entry.col.stemRole === 'down') dir = -1;
-  else if (entry.col.stemDir === null) dir = head.staffStep >= 0 ? 1 : -1;
-  else dir = entry.col.stemDir === 'up' ? -1 : 1;
+  let resolvedDir: 1 | -1;
+  if (dir !== undefined) resolvedDir = dir;
+  else if (entry.col.stemRole === 'up') resolvedDir = 1;
+  else if (entry.col.stemRole === 'down') resolvedDir = -1;
+  else if (entry.col.stemDir === null) resolvedDir = head.staffStep >= 0 ? 1 : -1;
+  else resolvedDir = entry.col.stemDir === 'up' ? -1 : 1;
 
   let x0: number;
   let x3: number;
@@ -487,27 +551,35 @@ export function layoutCrossSystemTieHalf(
       }
     }
     x0 = leftEdgeX + TIE_SLUR_CONSTANTS.tieHorizontalGap;
-    x3 = Math.max(x0 + 0.8, boundaryX - 0.15);
+    x3 = boundaryInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
   } else {
-    x0 = boundaryX + 0.25;
-    x3 = Math.max(x0 + 0.8, entry.x + head.glyph.bbox.minX - TIE_SLUR_CONSTANTS.tieHorizontalGap);
+    x0 = boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
+    x3 = entry.x + head.glyph.bbox.minX - TIE_SLUR_CONSTANTS.tieHorizontalGap;
   }
 
   const spanX = x3 - x0;
-  const y0 = head.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
+  if (spanX <= 0.25) return null;
+  const y0 = head.y + resolvedDir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
   const y3 = y0;
-  const archH = Math.max(0.5, Math.min(1.25, 0.42 + 0.08 * spanX));
+  let archH = Math.max(0.55, Math.min(1.35, 0.45 + 0.08 * spanX));
+  // TIE-03: midpoint staff-line avoidance
+  const yPeak = (y0 + y3) / 2 + resolvedDir * archH;
+  for (const L of [-2, -1, 0, 1, 2]) {
+    if (Math.abs(yPeak - L) <= 0.12) {
+      archH += 0.22;
+      break;
+    }
+  }
   const lift = (4 / 3) * archH;
 
   const p0: Point = { x: x0, y: y0 };
   const p3: Point = { x: x3, y: y3 };
-  const p1: Point = { x: x0 + spanX * 0.25, y: y0 + dir * lift };
-  const p2: Point = { x: x0 + spanX * 0.75, y: y3 + dir * lift };
+  const p1: Point = { x: x0 + spanX * 0.25, y: y0 + resolvedDir * lift };
+  const p2: Point = { x: x0 + spanX * 0.75, y: y3 + resolvedDir * lift };
 
-  const pitch = notes.find((n) => n.diatonicPitch === tie.diatonicPitch);
-  const tieTag = pitch?.highlight;
+  const tieTag = sharedHighlightTag;
   const tieColor = resolveHighlightColor(tieTag, palette);
-  const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
+  const bezier = buildVariableBezier(p0, p1, p2, p3, resolvedDir, endT, midT);
   return bezier ? { ...bezier, role: 'tie', color: tieColor, highlightTag: tieTag } : null;
 }
 
@@ -517,7 +589,7 @@ export function layoutCrossSystemTieHalf(
 export function layoutCrossSystemSlurHalf(
   kind: 'outgoing' | 'incoming' | 'bridge',
   entry: { col: ColumnLayout; x: number } | null,
-  startOrEndX: number,
+  boundaryInkX: number,
   beamedStems: readonly LineShape[],
   metrics: SmuflMetrics,
   dir: 1 | -1,
@@ -566,15 +638,20 @@ export function layoutCrossSystemSlurHalf(
   let p3: Point;
   if (kind === 'outgoing' && entry) {
     p0 = getAnchor(entry);
-    const rightX = Math.max(p0.x + 1.0, startOrEndX - 0.15);
+    const rightX = boundaryInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
+    if (rightX - p0.x <= 0.25) return null;
     p3 = { x: rightX, y: p0.y };
   } else if (kind === 'incoming' && entry) {
     p3 = getAnchor(entry);
-    const leftX = Math.min(p3.x - 1.0, startOrEndX + 0.25);
+    const leftX = boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
+    if (p3.x - leftX <= 0.25) return null;
     p0 = { x: leftX, y: p3.y };
   } else if (kind === 'bridge' && bridgeRange) {
-    p0 = { x: bridgeRange[0] + 0.25, y: dir * 2.5 };
-    p3 = { x: Math.max(bridgeRange[0] + 1.5, bridgeRange[1] - 0.15), y: dir * 2.5 };
+    const leftX = bridgeRange[0] + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
+    const rightX = bridgeRange[1] - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
+    if (rightX - leftX <= 0.25) return null;
+    p0 = { x: leftX, y: dir * 2.5 };
+    p3 = { x: rightX, y: dir * 2.5 };
   } else {
     return null;
   }
@@ -622,17 +699,18 @@ export function layoutCrossSystemSlurHalf(
   }
 
   // Lift open boundary endpoint past any edge obstacles (e.g., incoming tie at start of bar)
-  const nearOpenEdge = (o: SlurObstacle): boolean =>
-    kind === 'incoming'
-      ? o.maxX >= p0.x - 0.1 && o.minX <= p0.x + 3.0
-      : o.maxX >= p3.x - 3.0 && o.minX <= p3.x + 0.1;
+  const nearLeftOpen = (o: SlurObstacle): boolean =>
+    o.maxX >= p0.x - 0.1 && o.minX <= p0.x + 3.0;
+  const nearRightOpen = (o: SlurObstacle): boolean =>
+    o.maxX >= p3.x - 3.0 && o.minX <= p3.x + 0.1;
 
   for (const o of obsList) {
-    if (o.maxX < p0.x || o.minX > p3.x || !nearOpenEdge(o)) continue;
-    if (kind === 'incoming') {
+    if (o.maxX < p0.x || o.minX > p3.x) continue;
+    if ((kind === 'incoming' || kind === 'bridge') && nearLeftOpen(o)) {
       if (dir === 1 && p0.y < o.maxY + 0.45) p0 = { x: p0.x, y: o.maxY + 0.45 };
       if (dir === -1 && p0.y > o.minY - 0.45) p0 = { x: p0.x, y: o.minY - 0.45 };
-    } else if (kind === 'outgoing') {
+    }
+    if ((kind === 'outgoing' || kind === 'bridge') && nearRightOpen(o)) {
       if (dir === 1 && p3.y < o.maxY + 0.45) p3 = { x: p3.x, y: o.maxY + 0.45 };
       if (dir === -1 && p3.y > o.minY - 0.45) p3 = { x: p3.x, y: o.minY - 0.45 };
     }
@@ -652,6 +730,44 @@ export function layoutCrossSystemSlurHalf(
   };
 
   let archH = Math.max(0.8, Math.min(2.2, 0.55 + 0.14 * Math.hypot(p3.x - p0.x, p3.y - p0.y)));
+  if (kind === 'outgoing') {
+    const vx = p3.x - p0.x;
+    const vy = p3.y - p0.y;
+    const L = Math.hypot(vx, vy);
+    if (L > 1e-4) {
+      const nx = dir * (-vy / L);
+      const maxXAtEnd = p3.x + Math.abs(nx) * (endT / 2);
+      const limitX = boundaryInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
+      if (maxXAtEnd > limitX) {
+        p3 = { x: p3.x - (maxXAtEnd - limitX), y: p3.y };
+      }
+    }
+  } else if (kind === 'incoming') {
+    const vx = p3.x - p0.x;
+    const vy = p3.y - p0.y;
+    const L = Math.hypot(vx, vy);
+    if (L > 1e-4) {
+      const nx = dir * (-vy / L);
+      const minXAtStart = p0.x - Math.abs(nx) * (endT / 2);
+      const limitX = boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
+      if (minXAtStart < limitX) {
+        p0 = { x: p0.x + (limitX - minXAtStart), y: p0.y };
+      }
+    }
+  } else if (kind === 'bridge' && bridgeRange) {
+    const vx = p3.x - p0.x;
+    const vy = p3.y - p0.y;
+    const L = Math.hypot(vx, vy);
+    if (L > 1e-4) {
+      const nx = dir * (-vy / L);
+      const halfBevel = Math.abs(nx) * (endT / 2);
+      const minLeft = bridgeRange[0] + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
+      const maxRight = bridgeRange[1] - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
+      if (p0.x - halfBevel < minLeft) p0 = { x: minLeft + halfBevel, y: p0.y };
+      if (p3.x + halfBevel > maxRight) p3 = { x: maxRight - halfBevel, y: p3.y };
+    }
+  }
+
   let [p1, p2] = buildControls(p0, p3, archH);
 
   for (let iter = 0; iter < 6; iter++) {

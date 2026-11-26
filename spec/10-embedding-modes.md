@@ -50,14 +50,20 @@
   2. **行内独立时值音符与休止符**：
      - `\note (1|2|4|8|16|32)(.|..)?`：直接渲染 Bravura 官方行内节拍记号字形 `metNoteWhole`、`metNoteHalfUp`、`metNoteQuarterUp`、`metNote8thUp`、`metNote16thUp`、`metNote32ndUp`（实测 `bBoxNE.y` 为 `0.592..3.692 sp`，其中 `metNote32ndUp` BBox `[0, -0.564]..[2.152, 3.692]` 高 `4.256 sp`），附点使用 `metAugmentationDot`。
      - `\rest (1|2|4|8|16|32)(.|..)?`：渲染 `rest*` 字形；`restWhole`/`restHalf` 附带一条居中参考横线（长 `1.8 sp`，线宽 `0.13 sp` 计入墨迹盒），以区分下垂全休止与坐线二分休止。
-  3. **和声 / 数字低音行内微标**：
-     - `\rn "V^6_5/V"` / `\rn "I^6_4"`：罗马数字主干基线对齐 `y = 0`，右侧垂直堆叠 `figbass0..9`（实测高 `0.980..1.032 sp`）；
-     - `\fig "#6/4/3"`：每层 `/` 分隔的符号中，前导 `#`/`b`/`n`（`figbassSharp/Flat/Natural`，高 `1.237..1.440 sp`）与同层数字横向紧邻同行排布，再整列垂直堆叠。
+  3. **和声 / 数字低音行内微标（共享 `buildFiguredBassStack` 盒模型）**：
+     - `\rn "V^6_5/V"` / `\rn "I^6_4"`：罗马数字主干基线对齐 `y = 0`，右侧调用与 `PED-04` 共享的 BBox 驱动堆叠引擎 `buildFiguredBassStack` 垂直排布 `figbass0..9`（实测高 `0.980..1.032 sp`）、`figbassSharp/Flat/Natural`；
+     - `\fig "#6/4/3"`：每层 `/` 分隔的符号中，前导 `#`/`b`/`n`（`figbassSharp/Flat/Natural`，高 `1.237..1.440 sp`）与同层数字横向紧邻同行排布，各层严格保持 `figStackMinGap = 0.18 sp` `[VERIFY-BOOK]` 垂直墨迹净距（`upperRow.minY - lowerRow.maxY >= 0.18 sp`），并按 1 层上标 vs 2+ 层对齐基线规则锚定 `y = 0`。
 - **基线锚定与 `1.2–1.6 em` 预算缩放（不撑破正文行盒）**：
   - 内部 `LayoutTree` 使用 `sp`（Y-up，`y = 0` 为正文文本基线）。
-  - 分配基线上下各自 `em` 预算（默认目标总高 `1.45 em`：`ascentBudgetEm = 1.15 em`，`descentBudgetEm = 0.30 em`；若自定义 `heightEm` 则按比例缩放）：
+  - 选项 `heightEm` 经有限数校验并**夹紧至 `[1.2, 1.6]`**（非法 `NaN` / `Infinity` / 非正值回退至默认 **`1.45 em`**，保证默认总高 `<= 1.45 em`）。
+  - 分配基线上下各自 `em` 预算（以默认目标总高 `1.45 em` 为基准按 `heightEm / 1.45` 等比缩放：`ascentBudgetEm = 1.15 * (heightEm / 1.45)`，`descentBudgetEm = 0.30 * (heightEm / 1.45)`）：
     $$\text{emPerSp} = \min\left(\frac{\text{ascentBudgetEm}}{\max(2.6,\; \text{maxY})},\; \frac{\text{descentBudgetEm}}{\max(0.65,\; -\text{minY})}\right)$$
-  - SVG 尺寸与基线对齐：`svgHeightEm = (maxY - minY) * emPerSp`（保证总高 `<= 1.45 em`），`svgWidthEm = totalSpW * emPerSp`，`vertical-align: ${(minY * emPerSp).toFixed(3)}em`（精确将内部 `y = 0` 锚定到宿主行基线，注：最终是否撑高宿主行盒取决于宿主自身的上下行距预算）。
+  - SVG 尺寸与基线对齐：`svgHeightEm = (maxY - minY) * emPerSp`（保证默认模式下 `svgHeightEm <= 1.45 em`，任意合法 `heightEm` 下 `<= heightEm`），`svgWidthEm = totalSpW * emPerSp`，`vertical-align: ${(minY * emPerSp).toFixed(3)}em`（精确将内部 `y = 0` 锚定到宿主行基线，所有数值经 `fmt(n)` 非有限数守卫退化为 `'0'`，注：最终是否撑高宿主行盒取决于宿主自身的上下行距预算）。
 - **可测不变量（Invariants）**：
-  - `Micro-Inline` 输出总高度严格满足 `heightEm <= 1.45`（即在 `1.2–1.6 em` 预算内），且不包含 5 条五线谱线（`staffLine` 数量 `=== 0`）。
+  - 默认 `Micro-Inline` 输出总高度严格满足 `heightEm <= 1.45`（自定义 `heightEm` 始终夹紧于 `[1.2, 1.6]` 区间，传入 `NaN` / `Infinity` / `99` 均安全不崩溃），且不包含 5 条五线谱线（`staffLine` 数量 `=== 0`）。
+  - `\fig "#6/4/3"` 与 `\rn "V^6_5/V"` 相邻数字低音层间垂直真实墨迹净距满足 `upperRow.minY - lowerRow.maxY >= 0.18 - 1e-6 sp`。
   - `\note 32`、`\rn "V^6_5/V"`、`\rest 1` 与 `\fig "#6/4/3"` 各自 `y = 0` 基线对齐无裁切且 `svgWidthEm > 0`。
+- **黄金测试乐句（Golden Test Snippets）**：
+  ```text
+  \note 32  \rest 1.  F#  Bb  \rn "V^6_5/V"  \fig "#6/4/3"
+  ```

@@ -273,6 +273,8 @@ export function buildSynchronizedPreamble(
   return { perStaffItems, rightEdgeX };
 }
 
+const MAX_LEDGER_STEPS = 36; // 16 ledger lines per side
+
 export function buildLedgerLines(
   heads: readonly PositionedHead[],
   metrics: SmuflMetrics,
@@ -292,7 +294,8 @@ export function buildLedgerLines(
   }
 
   if (maxStep >= 6) {
-    const topEven = maxStep % 2 === 0 ? maxStep : maxStep - 1;
+    const cappedMax = Math.min(MAX_LEDGER_STEPS, maxStep);
+    const topEven = cappedMax % 2 === 0 ? cappedMax : cappedMax - 1;
     for (let s = 6; s <= topEven; s += 2) {
       let headMinX = Infinity;
       let headMaxX = -Infinity;
@@ -319,7 +322,8 @@ export function buildLedgerLines(
   }
 
   if (minStep <= -6) {
-    const botEven = minStep % 2 === 0 ? minStep : minStep + 1;
+    const cappedMin = Math.max(-MAX_LEDGER_STEPS, minStep);
+    const botEven = cappedMin % 2 === 0 ? cappedMin : cappedMin + 1;
     for (let s = -6; s >= botEven; s -= 2) {
       let headMinX = Infinity;
       let headMaxX = -Infinity;

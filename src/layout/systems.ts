@@ -1,4 +1,27 @@
-import { cmp, ZERO, sub, type Rational, rational } from '../core/rational.js';
+import {
+  cmp,
+  ZERO,
+  toNumber,
+  tryAdd,
+  trySub,
+  type Rational,
+  rational,
+} from '../core/rational.js';
+
+function safeAddR(a: Rational, b: Rational): Rational {
+  return tryAdd(a, b) ?? rational(1, 4);
+}
+
+function safeSubDur(a: Rational, b: Rational): Rational {
+  const diff = trySub(a, b);
+  if (diff && diff.num > 0) return diff;
+  const numDiff = toNumber(a) - toNumber(b);
+  if (Number.isFinite(numDiff) && numDiff > 0) {
+    const num = Math.max(1, Math.min(4096, Math.round(numDiff * 1024)));
+    return rational(num, 1024);
+  }
+  return rational(1, 8);
+}
 import type { BarlineKind } from '../dsl/ast.js';
 import type {
   BeamGroupIR,
@@ -32,10 +55,14 @@ import {
 } from './staff.js';
 import { layoutNoteColumn, layoutRestColumn } from './stems-chords.js';
 import {
+  computeSlurDirection,
+  computeTieGroupDirections,
+  CROSS_SYSTEM_CONSTANTS,
   layoutCrossSystemSlurHalf,
   layoutCrossSystemTieHalf,
   layoutSlurs,
   layoutTies,
+  TIE_SLUR_CONSTANTS,
 } from './ties-slurs.js';
 import { layoutTuplets } from './tuplets.js';
 import {
@@ -92,11 +119,16 @@ interface PreparedStaff {
 function measureEndFromEvents(m: MeasureIR): Rational {
   let maxEnd: Rational = ZERO;
   for (const ev of m.events) {
-    const end: Rational = {
-      num: ev.beatStart.num * ev.duration.den + ev.duration.num * ev.beatStart.den,
-      den: ev.beatStart.den * ev.duration.den,
-    };
-    if (cmp(end, maxEnd) > 0) maxEnd = end;
+    const end = tryAdd(ev.beatStart, ev.duration);
+    if (end) {
+      if (cmp(end, maxEnd) > 0) maxEnd = end;
+    } else {
+      const approx = toNumber(ev.beatStart) + toNumber(ev.duration);
+      if (Number.isFinite(approx) && approx > toNumber(maxEnd)) {
+        const clampedNum = Math.max(1, Math.min(4096, Math.round(approx * 256)));
+        maxEnd = rational(clampedNum, 256);
+      }
+    }
   }
   return maxEnd.num > 0 ? maxEnd : m.time.measureCapacity;
 }
@@ -240,11 +272,85 @@ interface SolvedSystemGeometry {
   readonly totalSpringWeight: number;
   readonly overflowed: boolean;
   readonly preambleItemsByStaff: GlyphBox[][];
-  readonly preambleRightByStaff: number[];
+  readonly preambleInkRightByStaff: number[];
   readonly openingBarlines: Array<{ leftX: number; kind: '|:' }>;
   readonly placedColumns: PlacedSliceEntry[];
   readonly barlines: SolvedBarline[];
   readonly staffRightX: number;
+}
+
+interface CrossMeasureIncomingInfo {
+  readonly tieTargetIds: ReadonlySet<string>;
+  readonly outgoingTieEventIds: ReadonlySet<string>;
+  readonly slurTargetIds: ReadonlySet<string>;
+  readonly outgoingSlurEventIds: ReadonlySet<string>;
+  readonly slurDownStemTargetIds: ReadonlySet<string>;
+}
+
+function precomputeCrossMeasureIncoming(
+  ir: ScoreIR,
+  preparedStaves: readonly PreparedStaff[]
+): CrossMeasureIncomingInfo[][] {
+  return ir.staves.map((staffIr, sIdx) => {
+    const ps = preparedStaves[sIdx]!;
+    const mCount = ps.measures.length;
+    const perMeasure = Array.from({ length: mCount }, () => ({
+      tieTargetIds: new Set<string>(),
+      outgoingTieEventIds: new Set<string>(),
+      slurTargetIds: new Set<string>(),
+      outgoingSlurEventIds: new Set<string>(),
+      slurDownStemTargetIds: new Set<string>(),
+    }));
+
+    const eventMeta = new Map<string, { measureIdx: number; col?: ColumnLayout; orderIdx: number }>();
+    const colsInOrder: ColumnLayout[] = [];
+    for (let mIdx = 0; mIdx < mCount; mIdx++) {
+      const pm = ps.measures[mIdx]!;
+      for (const ev of pm.measure.events) {
+        eventMeta.set(ev.id, { measureIdx: mIdx, orderIdx: colsInOrder.length });
+      }
+      const sliceKeys = Array.from(pm.beatSlices.entries()).sort((a, b) => {
+        const ra = a[1][0]?.event.beatStart ?? ZERO;
+        const rb = b[1][0]?.event.beatStart ?? ZERO;
+        return cmp(ra, rb);
+      });
+      for (const [, cols] of sliceKeys) {
+        for (const col of cols) {
+          eventMeta.set(col.event.id, { measureIdx: mIdx, col, orderIdx: colsInOrder.length });
+          colsInOrder.push(col);
+        }
+      }
+    }
+
+    for (const tie of staffIr.ties) {
+      const f = eventMeta.get(tie.fromEventId);
+      const t = eventMeta.get(tie.toEventId);
+      if (f && t && f.measureIdx < t.measureIdx) {
+        perMeasure[t.measureIdx]!.tieTargetIds.add(tie.toEventId);
+        perMeasure[f.measureIdx]!.outgoingTieEventIds.add(tie.fromEventId);
+      }
+    }
+
+    for (const slur of staffIr.slurs) {
+      const f = eventMeta.get(slur.fromEventId);
+      const t = eventMeta.get(slur.toEventId);
+      if (f && t && f.measureIdx < t.measureIdx) {
+        perMeasure[t.measureIdx]!.slurTargetIds.add(slur.toEventId);
+        perMeasure[f.measureIdx]!.outgoingSlurEventIds.add(slur.fromEventId);
+        if (f.col && t.col) {
+          const lo = Math.min(f.orderIdx, t.orderIdx);
+          const hi = Math.max(f.orderIdx, t.orderIdx);
+          const spanned = colsInOrder.slice(lo, hi + 1);
+          const dir = computeSlurDirection(spanned.length > 0 ? spanned : [f.col, t.col]);
+          if (dir === -1 && t.col.stemDir === 'down' && t.col.stemCenterXRel !== null) {
+            perMeasure[t.measureIdx]!.slurDownStemTargetIds.add(slur.toEventId);
+          }
+        }
+      }
+    }
+
+    return perMeasure;
+  });
 }
 
 function buildMeasureSlices(
@@ -261,10 +367,7 @@ function buildMeasureSlices(
         timeMap.set(k, { time: ev.beatStart, slots: [], maxSpacerEnd: ev.beatStart });
       }
       const entry = timeMap.get(k)!;
-      const evEnd = {
-        num: ev.beatStart.num * ev.duration.den + ev.duration.num * ev.beatStart.den,
-        den: ev.beatStart.den * ev.duration.den,
-      };
+      const evEnd = safeAddR(ev.beatStart, ev.duration);
       if (cmp(evEnd, entry.maxSpacerEnd) > 0) entry.maxSpacerEnd = evEnd;
     }
 
@@ -281,6 +384,7 @@ function buildMeasureSlices(
 
 function solveSystemMeasures(
   preparedStaves: readonly PreparedStaff[],
+  incomingByStaffMeasure: readonly CrossMeasureIncomingInfo[][],
   startM: number,
   endM: number,
   totalMeasureCount: number,
@@ -297,7 +401,7 @@ function solveSystemMeasures(
 ): SolvedSystemGeometry {
   const staffCount = preparedStaves.length;
   const preambleItemsByStaff: GlyphBox[][] = Array.from({ length: staffCount }, () => []);
-  const preambleRightByStaff = new Array<number>(staffCount).fill(staffStartX);
+  const preambleInkRightByStaff = new Array<number>(staffCount).fill(staffStartX);
   const openingBarlines: Array<{ leftX: number; kind: '|:' }> = [];
   const barlines: SolvedBarline[] = [];
 
@@ -355,16 +459,25 @@ function solveSystemMeasures(
       cursorX += options.isCompact ? 0.65 : SPACING_CONSTANTS.postBarlineGap;
     }
 
+    let openBuiltRightEdgeX: number | undefined;
     const refMeasure = preparedStaves[0]!.measures[mIdx]!.measure;
     if (refMeasure.openingBarline) {
       openingBarlines.push({ leftX: cursorX, kind: refMeasure.openingBarline });
       const openBuilt = buildBarlineShapes(refMeasure.openingBarline, cursorX, metrics);
+      openBuiltRightEdgeX = openBuilt.rightEdgeX;
       cursorX = openBuilt.rightEdgeX + SPACING_CONSTANTS.postBarlineGap;
     }
 
     if (isSystemStart) {
       for (let s = 0; s < staffCount; s++) {
-        preambleRightByStaff[s] = Math.max(staffStartX, cursorX - PREAMBLE_CONSTANTS.preambleToFirstNoteGap);
+        let inkRight = staffStartX;
+        for (const item of preambleItemsByStaff[s]!) {
+          inkRight = Math.max(inkRight, item.bbox.maxX);
+        }
+        if (openBuiltRightEdgeX !== undefined) {
+          inkRight = Math.max(inkRight, openBuiltRightEdgeX);
+        }
+        preambleInkRightByStaff[s] = inkRight;
       }
     }
 
@@ -397,8 +510,8 @@ function solveSystemMeasures(
 
           const firstDur =
             slices.length > 1
-              ? sub(slices[1]!.time, slice.time)
-              : sub(
+              ? safeSubDur(slices[1]!.time, slice.time)
+              : safeSubDur(
                   preparedStaves[0]!.measures[mIdx]!.allEventsSpanEnd,
                   slice.time
                 );
@@ -409,10 +522,53 @@ function solveSystemMeasures(
               x = staffStartX + 0.2 - sl.col.belowLabelLocal.minX;
             }
           }
+
+          if (isSystemStart && startM > 0) {
+            for (const sl of slice.slots) {
+              const inc = incomingByStaffMeasure[sl.staffIdx]?.[mIdx];
+              if (!inc) continue;
+              const preRight = preambleInkRightByStaff[sl.staffIdx] ?? staffStartX;
+              const hasIncomingTie =
+                inc.tieTargetIds.has(sl.col.event.id) ||
+                (inc.tieTargetIds.size > 0 && sl.col.heads.length > 0);
+              const hasIncomingSlur =
+                inc.slurTargetIds.has(sl.col.event.id) ||
+                (inc.slurTargetIds.size > 0 && sl.col.heads.length > 0);
+
+              if (hasIncomingTie && sl.col.heads.length > 0) {
+                let minHeadLeftRel = Infinity;
+                for (const h of sl.col.heads) {
+                  minHeadLeftRel = Math.min(minHeadLeftRel, h.glyph.bbox.minX);
+                }
+                const reqX =
+                  preRight +
+                  CROSS_SYSTEM_CONSTANTS.incomingEdgePad +
+                  CROSS_SYSTEM_CONSTANTS.minIncomingTieSpan +
+                  TIE_SLUR_CONSTANTS.tieHorizontalGap -
+                  minHeadLeftRel;
+                if (x < reqX) x = reqX;
+              } else if (hasIncomingSlur) {
+                const headCenterRel =
+                  sl.col.heads.length > 0
+                    ? (sl.col.heads[0]!.glyph.bbox.minX + sl.col.heads[0]!.glyph.bbox.maxX) / 2
+                    : 0.59;
+                const anchorRel =
+                  inc.slurDownStemTargetIds.has(sl.col.event.id) && sl.col.stemCenterXRel !== null
+                    ? Math.min(headCenterRel, sl.col.stemCenterXRel)
+                    : headCenterRel;
+                const reqX =
+                  preRight +
+                  CROSS_SYSTEM_CONSTANTS.incomingEdgePad +
+                  CROSS_SYSTEM_CONSTANTS.minIncomingSlurSpan -
+                  anchorRel;
+                if (x < reqX) x = reqX;
+              }
+            }
+          }
         } else {
           const prevSlice = slices[sIdx - 1]!;
           const prevSliceX = slicePlacements[slicePlacements.length - 1]!.x;
-          const dt = sub(slice.time, prevSlice.time);
+          const dt = safeSubDur(slice.time, prevSlice.time);
           const ideal = computeIdealSpace(dt, dMin, sMin);
 
           let optical = 0;
@@ -471,7 +627,7 @@ function solveSystemMeasures(
         if (cmp(end, maxMeasureEnd) > 0) maxMeasureEnd = end;
       }
       const tailDur = cmp(maxMeasureEnd, lastSlice.time) > 0
-        ? sub(maxMeasureEnd, lastSlice.time)
+        ? safeSubDur(maxMeasureEnd, lastSlice.time)
         : rational(1, 4);
       const lastDurIdeal = computeIdealSpace(tailDur, dMin, sMin);
 
@@ -479,8 +635,34 @@ function solveSystemMeasures(
       for (const sl of lastSlice.slots) {
         maxRightAfterLast = Math.max(maxRightAfterLast, lastSliceX + sl.col.rightExtent);
       }
+      for (const sp of slicePlacements) {
+        if (sp.measureIdx !== mIdx) continue;
+        for (const sl of sp.slots) {
+          const incInfo = incomingByStaffMeasure[sl.staffIdx]?.[mIdx];
+          if (!incInfo) continue;
+          if (incInfo.outgoingTieEventIds.has(sl.col.event.id)) {
+            maxRightAfterLast = Math.max(
+              maxRightAfterLast,
+              sp.x + sl.col.rightExtent + TIE_SLUR_CONSTANTS.tieHorizontalGap + 0.65 + CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad
+            );
+          } else if (incInfo.outgoingSlurEventIds.has(sl.col.event.id)) {
+            maxRightAfterLast = Math.max(
+              maxRightAfterLast,
+              sp.x + sl.col.rightExtent + 0.65 + CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad
+            );
+          }
+        }
+      }
       if (!Number.isFinite(maxRightAfterLast)) maxRightAfterLast = lastSliceX;
-      const minEndAfterLast = maxRightAfterLast + preBarlineGap;
+      // Compute closing barline dot overhang when repeat dots sit left of the main line (e.g. ':|' or ':|:')
+      const repeatBarDotAllowance =
+        refMeasure.barline === ':|' || refMeasure.barline === ':|:'
+          ? metrics.engravingDefaults.repeatBarlineDotSeparation + metrics.glyphs.repeatDot.width
+          : 0;
+      const minEndAfterLast = Math.max(
+        maxRightAfterLast + repeatBarDotAllowance,
+        lastSliceX + Math.max(...lastSlice.slots.map((s) => s.col.rightExtent), 0) + preBarlineGap
+      );
       cursorX = options.isCompact
         ? minEndAfterLast
         : Math.max(minEndAfterLast, lastSliceX + lastDurIdeal);
@@ -573,7 +755,7 @@ function solveSystemMeasures(
     totalSpringWeight,
     overflowed,
     preambleItemsByStaff,
-    preambleRightByStaff,
+    preambleInkRightByStaff,
     openingBarlines,
     placedColumns,
     barlines,
@@ -589,6 +771,7 @@ interface SystemPlan {
 
 function partitionMeasuresIntoSystems(
   preparedStaves: readonly PreparedStaff[],
+  incomingByStaffMeasure: readonly CrossMeasureIncomingInfo[][],
   staffStartX: number,
   dMin: Rational,
   sMin: number,
@@ -627,17 +810,31 @@ function partitionMeasuresIntoSystems(
   // Exact O(M^2) DP single-page system breaker (SYS-02)
   const dpCost = new Array<number>(M + 1).fill(Infinity);
   const dpNext = new Array<number>(M + 1).fill(M);
+  for (let i = 0; i < M; i++) {
+    dpNext[i] = i + 1;
+  }
   const natWidthCache = new Map<string, { w: number; springW: number }>();
 
   const measureSpanDry = (i: number, j: number): { w: number; springW: number } => {
     const key = `${i}:${j}`;
     const hit = natWidthCache.get(key);
     if (hit) return hit;
-    const solved = solveSystemMeasures(preparedStaves, i, j, M, staffStartX, dMin, sMin, metrics, {
-      isCompact: options.isCompact,
-      hideTimeSig: options.hideTimeSig,
-      suppressFinalImplicitBarline: options.suppressFinalImplicitBarline,
-    });
+    const solved = solveSystemMeasures(
+      preparedStaves,
+      incomingByStaffMeasure,
+      i,
+      j,
+      M,
+      staffStartX,
+      dMin,
+      sMin,
+      metrics,
+      {
+        isCompact: options.isCompact,
+        hideTimeSig: options.hideTimeSig,
+        suppressFinalImplicitBarline: options.suppressFinalImplicitBarline,
+      }
+    );
     const res = { w: solved.naturalWidth, springW: solved.totalSpringWeight };
     natWidthCache.set(key, res);
     return res;
@@ -749,7 +946,18 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
   const isCompact = mode === 'compact';
   const hideTimeSig = options.hideTimeSig ?? isCompact;
   const suppressFinalImplicitBarline = options.suppressFinalImplicitBarline ?? isCompact;
-  const systemGap = options.systemGap ?? SYSTEM_CONSTANTS.defaultSystemGap;
+  const systemGap =
+    options.systemGap !== undefined && Number.isFinite(options.systemGap) && options.systemGap > 0
+      ? Math.max(1.0, Math.min(20.0, options.systemGap))
+      : SYSTEM_CONSTANTS.defaultSystemGap;
+  const maxWidth =
+    options.maxWidth !== undefined && Number.isFinite(options.maxWidth) && options.maxWidth > 0
+      ? Math.max(16, Math.min(600, options.maxWidth))
+      : undefined;
+  const targetWidth =
+    options.targetWidth !== undefined && Number.isFinite(options.targetWidth) && options.targetWidth > 0
+      ? Math.max(12, Math.min(600, options.targetWidth))
+      : undefined;
 
   const dMin = resolveScoreDMin(ir.minEventDuration);
   const sMin = computeSMin(dMin);
@@ -757,19 +965,29 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
   const staffStartX =
     ir.groupKind === 'grandStaff' ? SYSTEM_CONSTANTS.grandStaffMarginLeft : 0;
   const preparedStaves = buildPreparedStaves(ir, metrics, options.palette);
+  const incomingByStaffMeasure = precomputeCrossMeasureIncoming(ir, preparedStaves);
   const totalMeasures = preparedStaves[0]!.measures.length;
 
-  const plans = partitionMeasuresIntoSystems(preparedStaves, staffStartX, dMin, sMin, metrics, {
-    isCompact,
-    hideTimeSig,
-    suppressFinalImplicitBarline,
-    targetWidth: options.targetWidth,
-    maxWidth: options.maxWidth,
-  });
+  const plans = partitionMeasuresIntoSystems(
+    preparedStaves,
+    incomingByStaffMeasure,
+    staffStartX,
+    dMin,
+    sMin,
+    metrics,
+    {
+      isCompact,
+      hideTimeSig,
+      suppressFinalImplicitBarline,
+      targetWidth,
+      maxWidth,
+    }
+  );
 
   const solvedSystems = plans.map((plan) =>
     solveSystemMeasures(
       preparedStaves,
+      incomingByStaffMeasure,
       plan.startM,
       plan.endM,
       totalMeasures,
@@ -789,18 +1007,29 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
   // Map every event to its system & system-local X for cross-system tie/slur lookup
   const eventSystemLookup = new Map<
     string,
-    { systemIdx: number; staffIdx: number; col: ColumnLayout; x: number }
+    { systemIdx: number; staffIdx: number; col: ColumnLayout; x: number; staffOrderIdx: number }
   >();
+  const allColumnsById = new Map<string, { col: ColumnLayout; x: number }>();
+  const allColsByStaff: ColumnLayout[][] = ir.staves.map(() => []);
   solvedSystems.forEach((sys, sysIdx) => {
     for (const pc of sys.placedColumns) {
+      const list = allColsByStaff[pc.staffIdx]!;
+      const staffOrderIdx = list.length;
+      list.push(pc.col);
       eventSystemLookup.set(pc.col.event.id, {
         systemIdx: sysIdx,
         staffIdx: pc.staffIdx,
         col: pc.col,
         x: pc.x,
+        staffOrderIdx,
       });
+      allColumnsById.set(pc.col.event.id, { col: pc.col, x: pc.x });
     }
   });
+
+  const staffTieGroupDirs = ir.staves.map((staffIr) =>
+    computeTieGroupDirections(staffIr.ties, allColumnsById)
+  );
 
   const staffThickness = metrics.engravingDefaults.staffLineThickness;
   const thinThickness = metrics.engravingDefaults.thinBarlineThickness;
@@ -922,23 +1151,55 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         metrics
       );
 
+      // Compute leftmost closing barline ink X so outgoing ties/slurs never cross :| repeat dots
+      let closingBarlineLeftInkX = sys.staffRightX;
+      const lastBar = sys.barlines[sys.barlines.length - 1];
+      if (lastBar && !lastBar.suppress) {
+        const builtBar =
+          ir.groupKind === 'grandStaff' && staffCount >= 2
+            ? buildConnectedBarlineShapes(lastBar.kind, lastBar.leftX, [0], metrics)
+            : buildBarlineShapes(lastBar.kind, lastBar.leftX, metrics);
+        let minBarX = Infinity;
+        for (const s of builtBar.shapes) {
+          minBarX = Math.min(minBarX, s.x1 - s.thickness / 2, s.x2 - s.thickness / 2);
+        }
+        for (const d of builtBar.dots) {
+          minBarX = Math.min(minBarX, d.bbox.minX);
+        }
+        if (Number.isFinite(minBarX)) {
+          closingBarlineLeftInkX = minBarX;
+        }
+      }
+
       // Ties: intra-system + SYS-04 split halves
       const sameSysTies = staffIr.ties.filter(
         (t) => columnsById.has(t.fromEventId) && columnsById.has(t.toEventId)
       );
       const tieShapes = layoutTies(sameSysTies, columnsById, metrics, options.palette);
+      const tieDirs = staffTieGroupDirs[sIdx]!;
       for (const t of staffIr.ties) {
         const f = eventSystemLookup.get(t.fromEventId);
         const to = eventSystemLookup.get(t.toEventId);
         if (!f || !to || f.systemIdx === to.systemIdx) continue;
+        const tieDir = tieDirs.get(`${t.fromEventId}->${t.toEventId}:${t.diatonicPitch}`);
+        const fromNotes = f.col.event.kind === 'notes' ? f.col.event.notes : [];
+        const toNotes = to.col.event.kind === 'notes' ? to.col.event.notes : [];
+        const fromPitch = fromNotes.find((n) => n.diatonicPitch === t.diatonicPitch);
+        const toPitch = toNotes.find((n) => n.diatonicPitch === t.diatonicPitch);
+        const sharedTieHighlight =
+          fromPitch?.highlight && fromPitch.highlight === toPitch?.highlight
+            ? fromPitch.highlight
+            : undefined;
         if (f.systemIdx === sysIdx) {
           const half = layoutCrossSystemTieHalf(
             t,
             'outgoing',
             { col: f.col, x: f.x },
-            sys.staffRightX,
+            closingBarlineLeftInkX,
             metrics,
-            options.palette
+            options.palette,
+            tieDir,
+            sharedTieHighlight
           );
           if (half) tieShapes.push(half);
         } else if (to.systemIdx === sysIdx) {
@@ -946,9 +1207,11 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
             t,
             'incoming',
             { col: to.col, x: to.x },
-            sys.preambleRightByStaff[sIdx]!,
+            sys.preambleInkRightByStaff[sIdx]!,
             metrics,
-            options.palette
+            options.palette,
+            tieDir,
+            sharedTieHighlight
           );
           if (half) tieShapes.push(half);
         }
@@ -966,23 +1229,20 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         tupletRes.boxes,
         metrics
       );
+      const staffOrderedCols = allColsByStaff[sIdx]!;
       for (const sl of staffIr.slurs) {
         const f = eventSystemLookup.get(sl.fromEventId);
         const to = eventSystemLookup.get(sl.toEventId);
         if (!f || !to || f.systemIdx === to.systemIdx) continue;
-        const dir: 1 | -1 =
-          f.col.stemRole === 'up'
-            ? 1
-            : f.col.stemRole === 'down'
-              ? -1
-              : f.col.stemDir === 'up' && to.col.stemDir === 'up'
-                ? -1
-                : 1;
+        const lo = Math.min(f.staffOrderIdx, to.staffOrderIdx);
+        const hi = Math.max(f.staffOrderIdx, to.staffOrderIdx);
+        const spannedCols = staffOrderedCols.slice(lo, hi + 1);
+        const dir = computeSlurDirection(spannedCols.length > 0 ? spannedCols : [f.col, to.col]);
         if (f.systemIdx === sysIdx) {
           const half = layoutCrossSystemSlurHalf(
             'outgoing',
             { col: f.col, x: f.x },
-            sys.staffRightX,
+            closingBarlineLeftInkX,
             beamedStems,
             metrics,
             dir,
@@ -994,7 +1254,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
           const half = layoutCrossSystemSlurHalf(
             'incoming',
             { col: to.col, x: to.x },
-            sys.preambleRightByStaff[sIdx]!,
+            sys.preambleInkRightByStaff[sIdx]!,
             beamedStems,
             metrics,
             dir,
@@ -1006,13 +1266,13 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
           const bridge = layoutCrossSystemSlurHalf(
             'bridge',
             null,
-            sys.staffRightX,
+            closingBarlineLeftInkX,
             beamedStems,
             metrics,
             dir,
             staffCols,
             tieShapes,
-            [sys.preambleRightByStaff[sIdx]!, sys.staffRightX]
+            [sys.preambleInkRightByStaff[sIdx]!, closingBarlineLeftInkX]
           );
           if (bridge) slurShapes.push(bridge);
         }
