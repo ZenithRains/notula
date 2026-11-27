@@ -136,7 +136,7 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
       }
     }
 
-    // Sanitize heightEm against NaN/Infinity/out-of-range
+    // Sanitize heightEm against NaN/Infinity/nonpositive/out-of-range
     const nanMicro = compileMicro('\\rn "V^6_5/V"', { heightEm: Number.NaN });
     expect(nanMicro.heightEm).toBeGreaterThanOrEqual(1.2);
     expect(nanMicro.heightEm).toBeLessThanOrEqual(1.45);
@@ -146,6 +146,23 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
     expect(infMicro.heightEm).toBeGreaterThanOrEqual(1.2);
     expect(infMicro.heightEm).toBeLessThanOrEqual(1.45);
     expect(infMicro.svg).not.toContain('Infinity');
+
+    for (const expr of ['\\clef{treble_8}', '\\time 6/8', '\\fermata \\mf \\caesura']) {
+      const def = compileMicro(expr);
+      for (const badH of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const res = compileMicro(expr, { heightEm: badH });
+        expect(res.heightEm).toBeCloseTo(def.heightEm, 6);
+        expect(res.widthEm).toBeCloseTo(def.widthEm, 6);
+        expect(res.svg).toBe(def.svg);
+      }
+      const low = compileMicro(expr, { heightEm: 1.2 });
+      const high = compileMicro(expr, { heightEm: 1.6 });
+      expect(low.heightEm).toBeCloseTo(def.heightEm * (1.2 / 1.45), 6);
+      expect(high.heightEm).toBeCloseTo(def.heightEm * (1.6 / 1.45), 6);
+      expect(low.heightEm).toBeLessThan(def.heightEm);
+      expect(high.heightEm).toBeGreaterThan(def.heightEm);
+      expect(high.heightEm).toBeLessThanOrEqual(1.6 + 1e-6);
+    }
   });
 
   it('MICRO-02 renders lead-sheet/slash chords without breaking plain English words', () => {

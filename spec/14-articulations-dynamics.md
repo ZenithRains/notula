@@ -272,7 +272,12 @@
   2. **诊断守卫**：
      - 显式方向前缀 `^\sustainOn` / `_\sustainOn` / `^\sustainOff` / `_\sustainOff` 报警告 `PARSE_INVALID_PEDAL_PLACEMENT` 并忽略方向，按默认谱表下方踏板处理；
      - 孤立命令报 `PARSE_ORPHAN_POSTFIX`；倚音块（`\grace` / `\acciaccatura`）内附着踏板命令报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
-  3. **`StaffIR.pedals`（`PedalMarkIR[]`）归约规则（`resolveStaffPedals`）**：
+  3. **`StaffIR.pedals`（`PedalMarkIR[]`）归约规则（`resolveStaffPedals`，具反复/Volta 感知）**：
+     - **`resolveScoreRepeats` 之后执行**：`resolveStaffPedals` 在 `resolveScoreRepeats` 产出 `VoltaRegionIR[]` 之后运行；当 `!repeatInfo.hasInvalidRepeats` 时按反复结构追踪踏板踩/抬状态，避免线性扫描将 `\volta 1` 状态错误带入 `\volta 2`：
+       - 常规小节及 `common -> ending 1` 按书写顺序线性推进 `pedalDown` 状态；
+       - 进入各有效 `VoltaRegionIR` 的 `ending2Start` 时，以抬起态（`pedalDown = false`）独立重放该反复区公共段 `[volta.repeatStartMeasure .. volta.ending1Start - 1]` 确立二房入口的真实 `pedalDown` 状态（与 `timeline.ts` 反复展开的入口恢复语义一致）：
+         - 公共段踩下的 `\sustainOn` 可同时合法支撑 `\volta 1` 与 `\volta 2` 两端的 `\sustainOff` 双重释放（零 `IR_PEDAL_UNMATCHED_OFF` 误报）；
+         - 仅在 `\volta 1` 内部踩下的 `\sustainOn` 不会泄漏至 `\volta 2`（二房入口仍视作从公共段继承的状态，孤立 `\sustainOff` 仍触发 `IR_PEDAL_UNMATCHED_OFF`）。
      - 按 `buildOnsetSlots(measures)` 拍位切片顺次处理各声部（按 `voiceIndex`、`sourceOrder` 稳定排序）：
        - 同拍位重复相同 `kind` 报警告 `IR_PEDAL_DUPLICATE` 并去重；
        - 同拍位先踩后抬（`[on, off]`）构成零时长踏板，报警告 `IR_PEDAL_ZERO_DURATION` 并整对丢弃；
@@ -283,6 +288,7 @@
 - **可测不变量（Invariants）**：
   - `c'4\sustainOn d'4 e'4\sustainOff\sustainOn f'4\sustainOff` 零诊断产出 `[on, off, on, off]` 序列，且同拍位 `\sustainOff\sustainOn` 严格保留 `off` 在前、`on` 在后。
   - 首音 `\sustainOff`、同拍位 `\sustainOn\sustainOff` 与重复 `\sustainOn\sustainOn` 分别触发 `IR_PEDAL_UNMATCHED_OFF`、`IR_PEDAL_ZERO_DURATION` 与 `IR_PEDAL_DUPLICATE`。
+  - 公共段踩下 `\sustainOn` 并分别于 `\volta 1` 与 `\volta 2` 各释放一次 `\sustainOff` 时，零诊断完整保留两端释放记号；而仅在 `\volta 1` 踩下 `\sustainOn` 时，`\volta 2` 的 `\sustainOff` 仍报 `IR_PEDAL_UNMATCHED_OFF`（一二房踏板状态严格隔离）。
 
 ---
 

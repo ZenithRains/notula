@@ -586,23 +586,31 @@ function resolveStaffPedals(
   measures: readonly MeasureIR[],
   rawMarks: readonly RawPedalDraft[],
   diagnostics: Diagnostic[],
-  pedalCounter: { next: number }
+  pedalCounter: { next: number },
+  voltas: readonly VoltaRegionIR[] = []
 ): PedalMarkIR[] {
   if (rawMarks.length === 0) return [];
   const marksByEvent = indexByEventId(rawMarks);
 
-  const out: PedalMarkIR[] = [];
-  let pedalDown = false;
-
+  const slotsByMeasure: OnsetSlot[][] = Array.from({ length: measures.length }, () => []);
   for (const slot of buildOnsetSlots(measures)) {
+    slotsByMeasure[slot.measureIndex]!.push(slot);
+  }
+  const voltaByEnding2Start = new Map<number, VoltaRegionIR>();
+  for (const v of voltas) {
+    voltaByEnding2Start.set(v.ending2Start, v);
+  }
+
+  const out: PedalMarkIR[] = [];
+  const processSlot = (slot: OnsetSlot, state: boolean, emit: boolean): boolean => {
     const rawSlot = collectSortedSlotMarks(slot, marksByEvent);
-    if (rawSlot.length === 0) continue;
+    if (rawSlot.length === 0) return state;
 
     const deduped: Array<{ mark: RawPedalDraft; eventId: string }> = [];
     const seenKinds = new Set<PedalKind>();
     for (const { mark, item } of rawSlot) {
       if (seenKinds.has(mark.kind)) {
-        warnD(diagnostics, 'IR_PEDAL_DUPLICATE', 'Duplicate pedal', mark.span);
+        if (emit) warnD(diagnostics, 'IR_PEDAL_DUPLICATE', 'Duplicate pedal', mark.span);
         continue;
       }
       seenKinds.add(mark.kind);
@@ -610,22 +618,45 @@ function resolveStaffPedals(
     }
 
     if (deduped.length === 2 && deduped[0]!.mark.kind === 'on' && deduped[1]!.mark.kind === 'off') {
-      warnD(diagnostics, 'IR_PEDAL_ZERO_DURATION', 'Zero-duration pedal', deduped[0]!.mark.span);
-      continue;
+      if (emit) warnD(diagnostics, 'IR_PEDAL_ZERO_DURATION', 'Zero-duration pedal', deduped[0]!.mark.span);
+      return state;
     }
 
+    let down = state;
     for (const { mark, eventId } of deduped) {
       if (mark.kind === 'off') {
-        if (!pedalDown) {
-          warnD(diagnostics, 'IR_PEDAL_UNMATCHED_OFF', 'Unmatched \\sustainOff', mark.span);
+        if (!down) {
+          if (emit) warnD(diagnostics, 'IR_PEDAL_UNMATCHED_OFF', 'Unmatched \\sustainOff', mark.span);
           continue;
         }
-        out.push({ id: `ped-${pedalCounter.next++}`, kind: 'off', measureIndex: slot.measureIndex, eventId, beatStart: slot.beatStart });
-        pedalDown = false;
+        if (emit) {
+          out.push({ id: `ped-${pedalCounter.next++}`, kind: 'off', measureIndex: slot.measureIndex, eventId, beatStart: slot.beatStart });
+        }
+        down = false;
       } else {
-        out.push({ id: `ped-${pedalCounter.next++}`, kind: 'on', measureIndex: slot.measureIndex, eventId, beatStart: slot.beatStart });
-        pedalDown = true;
+        if (emit) {
+          out.push({ id: `ped-${pedalCounter.next++}`, kind: 'on', measureIndex: slot.measureIndex, eventId, beatStart: slot.beatStart });
+        }
+        down = true;
       }
+    }
+    return down;
+  };
+
+  let pedalDown = false;
+  for (let mIdx = 0; mIdx < measures.length; mIdx++) {
+    const v = voltaByEnding2Start.get(mIdx);
+    if (v) {
+      // Match timeline.ts restoreOnEntry: replay common measures from lifted state before entering ending 2
+      pedalDown = false;
+      for (let rm = v.repeatStartMeasure; rm < v.ending1Start; rm++) {
+        for (const slot of slotsByMeasure[rm]!) {
+          pedalDown = processSlot(slot, pedalDown, false);
+        }
+      }
+    }
+    for (const slot of slotsByMeasure[mIdx]!) {
+      pedalDown = processSlot(slot, pedalDown, true);
     }
   }
 
@@ -3345,12 +3376,6 @@ export function analyze(ast: AstDocument): ScoreIR {
       hairpinCounter,
       crossRepeatHairpins
     );
-    const resolvedPedals = resolveStaffPedals(
-      s.measures,
-      staffRawPedals[idx] ?? [],
-      diagnostics,
-      pedalCounter
-    );
     let analysisBrackets = s.analysisBrackets;
     if (analysisBrackets && analysisBrackets.length > 0) {
       const survivingIds = new Set<string>();
@@ -3365,7 +3390,6 @@ export function analyze(ast: AstDocument): ScoreIR {
     return {
       ...s,
       ...(resolvedHairpins.length > 0 ? { hairpins: resolvedHairpins } : {}),
-      ...(resolvedPedals.length > 0 ? { pedals: resolvedPedals } : {}),
       ...(analysisBrackets ? { analysisBrackets } : {}),
     };
   });
@@ -3380,6 +3404,18 @@ export function analyze(ast: AstDocument): ScoreIR {
     staffInvalidRepeat,
     authoredMeasures
   );
+
+  const pedalVoltas = repeatInfo.hasInvalidRepeats ? [] : repeatInfo.voltas;
+  staves = staves.map((s, idx) => {
+    const resolvedPedals = resolveStaffPedals(
+      s.measures,
+      staffRawPedals[idx] ?? [],
+      diagnostics,
+      pedalCounter,
+      pedalVoltas
+    );
+    return resolvedPedals.length > 0 ? { ...s, pedals: resolvedPedals } : s;
+  });
 
   const outPrimary = staves[0]!;
   return {

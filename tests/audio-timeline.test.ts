@@ -2449,4 +2449,31 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       buildPlaybackTimeline(analyze(parse(plain)), { bpm: 120, expandRepeats: true })
     );
   });
+
+  it('releases volta pass-2 pedal cleanly at ending 2 \\sustainOff and preserves visualSpans', () => {
+    const withPedal =
+      "\\time 4/4 |: c'4\\sustainOn r2. | \\volta 1 d'4\\sustainOff r2. :| \\volta 2 e'4 f'4\\sustainOff r2 |.";
+    const pedalFree =
+      "\\time 4/4 |: c'4 r2. | \\volta 1 d'4 r2. :| \\volta 2 e'4 f'4 r2 |.";
+
+    const ir = analyze(parse(withPedal));
+    expect(ir.diagnostics).toHaveLength(0);
+    const tl = buildPlaybackTimeline(ir, { bpm: 120, expandRepeats: true });
+    const tlFree = buildPlaybackTimeline(analyze(parse(pedalFree)), { bpm: 120, expandRepeats: true });
+
+    expect(tl.visualSpans).toEqual(tlFree.visualSpans);
+
+    const cNotes = tl.events.filter((e) => e.midi === 60);
+    expect(cNotes).toHaveLength(2);
+    expect(cNotes[0]!.startSec).toBeCloseTo(0.0, 6);
+    expect(cNotes[0]!.durationSec).toBeCloseTo(2.0, 6);
+    expect(cNotes[1]!.startSec).toBeCloseTo(4.0, 6);
+    expect(cNotes[1]!.durationSec).toBeCloseTo(2.5, 6);
+
+    const eNotes = tl.events.filter((e) => e.midi === 64);
+    expect(eNotes).toHaveLength(1);
+    expect(eNotes[0]!.startSec).toBeCloseTo(6.0, 6);
+    expect(eNotes[0]!.durationSec).toBeCloseTo(0.5, 6);
+    expect(eNotes[0]!.startSec + eNotes[0]!.durationSec).toBeCloseTo(6.5, 6);
+  });
 });

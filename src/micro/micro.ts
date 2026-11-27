@@ -146,7 +146,7 @@ function compileMicroCore(
   const metrics = options.metrics ?? BRAVURA_METRICS;
   const rawHeightEm = options.heightEm;
   const targetBudgetH =
-    rawHeightEm !== undefined && Number.isFinite(rawHeightEm)
+    rawHeightEm !== undefined && Number.isFinite(rawHeightEm) && rawHeightEm > 0
       ? Math.max(1.2, Math.min(1.6, rawHeightEm))
       : 1.45;
   const color = options.color ?? '#18181b';

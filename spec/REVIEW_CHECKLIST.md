@@ -514,3 +514,21 @@ Cycle 23 聚焦括弧音符与编辑/暗示音（`PAR-01`：`\parenthesize`）�
 3. **弧线避让、播放高亮溯源与 Safari 14 兼容（`TIE-03`、`TIE-05`、`SLUR-03`、`SLUR-05`、`AUD-04`）**：
    - `resolveTieHeadEdgeX` 取受装饰端点外缘墨迹避开 `noteheadParenthesisRight`/`Left` 并为短/跨行受装饰延音线预留水平间距；圆滑线与 `\acciaccatura` 短倚音连线将 `noteheadParenthesis` 包围盒纳入非豁免障碍物。
    - `GlyphRole = 'noteheadParenthesis'` 加入 `PLAYBACK_OWNED_GLYPH_ROLES`，在 Font 与 Standalone `<defs><path>`/`<use>` 模式下均输出 `data-event-id`（及合并同度 `sourceIds`），保持 Safari 14 `hasOwn` 兼容与 Playground Preset 30（`52 sp` 折为 `2` 行、`0` 诊断）。
+
+---
+
+## 31. Cycle 24 收敛不变量（Sprint 2 终章加固、DRY 与全特性整合验收）
+
+Cycle 24 作为 Sprint 2 终章收敛轮，完成 Volta+踏板语义隔离、`Micro-Inline` 非正高度回退、小节线与分析方括号 DRY 合并，以及覆盖全部 Sprint 2 核心特性的 Grand Staff 综合集成验证（`Preset 31`）：
+
+1. **Volta 一二房踏板状态机隔离（`PEDAL-01`、`REP-02`、`AUD-09`）**：
+   - `resolveScoreRepeats` 调整至 `resolveStaffPedals` 之前运行；当 `!repeatInfo.hasInvalidRepeats` 时，`resolveStaffPedals` 按有效 `VoltaRegionIR` 对踏板进行反复感知解析：常规小节与 `common -> ending 1` 线性推进，进入 `ending2Start` 时从抬起态（`pedalDown = false`）重放该反复区公共段 `[repeatStartMeasure .. ending1Start - 1]` 确立入口状态（与 `timeline.ts` 一致）。
+   - 公共段 `\sustainOn` 在 `\volta 1` 与 `\volta 2` 均可合法执行 `\sustainOff` 双端释放（零误报、二遍试听按拍准确收尾）；`\volta 1` 内部 `\sustainOn` 严格禁止泄漏至 `\volta 2`（二房孤立 `\sustainOff` 仍报 `IR_PEDAL_UNMATCHED_OFF`）。
+2. **`Micro-Inline` 非正 `heightEm` 回退（`EMB-03`）**：
+   - `compileMicroCore` 对 `options.heightEm` 执行 `Number.isFinite(rawHeightEm) && rawHeightEm > 0` 校验后再夹紧 `[1.2, 1.6]`；`0`、`-1`、`NaN` 与 `±Infinity` 均回退至默认 `1.45 em` 预算，输出与未传 `heightEm` 完全一致。
+3. **小节线与分析方括号 DRY 合并（`ARCH-05`、`BRK-01`）**：
+   - `src/layout/spacing.ts`：单谱表 `buildBarlineShapes` 与大谱表 `buildConnectedBarlineShapes` 共用统一小节线构造逻辑，六类小节线（`|`、`||`、`|.`、`|:`、`:|`、`:|:`）的线段、圆点、`totalWidth` 与 `rightEdgeX` 保持 100% 几何等价。
+   - `src/layout/annotations.ts`：`layoutSystemAnalysisBrackets` 统一 `above` / `below` 轨道、折钩与标签排放分支，保持 `>= 0.40 sp` 障碍净空与 `>= 0.25 sp` 轨-标净距不变。
+4. **Sprint 2 全特性 Grand Staff 综合验收（`Preset 31` / `tests/sprint2-integration.test.ts`）**：
+   - 单一 3 小节 Grand Staff 示例整合 `treble_8`、`\tempo`、`\ch`、上下双向 `\bracket`..`\bracketEnd`、`\volta 1|2`、`\parenthesize`、`\sustainOn`/`\sustainOff` 与和声级数；
+   - 验收零诊断、`maxWidth: 24` 下折为 `3` 个无溢出系统（`overflowed === false`）、系统级分析方括号钩数 `[2, 0, 2]`、双标签（`Phrase A`、`Pedal`）与全障碍 `>= 0.40 - 1e-6 sp` 净空、Standalone `<path>` 与 HAST 输出，并同步收纳入 Playground Preset 31。

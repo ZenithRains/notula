@@ -1219,11 +1219,15 @@ export function layoutSystemAnalysisBrackets(
     const xMax = isStartSys ? Math.max(railX1, centerX + labelHalfW) : railX1;
     const inwardDepth = hasLeftHook || hasRightHook ? hookLen : ht;
 
-    const placed: LayoutItem[] = [];
-    if (bracket.placement === 'above') {
-      const obsMaxY = overlapYRangeAtX(obstacleBoxes, xMin, xMax, Infinity, topStaffTopInkY).maxY;
-      const railY = obsMaxY + obsGap + inwardDepth;
-      placed.push({
+    const isAbove = bracket.placement === 'above';
+    const dir = isAbove ? 1 : -1;
+    const obsEdgeY = isAbove
+      ? overlapYRangeAtX(obstacleBoxes, xMin, xMax, Infinity, topStaffTopInkY).maxY
+      : overlapYRangeAtX(obstacleBoxes, xMin, xMax, botStaffBotInkY, -Infinity).minY;
+    const railY = obsEdgeY + dir * (obsGap + inwardDepth);
+
+    const placed: LayoutItem[] = [
+      {
         kind: 'line',
         x1: railX0,
         y1: railY,
@@ -1231,75 +1235,29 @@ export function layoutSystemAnalysisBrackets(
         y2: railY,
         thickness: t,
         role: 'analysisBracket',
-      });
-      if (hasLeftHook) {
+      },
+    ];
+    for (const [hasHook, hx] of [
+      [hasLeftHook, xStart],
+      [hasRightHook, xEnd],
+    ] as const) {
+      if (hasHook) {
         placed.push({
           kind: 'line',
-          x1: xStart,
+          x1: hx,
           y1: railY,
-          x2: xStart,
-          y2: railY - hookLen,
+          x2: hx,
+          y2: railY - dir * hookLen,
           thickness: t,
           role: 'analysisBracket',
         });
       }
-      if (hasRightHook) {
-        placed.push({
-          kind: 'line',
-          x1: xEnd,
-          y1: railY,
-          x2: xEnd,
-          y2: railY - hookLen,
-          thickness: t,
-          role: 'analysisBracket',
-        });
-      }
-      if (isStartSys) {
-        const baselineY = railY + ht + labelGap + descent;
-        placed.push(
-          makeTextBox(bracket.label, centerX, baselineY, labelFontSize, 'center', 'analysisBracketLabel')
-        );
-      }
-    } else {
-      const obsMinY = overlapYRangeAtX(obstacleBoxes, xMin, xMax, botStaffBotInkY, -Infinity).minY;
-      const railY = obsMinY - obsGap - inwardDepth;
-      placed.push({
-        kind: 'line',
-        x1: railX0,
-        y1: railY,
-        x2: railX1,
-        y2: railY,
-        thickness: t,
-        role: 'analysisBracket',
-      });
-      if (hasLeftHook) {
-        placed.push({
-          kind: 'line',
-          x1: xStart,
-          y1: railY,
-          x2: xStart,
-          y2: railY + hookLen,
-          thickness: t,
-          role: 'analysisBracket',
-        });
-      }
-      if (hasRightHook) {
-        placed.push({
-          kind: 'line',
-          x1: xEnd,
-          y1: railY,
-          x2: xEnd,
-          y2: railY + hookLen,
-          thickness: t,
-          role: 'analysisBracket',
-        });
-      }
-      if (isStartSys) {
-        const baselineY = railY - ht - labelGap - ascent;
-        placed.push(
-          makeTextBox(bracket.label, centerX, baselineY, labelFontSize, 'center', 'analysisBracketLabel')
-        );
-      }
+    }
+    if (isStartSys) {
+      const baselineY = railY + dir * (ht + labelGap + (isAbove ? descent : ascent));
+      placed.push(
+        makeTextBox(bracket.label, centerX, baselineY, labelFontSize, 'center', 'analysisBracketLabel')
+      );
     }
 
     for (const item of placed) {

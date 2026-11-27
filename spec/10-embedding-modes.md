@@ -57,12 +57,12 @@
      - `\deg{3}` / `\deg{#4}` / `\deg{b6}` / `\deg "n7"`：行内音级标号，支持 `\cmd{...}` 花括号参数语法（与 `"..."`、空白分隔参数兼容）；以 `scale = 1.05` 调用 `buildScaleDegreeLocalItems` 排版，将 `PolygonShape`（`<polygon class="notula-degreeCaret" points="..." />`）纳入 `getItemBBox` 包围盒计算与 SVG 输出（字体模式与 `standalone` 零字体模式均支持），非法参数安全回退为 `microText`。
 - **基线锚定与 `1.2–1.6 em` 预算缩放（不撑破正文行盒）**：
   - 内部 `LayoutTree` 使用 `sp`（Y-up，`y = 0` 为正文文本基线）。
-  - 选项 `heightEm` 经有限数校验并**夹紧至 `[1.2, 1.6]`**（非法 `NaN` / `Infinity` / 非正值回退至默认 **`1.45 em`**，保证默认总高 `<= 1.45 em`）。
+  - 选项 `heightEm` 经 `Number.isFinite(heightEm) && heightEm > 0` 校验后再**夹紧至 `[1.2, 1.6]`**；任何非有限数（`NaN`、`±Infinity`、`undefined`）或非正值（`0`、负数如 `-1`）均在夹紧前直接回退至默认 **`1.45 em`** 预算，确保 `0` 或 `-1` 与默认行为完全一致（默认总高 `<= 1.45 em`）。
   - 分配基线上下各自 `em` 预算（以默认目标总高 `1.45 em` 为基准按 `heightEm / 1.45` 等比缩放：`ascentBudgetEm = 1.15 * (heightEm / 1.45)`，`descentBudgetEm = 0.30 * (heightEm / 1.45)`）：
     $$\text{emPerSp} = \min\left(\frac{\text{ascentBudgetEm}}{\max(2.6,\; \text{maxY})},\; \frac{\text{descentBudgetEm}}{\max(0.65,\; -\text{minY})}\right)$$
   - SVG 尺寸与基线对齐：`svgHeightEm = (maxY - minY) * emPerSp`（保证默认模式下 `svgHeightEm <= 1.45 em`，任意合法 `heightEm` 下 `<= heightEm`），`svgWidthEm = totalSpW * emPerSp`，`vertical-align: ${(minY * emPerSp).toFixed(3)}em`（精确将内部 `y = 0` 锚定到宿主行基线，所有数值经 `fmt(n)` 非有限数守卫退化为 `'0'`，注：最终是否撑高宿主行盒取决于宿主自身的上下行距预算）。
 - **可测不变量（Invariants）**：
-  - 默认 `Micro-Inline` 输出总高度严格满足 `heightEm <= 1.45`（自定义 `heightEm` 始终夹紧于 `[1.2, 1.6]` 区间，传入 `NaN` / `Infinity` / `99` 均安全不崩溃），且不包含 5 条五线谱线（`staffLine` 数量 `=== 0`）。
+  - 默认 `Micro-Inline` 输出总高度严格满足 `heightEm <= 1.45`（合法正值自定义 `heightEm` 始终夹紧于 `[1.2, 1.6]` 区间；传入 `0`、`-1`、`NaN`、`±Infinity` 均回退默认 `1.45 em` 预算并产出与未传 `heightEm` 完全一致的输出），且不包含 5 条五线谱线（`staffLine` 数量 `=== 0`）。
   - `\fig "#6/4/3"` 与 `\rn "V^6_5/V"` 相邻数字低音层间垂直真实墨迹净距满足 `upperRow.minY - lowerRow.maxY >= 0.18 - 1e-6 sp`。
   - `\note 32`、`\rn "V^6_5/V"`、`\rest 1` 与 `\fig "#6/4/3"` 各自 `y = 0` 基线对齐无裁切且 `svgWidthEm > 0`。
 - **黄金测试乐句（Golden Test Snippets）**：

@@ -381,4 +381,49 @@ describe('Sustain Pedal Layout & SVG Parity: PEDAL-02', () => {
     const textBoxes = compiled.layout.items.filter((i): i is TextBox => i.kind === 'text');
     expect(textBoxes).toHaveLength(0);
   });
+
+  it('isolates volta ending 1 and ending 2 pedal states from common repeat start', () => {
+    const validBoth = analyze(
+      parse(
+        "\\clef bass \\time 4/4 |: c4\\sustainOn r2. | \\volta 1 d4\\sustainOff r2. :| \\volta 2 e4 f4\\sustainOff r2 |."
+      )
+    );
+    expect(validBoth.diagnostics).toHaveLength(0);
+    expect(
+      validBoth.staves[0]!.pedals?.map((p) => ({
+        kind: p.kind,
+        measureIndex: p.measureIndex,
+        beat: `${p.beatStart.num}/${p.beatStart.den}`,
+      }))
+    ).toEqual([
+      { kind: 'on', measureIndex: 0, beat: '0/1' },
+      { kind: 'off', measureIndex: 1, beat: '0/1' },
+      { kind: 'off', measureIndex: 2, beat: '1/4' },
+    ]);
+
+    const leakFromEnd1 = analyze(
+      parse(
+        "\\clef bass \\time 4/4 |: c1 | \\volta 1 d4\\sustainOn r2. :| \\volta 2 e4 f4\\sustainOff r2 |."
+      )
+    );
+    expect(leakFromEnd1.diagnostics.map((d) => d.code)).toEqual(['IR_PEDAL_UNMATCHED_OFF']);
+    expect(leakFromEnd1.staves[0]!.pedals?.map((p) => ({ kind: p.kind, measureIndex: p.measureIndex }))).toEqual([
+      { kind: 'on', measureIndex: 1 },
+    ]);
+
+    const dupZeroVolta = analyze(
+      parse(
+        "\\clef bass \\time 4/4 |: c4\\sustainOn\\sustainOn r2. | \\volta 1 d4\\sustainOff r2. :| \\volta 2 e4\\sustainOn\\sustainOff f4\\sustainOff r2 |."
+      )
+    );
+    expect(dupZeroVolta.diagnostics.map((d) => d.code)).toEqual([
+      'IR_PEDAL_DUPLICATE',
+      'IR_PEDAL_ZERO_DURATION',
+    ]);
+    expect(dupZeroVolta.staves[0]!.pedals?.map((p) => ({ kind: p.kind, measureIndex: p.measureIndex }))).toEqual([
+      { kind: 'on', measureIndex: 0 },
+      { kind: 'off', measureIndex: 1 },
+      { kind: 'off', measureIndex: 2 },
+    ]);
+  });
 });

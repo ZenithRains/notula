@@ -531,3 +531,19 @@
   - `dist-lib` 闭包体积：`audio: 33,826 B gz`（<= 35,840 B）、`integrations: 96,103 B gz`（<= 97,280 B，余 **1,177 B**）、`index: 105,445 B gz`（<= 107,520 B，余 **2,075 B**）、`all JS: 105,629 B gz`（<= 112,640 B，余 **7,011 B**），`sourcemaps with ../src/: 3/5`，`runtime deps: []`；`dist-obsidian/main.js: 310,130 B`。
 - **真机浏览器实拍（`http://localhost:5179`，`7655d77d`）**：
   - 核验 `Bravura 1.482 (123 glyphs)`、Preset 30（`Wrap 52 sp` 2 系统，`0 issues`、`0` 控制台错误）：`10` 枚 `.notula-noteheadParenthesis`（5 组完整括弧，其中 `<e'' \parenthesize f''@primary>` 双括弧继承 `#2563eb` 高亮），`des''?4.` 与 `(♭)` 及附点、琶音箭头、跨行延音线及 `c'''` 加线全数零碰撞；Standalone Paths（`0` `text.notula-glyph`、`10` 枚带 `data-event-id` 的 `noteheadParenthesis*` `<path>`）渲染清晰。截图存档于 `browser_evidence/7655d77d-3402-4d6e-9c3f-05ce330047a2/final_step_28.png`，Vite 守护进程已关闭。
+
+---
+
+## Cycle 24 — Sprint 2 Capstone 收官：Volta+踏板隔离、`heightEm` 兜底、排版 DRY 与全能展示 Preset 31
+
+- **核心工程改动（Antigravity × Codex 收官加固）**：
+  - `src/ir/analyze.ts`（`PEDAL-01` / `RPT-02`）：将 `resolveScoreRepeats` 前移至 `resolveStaffPedals` 之前，并在进入 `\volta 2` 时从抬起态仅按 `[repeatStartMeasure .. ending1Start - 1]` 静默重演共同前奏踏板状态（对齐 `src/audio/timeline.ts` 的 `restoreOnEntry`），彻底隔离 1 房与 2 房踏板释放且消除共同前奏 `\sustainOn` 在双结尾 `\sustainOff` 处的误报。
+  - `src/micro/micro.ts`（`EMB-03`）：收紧 `compileMicroCore` 对 `heightEm` 的合法性校验（`Number.isFinite(rawHeightEm) && rawHeightEm > 0`），将 `0`、负值、`-0` 及非有限值统一回落到默认 `1.45 em`。
+  - `src/layout/spacing.ts` & `src/layout/annotations.ts`：将单谱表 `buildBarlineShapes` 收口委托至 `buildConnectedBarlineShapes(kind, leftX, [0], metrics)`，并将 `layoutSystemAnalysisBrackets` 的 `above`/`below` 几何构造合并为方向参数化路径；同步更新 `spec/10-embedding-modes.md`、`spec/14-articulations-dynamics.md`、`spec/REVIEW_CHECKLIST.md`、`README.md` 与 `ROADMAP.md`。
+  - `playground/main.ts` & `tests/sprint2-integration.test.ts`：新增 **Preset 31**（3 小节 24 sp 三行折行 Grand Staff：共存 `treble_8`、`Moderato 4 = 108`、`\ch`、`above/below \bracket`、`(\parenthesize d'4)`、`\volta 1/2`、罗马数字分析及双结尾 `\sustainOn/\sustainOff`）。
+- **Codex 审查闭环（`task-7547`）**：确认单结尾内跨房误用（`\volta 1 \sustainOn` 配 `\volta 2 \sustainOff`）按乐理发出 `IR_PEDAL_UNMATCHED_OFF` 并丢弃无效释放（说明在 `expandRepeats: false` 线性试听语义下该无效跨房释放不再触发）；针对 Codex 指出的 `sprint2-integration.test.ts` 碰撞跳过盲区与 `spacing-svg.test.ts` 自比盲区，已补全全要素 2D AABB 零相交断言及 6 类小节线具体几何断言并复测全绿。
+- **门禁与产物体积实测（`2026-11-27 21:11 CST`）**：
+  - `npm run typecheck && npm run build && npm run build:lib && npm run build:obsidian && npm test` 全绿：`36/36` 测试文件、`315/315` 测试全数通过；`package.json` `dependencies: {}`；`spec/` 含 `30` 个唯一 Rule ID（`0` 重复）；`src/` 零 `Object.hasOwn`。
+  - `dist-lib` 闭包 gzip：`index.js` `105,289 B`、`audio.js` `33,954 B`、`integrations.js` `95,943 B`、全量 JS `105,475 B`（`5` 份 sourcemap）；`dist-obsidian`：`main.js` `308,406 B`、`manifest.json` `298 B`、`styles.css` `1,884 B`。
+- **真机浏览器实拍（`http://localhost:5179`，`2401cde8`）**：
+  - Preset 31（`Bravura 1.482 (123 glyphs)`，`Wrap 24 sp`，`systems: 3`，`0 issues`、`0` 控制台错误）：`3` 行 Grand Staff、`Phrase A` 与 `Pedal` 分析括号跨行（`[2, 0, 2]` 钩）、`treble_8`（`3` 枚 `gClef8vb`）、`1.`/`2.` 反复房子、`(\parenthesize d'4)` 与双结尾 `Ped.`/`*` 全数清晰无碰撞；Standalone Paths（`0` `text.notula-glyph`、`35` 枚 `<path>` 字形）核验通过。截图存档于 `browser_evidence/2401cde8-af25-47b4-8d77-c67eb45bbc15/final_step_18.png`，Vite 守护进程已关闭。

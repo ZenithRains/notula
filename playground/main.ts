@@ -470,6 +470,27 @@ bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
 \\parenthesize g''4 a''8 gis''!8 <cis'' \\parenthesize c'''>4. r8 |.
 `,
   },
+  {
+    label: '31. Sprint 2 Capstone Showcase (Grand Staff)',
+    wrapWidth: 24,
+    code: `% Sprint 2 Capstone: \\ch + \\bracket + \\tempo + \\volta + \\parenthesize + pedal + treble_8
+\\grandStaff {
+  \\staff {
+    \\clef treble_8 \\key c \\major \\time 2/4
+    \\tempo "Moderato" 4 = 108
+    |: c'4\\ch "C"(\\bracket "Phrase A" \\parenthesize d'4) |
+    \\volta 1 e'4\\ch "Em" f'4 :|
+    \\volta 2 g'4\\bracketEnd\\ch "G" r4 |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 2/4
+    |: c2\\sustainOn_\\bracket "Pedal"_"I" |
+    g,2\\sustainOff_"V" :|
+    <g, d>4\\sustainOff\\bracketEnd_"V" r4 |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
