@@ -24,10 +24,12 @@ const MVP_GLYPHS = [
   'fClef8vb',
   'fClef8va',
   'cClef',
-  // Noteheads (3)
+  // Noteheads & parentheses (5)
   'noteheadWhole',
   'noteheadHalf',
   'noteheadBlack',
+  'noteheadParenthesisLeft',
+  'noteheadParenthesisRight',
   // Flags (6)
   'flag8thUp',
   'flag8thDown',
@@ -312,8 +314,8 @@ export const BRAVURA_METRICS: SmuflMetrics = {
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 121) {
-    throw new Error(`Expected 121 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 123) {
+    throw new Error(`Expected 123 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

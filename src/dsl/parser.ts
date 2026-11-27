@@ -200,7 +200,8 @@ export function parse(source: string): AstDocument {
     pt: Extract<Token, { type: 'pitch' }>,
     allowForced = true,
     allowPitchHighlight = false,
-    allowChordTie = false
+    allowChordTie = false,
+    parenStartSpan?: Span
   ): AstPitch => {
     let forcedAccidental: '!' | '?' | undefined;
     let highlight: string | undefined;
@@ -248,10 +249,28 @@ export function parse(source: string): AstDocument {
       alter: pt.alter,
       octave,
       forcedAccidental,
+      ...(parenStartSpan ? { parenthesized: true as const } : {}),
       highlight,
       ...(tie ? { tie } : {}),
-      span: mergeSpan(pt.span, endSpan),
+      span: mergeSpan(parenStartSpan ?? pt.span, endSpan),
     };
+  };
+
+  const tryConsumeParenRun = (): Span | null => {
+    const first = next();
+    let lastSpan = first.span;
+    const extras: Span[] = [];
+    while (peek().type === 'command' && (peek() as Extract<Token, { type: 'command' }>).name === 'parenthesize') {
+      const extra = next();
+      lastSpan = extra.span;
+      extras.push(extra.span);
+    }
+    if (peek().type === 'pitch') {
+      for (const es of extras) warn('PARSE_DUPLICATE_PARENTHESIZE', 'Duplicate \\parenthesize', es);
+      return first.span;
+    }
+    err('PARSE_EXPECTED_PARENTHESIZED_PITCH', 'Expected pitch after \\parenthesize', mergeSpan(first.span, lastSpan));
+    return null;
   };
 
   const parseOptionalDuration = (): AstDuration | null => {
@@ -1223,6 +1242,14 @@ export function parse(source: string): AstDocument {
         pitches.push(parsePitchFromToken(pt, true, true, true));
         continue;
       }
+      if (t.type === 'command' && t.name === 'parenthesize') {
+        const parenStartSpan = tryConsumeParenRun();
+        if (parenStartSpan) {
+          const pt = next() as Extract<Token, { type: 'pitch' }>;
+          pitches.push(parsePitchFromToken(pt, true, true, true, parenStartSpan));
+        }
+        continue;
+      }
       if (
         t.type === 'barline' ||
         t.type === 'command' ||
@@ -1286,6 +1313,22 @@ export function parse(source: string): AstDocument {
     ...(post.chordSymbol ? { chordSymbol: post.chordSymbol } : {}),
   });
 
+  const parseSingleNote = (out: AstStatement[], parenStartSpan?: Span): void => {
+    const pt = next() as Extract<Token, { type: 'pitch' }>;
+    const pitch = parsePitchFromToken(pt, true, false, false, parenStartSpan);
+    const duration = parseOptionalDuration();
+    const post = parsePostfixes('note');
+    const endSpan = post.endSpan ?? duration?.span ?? pitch.span;
+    out.push({
+      kind: 'note',
+      pitch,
+      duration,
+      ...pickNoteMarks(post),
+      span: mergeSpan(parenStartSpan ?? pt.span, endSpan),
+    });
+    out.push(...post.extraBeams);
+  };
+
   const parseStatementList = (stopAtRBrace: boolean, stopAtPolyDelim = false): AstStatement[] => {
     const out: AstStatement[] = [];
     while (peek().type !== 'eof') {
@@ -1298,29 +1341,21 @@ export function parse(source: string): AstDocument {
       }
       switch (t.type) {
         case 'command':
-          parseCommand(out);
+          if (t.name === 'parenthesize') {
+            const parenStartSpan = tryConsumeParenRun();
+            if (parenStartSpan) parseSingleNote(out, parenStartSpan);
+          } else {
+            parseCommand(out);
+          }
           break;
         case 'barline': {
           const bt = next() as Extract<Token, { type: 'barline' }>;
           out.push({ kind: 'bar', barline: bt.value, explicit: true, span: bt.span });
           break;
         }
-        case 'pitch': {
-          const pt = next() as Extract<Token, { type: 'pitch' }>;
-          const pitch = parsePitchFromToken(pt, true, false);
-          const duration = parseOptionalDuration();
-          const post = parsePostfixes('note');
-          const endSpan = post.endSpan ?? duration?.span ?? pitch.span;
-          out.push({
-            kind: 'note',
-            pitch,
-            duration,
-            ...pickNoteMarks(post),
-            span: mergeSpan(pt.span, endSpan),
-          });
-          out.push(...post.extraBeams);
+        case 'pitch':
+          parseSingleNote(out);
           break;
-        }
         case 'rest':
         case 'spacer': {
           const rt = next();

@@ -337,7 +337,14 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
     rootAttrs.style = `${stylePieces.join(';')};`;
   }
 
-  const PLAYBACK_OWNED_GLYPH_ROLES = new Set(['notehead', 'flag', 'dot', 'accidental', 'tremolo']);
+  const PLAYBACK_OWNED_GLYPH_ROLES = new Set([
+    'notehead',
+    'noteheadParenthesis',
+    'flag',
+    'dot',
+    'accidental',
+    'tremolo',
+  ]);
   const standalone = options.standalone ?? false;
   const pathMap = options.glyphPaths ?? BRAVURA_GLYPH_PATHS;
   const textFontFamily = getTextFontFamily(standalone);

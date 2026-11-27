@@ -2433,4 +2433,20 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       buildPlaybackTimeline(analyze(parse(plain)))
     );
   });
+
+  it('PAR-01: keeps buildPlaybackTimeline strictly neutral with and without \\parenthesize', () => {
+    const plain =
+      '\\clef treble \\key c \\major \\time 4/4 ' +
+      'c\'\'4( des\'\'?4. <e\'\' f\'\'@primary>8\\arpeggioUp) g\'\'4~ | \\break ' +
+      'g\'\'4 a\'\'8 gis\'\'!8 <cis\'\' c\'\'\'>4. r8 | ' +
+      '\\acciaccatura { f\'\'8 } e\'\'4 << { b\'4 } \\\\ { b\'8 g\'8 } >> r2 |.';
+    const withParens =
+      '\\clef treble \\key c \\major \\time 4/4 ' +
+      '\\parenthesize c\'\'4( \\parenthesize des\'\'?4. <e\'\' \\parenthesize f\'\'@primary>8\\arpeggioUp) g\'\'4~ | \\break ' +
+      '\\parenthesize g\'\'4 a\'\'8 gis\'\'!8 <cis\'\' \\parenthesize c\'\'\'>4. r8 | ' +
+      '\\acciaccatura { \\parenthesize f\'\'8 } \\parenthesize e\'\'4 << { \\parenthesize b\'4 } \\\\ { \\parenthesize b\'8 g\'8 } >> r2 |.';
+    expect(buildPlaybackTimeline(analyze(parse(withParens)), { bpm: 120, expandRepeats: true })).toEqual(
+      buildPlaybackTimeline(analyze(parse(plain)), { bpm: 120, expandRepeats: true })
+    );
+  });
 });

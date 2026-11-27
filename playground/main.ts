@@ -460,6 +460,16 @@ bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
 }
 `,
   },
+  {
+    label: '30. Editorial Noteheads (\\parenthesize)',
+    wrapWidth: 52,
+    code: `% Editorial / implied parenthesized noteheads across break, chord, cautionary & arpeggio (PAR-01)
+\\clef treble \\key c \\major \\time 4/4
+\\parenthesize c''4( \\parenthesize des''?4.
+<e'' \\parenthesize f''@primary>8\\arpeggioUp) g''4~ | \\break
+\\parenthesize g''4 a''8 gis''!8 <cis'' \\parenthesize c'''>4. r8 |.
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

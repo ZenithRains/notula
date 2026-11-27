@@ -94,6 +94,7 @@ export interface PitchIR {
   readonly midi: number;
   readonly displayedAccidental: Alteration | null; // null = no accidental glyph drawn
   readonly cautionary?: boolean;
+  readonly parenthesized?: true;
   readonly highlight?: string;
 }
 

@@ -3,7 +3,7 @@ import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { ACCIDENTAL_CONSTANTS } from './accidentals.js';
 import { getItemBBox } from './annotations.js';
 import { GRACE_CONSTANTS } from './grace.js';
-import { ARPEGGIO_CONSTANTS, BREATH_CONSTANTS } from './stems-chords.js';
+import { ARPEGGIO_CONSTANTS, BREATH_CONSTANTS, PAREN_CONSTANTS } from './stems-chords.js';
 import {
   shiftItemX,
   shiftItemY,
@@ -36,6 +36,14 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
       ...h,
       dx: h.dx + dx,
       glyph: shiftItemX(h.glyph, dx),
+      ...(h.parentheses
+        ? {
+            parentheses: [
+              shiftItemX(h.parentheses[0], dx),
+              shiftItemX(h.parentheses[1], dx),
+            ] as const,
+          }
+        : {}),
     })),
     ledgerLines: mapShiftX(col.ledgerLines, dx),
     accidentals: mapShiftX(col.accidentals, dx),
@@ -90,7 +98,13 @@ function collectColumnXRange(
   };
   const spanB = (b: BBox): void => spanX(b.minX, b.maxX);
 
-  for (const h of col.heads) spanB(h.glyph.bbox);
+  for (const h of col.heads) {
+    spanB(h.glyph.bbox);
+    if (h.parentheses) {
+      spanB(h.parentheses[0].bbox);
+      spanB(h.parentheses[1].bbox);
+    }
+  }
   for (const ll of col.ledgerLines) spanX(ll.x1, ll.x2);
   for (const acc of col.accidentals) spanB(acc.bbox);
   for (const arp of col.arpeggios) spanB(arp.bbox);
@@ -223,7 +237,10 @@ function resolveCrossVoiceAccidentals(
 
   const staticObstacles: BBox[] = [];
   for (const col of [v1, v2]) {
-    for (const h of col.heads) staticObstacles.push(h.glyph.bbox);
+    for (const h of col.heads) {
+      staticObstacles.push(h.glyph.bbox);
+      if (h.parentheses) staticObstacles.push(h.parentheses[0].bbox, h.parentheses[1].bbox);
+    }
     for (const ll of col.ledgerLines) staticObstacles.push(getItemBBox(ll));
   }
 
@@ -303,7 +320,16 @@ function resolveCrossVoiceDots(
 
   let maxRightHeadOrFlag = -Infinity;
   for (const col of [v1, v2]) {
-    for (const h of col.heads) maxRightHeadOrFlag = Math.max(maxRightHeadOrFlag, h.glyph.bbox.maxX);
+    for (const h of col.heads) {
+      maxRightHeadOrFlag = Math.max(maxRightHeadOrFlag, h.glyph.bbox.maxX);
+      if (h.parentheses) {
+        maxRightHeadOrFlag = Math.max(
+          maxRightHeadOrFlag,
+          h.parentheses[0].bbox.maxX,
+          h.parentheses[1].bbox.maxX
+        );
+      }
+    }
     if (col.restGlyph) maxRightHeadOrFlag = Math.max(maxRightHeadOrFlag, col.restGlyph.bbox.maxX);
     if (col.unBeamedFlag) maxRightHeadOrFlag = Math.max(maxRightHeadOrFlag, col.unBeamedFlag.bbox.maxX);
   }
@@ -404,7 +430,11 @@ function resolveRestCollision(
   metrics: SmuflMetrics
 ): { v1: ColumnLayout; v2: ColumnLayout } {
   const collectBoxes = (col: ColumnLayout): BBox[] => {
-    const boxes: BBox[] = col.heads.map((h) => h.glyph.bbox);
+    const boxes: BBox[] = [];
+    for (const h of col.heads) {
+      boxes.push(h.glyph.bbox);
+      if (h.parentheses) boxes.push(h.parentheses[0].bbox, h.parentheses[1].bbox);
+    }
     if (col.restGlyph) boxes.push(col.restGlyph.bbox);
     if (col.unBeamedStem) boxes.push(getItemBBox(col.unBeamedStem));
     return boxes;
@@ -457,6 +487,7 @@ export function resolveVoicePairCollision(
 
   const v1MinStep = v1.heads[0]!.staffStep;
   const v2MaxStep = v2.heads[v2.heads.length - 1]!.staffStep;
+  let rightVoice: 'v1' | 'v2' = 'v2';
 
   if (v1MinStep - v2MaxStep >= 2) {
     // Clean vertical gap >= 3rd: zero horizontal displacement
@@ -473,6 +504,7 @@ export function resolveVoicePairCollision(
       p1.alter === p2.alter &&
       (p1.highlight ?? '') === (p2.highlight ?? '') &&
       v1.event.dots === v2.event.dots &&
+      Boolean(p1.parenthesized) === Boolean(p2.parenthesized) &&
       !cautionaryMismatch;
 
     if (canMerge) {
@@ -514,12 +546,31 @@ export function resolveVoicePairCollision(
       ): ColumnLayout['acciaccaturaSlurSource'] =>
         src && dx !== 0 ? { ...src, x: src.x + dx } : src;
 
-      v1 = recomputeColumnExtents({
-        ...v1,
-        heads: v1.heads.map((h) => ({
+      const v2Parens = v2.heads[0]?.parentheses;
+      const mergedV1Heads = v1.heads.map((h) => {
+        const p1Pair = h.parentheses;
+        const mergedParens =
+          p1Pair && v2Parens
+            ? ([
+                { ...(v2Parens[0].x < p1Pair[0].x ? v2Parens[0] : p1Pair[0]), sourceIds: mergedIds },
+                { ...(v2Parens[1].x > p1Pair[1].x ? v2Parens[1] : p1Pair[1]), sourceIds: mergedIds },
+              ] as const)
+            : p1Pair
+              ? ([
+                  { ...p1Pair[0], sourceIds: mergedIds },
+                  { ...p1Pair[1], sourceIds: mergedIds },
+                ] as const)
+              : undefined;
+        return {
           ...h,
           glyph: { ...h.glyph, sourceIds: mergedIds },
-        })),
+          ...(mergedParens ? { parentheses: mergedParens } : {}),
+        };
+      });
+      const sharedMergedParens = mergedV1Heads[0]?.parentheses;
+      v1 = recomputeColumnExtents({
+        ...v1,
+        heads: mergedV1Heads,
         accidentals: v1Accidentals,
         ledgerLines: v1.ledgerLines.map((l) => ({ ...l, sourceIds: mergedIds })),
         dots: v1.dots.map((d) => ({ ...d, sourceIds: mergedIds })),
@@ -530,6 +581,10 @@ export function resolveVoicePairCollision(
       });
       v2 = recomputeColumnExtents({
         ...v2,
+        heads: v2.heads.map((h) => ({
+          ...h,
+          ...(sharedMergedParens ? { parentheses: sharedMergedParens } : {}),
+        })),
         accidentals: [],
         ledgerLines: [],
         dots: [],
@@ -555,10 +610,61 @@ export function resolveVoicePairCollision(
     v2 = shiftColumnLocalX(v2, dx);
   } else if (v2MaxStep >= v1MinStep) {
     // Voice crossing or inverted 2nd: v2 stays left, v1 shifts right clear of v2's notehead
+    rightVoice = 'v1';
     v1 = shiftColumnLocalX(
       v1,
       headsXRange(v2.heads).maxX - headsXRange(v1.heads).minX + 0.15
     );
+  }
+
+  if (!v2.unisonMergedIntoV1) {
+    const collectParenAndObs = (col: ColumnLayout): { parens: BBox[]; obs: BBox[] } => {
+      const parens: BBox[] = [];
+      const obs: BBox[] = [];
+      for (const h of col.heads) {
+        obs.push(h.glyph.bbox);
+        if (h.parentheses) {
+          parens.push(h.parentheses[0].bbox, h.parentheses[1].bbox);
+          obs.push(h.parentheses[0].bbox, h.parentheses[1].bbox);
+        }
+      }
+      for (const ll of col.ledgerLines) obs.push(getItemBBox(ll));
+      if (col.unBeamedStem) obs.push(getItemBBox(col.unBeamedStem));
+      else if (col.isBeamed && col.stemCenterXRel !== null && col.stemDir !== null) {
+        const ht = metrics.engravingDefaults.stemThickness / 2;
+        const isUp = col.stemDir === 'up';
+        obs.push({
+          minX: col.stemCenterXRel - ht,
+          maxX: col.stemCenterXRel + ht,
+          minY: isUp ? col.heads[0]!.y : -Infinity,
+          maxY: isUp ? Infinity : col.heads[col.heads.length - 1]!.y,
+        });
+      }
+      if (col.unBeamedFlag) obs.push(col.unBeamedFlag.bbox);
+      return { parens, obs };
+    };
+
+    const g = PAREN_CONSTANTS.opticalGapSp;
+    for (let iter = 0; iter < 8; iter++) {
+      const leftCol = rightVoice === 'v2' ? v1 : v2;
+      const rightCol = rightVoice === 'v2' ? v2 : v1;
+      const L = collectParenAndObs(leftCol);
+      const R = collectParenAndObs(rightCol);
+      if (L.parens.length === 0 && R.parens.length === 0) break;
+
+      let reqShift = 0;
+      const checkPair = (p: BBox, opp: BBox, pOnLeft: boolean): void => {
+        if (p.maxY <= opp.minY || p.minY >= opp.maxY) return;
+        if (p.maxX <= opp.minX - g + 1e-9 || p.minX >= opp.maxX + g - 1e-9) return;
+        const need = pOnLeft ? p.maxX + g - opp.minX : opp.maxX + g - p.minX;
+        if (need > reqShift) reqShift = need;
+      };
+      for (const p of L.parens) for (const opp of R.obs) checkPair(p, opp, true);
+      for (const p of R.parens) for (const opp of L.obs) checkPair(p, opp, false);
+      if (reqShift <= 1e-6) break;
+      if (rightVoice === 'v2') v2 = shiftColumnLocalX(v2, reqShift);
+      else v1 = shiftColumnLocalX(v1, reqShift);
+    }
   }
 
   const accRes = resolveCrossVoiceAccidentals(v1, v2);

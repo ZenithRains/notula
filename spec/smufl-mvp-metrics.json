@@ -7,7 +7,7 @@
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 121,
+  "glyphCount": 123,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -280,6 +280,38 @@
           0.168
         ]
       }
+    },
+    "noteheadParenthesisLeft": {
+      "codepoint": "U+E0F5",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.724
+      ],
+      "bBoxNE": [
+        0.436,
+        0.724
+      ],
+      "width": 0.436,
+      "height": 1.448,
+      "advanceWidth": 0.292,
+      "anchors": null
+    },
+    "noteheadParenthesisRight": {
+      "codepoint": "U+E0F6",
+      "unicode": "",
+      "bBoxSW": [
+        -0.144,
+        -0.724
+      ],
+      "bBoxNE": [
+        0.292,
+        0.724
+      ],
+      "width": 0.436,
+      "height": 1.448,
+      "advanceWidth": 0.292,
+      "anchors": null
     },
     "flag8thUp": {
       "codepoint": "U+E240",

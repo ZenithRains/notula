@@ -1706,7 +1706,13 @@ function analyzeVoiceStream(
       if (existingIdx !== undefined) {
         const prev = deduped[existingIdx]!;
         if (prev.alter === p.alter) {
-          if (p.tie && !prev.tie) deduped[existingIdx] = { ...prev, tie: true };
+          if ((p.tie && !prev.tie) || (p.parenthesized && !prev.parenthesized)) {
+            deduped[existingIdx] = {
+              ...prev,
+              ...(p.tie || prev.tie ? { tie: true as const } : {}),
+              ...(p.parenthesized || prev.parenthesized ? { parenthesized: true as const } : {}),
+            };
+          }
           warn('IR_DUPLICATE_CHORD_NOTE', 'Duplicate chord pitch collapsed', p.span);
         } else {
           err('IR_CONFLICTING_CHORD_ALTER', 'Conflicting chord pitch alterations', p.span);
@@ -1750,6 +1756,7 @@ function analyzeVoiceStream(
       midi,
       displayedAccidental,
       cautionary,
+      ...(p.parenthesized ? { parenthesized: true as const } : {}),
       highlight: p.highlight ?? fallbackHighlight,
     };
     if (meta) cfg.counters.pitchMeta.set(pitch, meta);

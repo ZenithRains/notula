@@ -10,7 +10,8 @@
 - **出处**：类 LilyPond 标记语言风格（净室原创文法）。
 - **定义**：
   - **空白与注释**：空白字符（空格、`\t`、`\r`、`\n`）分隔 token；`%` 至行尾为单行注释（跳过，不进入 AST）。
-  - **命令关键字**：以反斜杠开头 `\clef`、`\key`、`\major`、`\minor`、`\time`、`\bar`、`\partial`。
+  - **命令关键字**：以反斜杠开头 `\clef`、`\key`、`\major`、`\minor`、`\time`、`\bar`、`\partial`、`\parenthesize`。
+  - **括弧音符前缀（`PAR-01`）**：`\parenthesize` 严格作为音高前置修饰（不属于后缀表），适用于单音（`Note ::= Paren? Pitch ...`）与和弦内单音（`ChordPitch ::= Paren? Pitch ...`），亦支持 `\grace` / `\acciaccatura` 内部音高；在 `AstPitch` 与 `PitchIR` 上记录 `parenthesized?: true`，且受标记单音语句与音高节点的 `span.start` 均起自首个 `\parenthesize` 前缀。同一音高前连续出现多个 `\parenthesize` 时，对每个多余前缀发出告警 `PARSE_DUPLICATE_PARENTHESIZE` 并保留 `parenthesized: true`；若一个或多个 `\parenthesize` 前缀后未紧跟音高（如遇到 `r`、`s`、`<`、`>`、`}`、`\\`、其他命令或 `EOF`），发出单一错误 `PARSE_EXPECTED_PARENTHESIZED_PITCH`（覆盖前缀序列 span），并在不消费恢复 token 的前提下继续解析。
   - **音高核心 token**：由音名字母 `[a-g]` + 可选荷兰语风格升降后缀 `(isis|eses|is|es)?` + 可选八度修饰符 `('+ | ,+)` 组成。
     - 词法层面严格不允许内部空格或混写八度（如 `c',` 报词法错误，`fis'4` 合法，`f is ' 4` 非法）。
   - **数字与时值 token**：词法器对连续数字 `[0-9]+` 执行**最长匹配**为一个整数 token（如 `164` 整体切为整数 `164` 而非 `16` + `4`），再由语法/语义层按上下文校验：事件时值仅接受 `{1, 2, 4, 8, 16, 32}`（后可紧跟 `.` 或 `..`，不得出现 `...`）；`\time` 支持数字拍号 `PositiveInt "/" PowerOfTwo`（分子 `1..64`、分母 `{1, 2, 4, 8, 16, 32, 64}`），以及传统记号 `\time C`（`4/4`, `symbol: 'common'`）与 `\time C|`（`2/2`, `symbol: 'cut'`，要求 `|` 紧贴 `C` 无空白：`barTok.span.start.offset === cTok.span.end.offset`；故 `\time C|:` 词法最长匹配切分为 `ident("C")` + `barline("|:")`，无歧义解析为 `\time C` 后接开反复线 `|:`，而 `\time C| |:` 解析为切分拍 `C|` 后接 `|:`）。
@@ -50,11 +51,12 @@ PartialCmd    := "\partial" Duration ;
 BarCmd        := "\bar" StringLit ;     (* "|" | "||" | "|." | "|:" | ":|" | ":|:" *)
 BarCheck      := "|." | "||" | "|:" | ":|:" | ":|" | "|" ;
 
-NoteEvent     := Pitch Duration? Postfix* ;
+NoteEvent     := Paren? Pitch Duration? Postfix* ;
 RestEvent     := "r" Duration? RestPostfix* ;
 SpacerEvent   := "s" Duration? DynamicPostfix* ;
 ChordEvent    := "<" ChordPitch+ ">" Duration? Postfix* ;
-ChordPitch    := Pitch ( "!" | "?" )? ( "@" HighlightRole | "~" )* ;
+ChordPitch    := Paren? Pitch ( "!" | "?" )? ( "@" HighlightRole | "~" )* ;
+Paren         := "\parenthesize" ;
 ChordPostfix      := "^"? "\ch" StringLit ;  (* 仅允许 NoteEvent / ChordEvent；详见 spec/09 CHORD-SYM-01 *)
 BracketPostfix    := ( "^" | "_" )? "\bracket" StringLit ; (* 仅允许 NoteEvent / ChordEvent；1..24 非控制码点；详见 spec/09 BRK-01 *)
 BracketEndPostfix := "\bracketEnd" ;        (* 仅允许 NoteEvent / ChordEvent；禁止 ^/_/- 前缀 *)
@@ -135,9 +137,9 @@ BeamClose     := "]" ;
     - 降号顺序：`b, e, a, d, g, c, f`。
   - 小节状态表：`barState: Map<diatonicPitch, alter>`（**key 为绝对自然音高 `diatonicPitch`（含八度）**，因为现代记谱法中临时记号只作用于本八度且至本小节结束）。
   - **和弦内重复/冲突音高处理**：在单声部同一和弦内：
-    - 若出现 `(diatonicPitch, alter)` 完全重复音，去重保留一个并发出警告；
+    - 若出现 `(diatonicPitch, alter)` 完全重复音，去重保留一个并发出警告（同时对 `parenthesized` 按逻辑或合并 `existing.parenthesized || p.parenthesized`）；
     - 若同一 `diatonicPitch` 出现不同 `alter`（如 `<c' cis'>4`），在 MVP 单声部阶段发出语义错误并保留首音，避免 `barState` 依赖输入顺序及同坐标重影；
-    - 随后将该和弦所有合法音符统一查表决定显示记号并更新 `barState`。
+    - 随后将该和弦所有合法音符统一查表决定显示记号并更新 `barState`；`PitchIR.parenthesized?: true` 原样透传至宿主音与倚音，且不改变临时记号作用域、`?` 提示记号、延音线匹配或圆滑线链接。
   - **和弦内单音延音（Per-Pitch Chord Tie，`TIE-05`）**：
     - `<...>` 内单个音高可在可选 `!`/`?` 后以任意顺序携带 `@highlight` 与局部延音 `~`（如 `<c'~ e' g'>`、`<c'~@hl e' g'>`、`<c'@hl~ e' g'>`），由解析器记录 `AstPitch.tie = true`。
     - 当和弦未附着和弦级后缀 `~`（`!stmt.tie`）而仅部分音高携带 `AstPitch.tie` 时，`analyze.ts` 以 `explicitPerPitch = true` 构建 `pendingTie`（仅纳入带 `~` 的音高）；在结算下一主音/和弦时仅对命中 `(diatonicPitch, alter)` 的音高生成 `TieLinkIR` 并标记 `tieKind`（`'sameBar' | 'crossBar'`），未命中全数标记音时发出 `IR_UNMATCHED_TIE` 告警（若同时存在和弦级 `~`，以整和弦延音优先）。

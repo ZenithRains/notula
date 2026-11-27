@@ -676,6 +676,7 @@ interface CrossMeasureIncomingInfo {
   readonly slurTargetIds: ReadonlySet<string>;
   readonly outgoingSlurEventIds: ReadonlySet<string>;
   readonly slurDownStemTargetIds: ReadonlySet<string>;
+  readonly sameMeasureTiePrevIds: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 function precomputeCrossMeasureIncoming(
@@ -691,6 +692,7 @@ function precomputeCrossMeasureIncoming(
       slurTargetIds: new Set<string>(),
       outgoingSlurEventIds: new Set<string>(),
       slurDownStemTargetIds: new Set<string>(),
+      sameMeasureTiePrevIds: new Map<string, Set<string>>(),
     }));
 
     const eventMeta = new Map<string, { measureIdx: number; col?: ColumnLayout; orderIdx: number }>();
@@ -716,9 +718,17 @@ function precomputeCrossMeasureIncoming(
     for (const tie of staffIr.ties) {
       const f = eventMeta.get(tie.fromEventId);
       const t = eventMeta.get(tie.toEventId);
-      if (f && t && f.measureIdx < t.measureIdx) {
+      if (!f || !t) continue;
+      if (f.measureIdx < t.measureIdx) {
         perMeasure[t.measureIdx]!.tieTargetIds.add(tie.toEventId);
         perMeasure[f.measureIdx]!.outgoingTieEventIds.add(tie.fromEventId);
+      } else if (f.measureIdx === t.measureIdx) {
+        let prevSet = perMeasure[t.measureIdx]!.sameMeasureTiePrevIds.get(tie.toEventId);
+        if (!prevSet) {
+          prevSet = new Set<string>();
+          perMeasure[t.measureIdx]!.sameMeasureTiePrevIds.set(tie.toEventId, prevSet);
+        }
+        prevSet.add(tie.fromEventId);
       }
     }
 
@@ -1203,6 +1213,7 @@ function solveSystemMeasures(
                 let minHeadLeftRel = Infinity;
                 for (const h of sl.col.heads) {
                   minHeadLeftRel = Math.min(minHeadLeftRel, h.glyph.bbox.minX);
+                  if (h.parentheses) minHeadLeftRel = Math.min(minHeadLeftRel, h.parentheses[0].bbox.minX);
                 }
                 const reqX =
                   preRight +
@@ -1264,7 +1275,29 @@ function solveSystemMeasures(
               const inkRod =
                 prevPlaced.col.rightExtent - currSlot.col.leftExtent + SPACING_CONSTANTS.minInterColumnGap;
               const ledgerRod = computeLedgerRodExtra(prevPlaced.col, currSlot.col);
-              const rodReq = prevPlaced.x + Math.max(inkRod, ledgerRod);
+              let tieRod = 0;
+              const inc = incomingByStaffMeasure[currSlot.staffIdx]?.[mIdx];
+              if (
+                inc?.sameMeasureTiePrevIds.get(currSlot.col.event.id)?.has(prevPlaced.col.event.id) &&
+                (prevPlaced.col.heads.some((h) => h.parentheses) ||
+                  currSlot.col.heads.some((h) => h.parentheses))
+              ) {
+                let prevEdge = -Infinity;
+                for (const h of prevPlaced.col.heads) {
+                  prevEdge = Math.max(prevEdge, h.glyph.bbox.maxX);
+                  if (h.parentheses) prevEdge = Math.max(prevEdge, h.parentheses[1].bbox.maxX);
+                }
+                for (const d of prevPlaced.col.dots) prevEdge = Math.max(prevEdge, d.bbox.maxX);
+                let currEdge = Infinity;
+                for (const h of currSlot.col.heads) {
+                  currEdge = Math.min(currEdge, h.glyph.bbox.minX);
+                  if (h.parentheses) currEdge = Math.min(currEdge, h.parentheses[0].bbox.minX);
+                }
+                if (Number.isFinite(prevEdge) && Number.isFinite(currEdge)) {
+                  tieRod = prevEdge - currEdge + 2 * TIE_SLUR_CONSTANTS.tieHorizontalGap + 0.5;
+                }
+              }
+              const rodReq = prevPlaced.x + Math.max(inkRod, ledgerRod, tieRod);
               if (rodReq > reqX) reqX = rodReq;
             }
           }
@@ -2358,7 +2391,12 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
           pushShifted(arr);
         }
         if (!col.unisonMergedIntoV1) {
-          for (const h of col.heads) colItems.push(shiftItemX(h.glyph, x));
+          for (const h of col.heads) {
+            colItems.push(shiftItemX(h.glyph, x));
+            if (h.parentheses) {
+              colItems.push(shiftItemX(h.parentheses[0], x), shiftItemX(h.parentheses[1], x));
+            }
+          }
         }
         for (const opt of [
           col.restGlyph,

@@ -90,7 +90,7 @@ export function buildVariableBezier(
 
 function resolveTieHeadEdgeX(
   entry: { col: ColumnLayout; x: number },
-  head: { readonly glyph: GlyphBox; readonly y: number; readonly staffStep: number },
+  head: { readonly glyph: GlyphBox; readonly y: number; readonly staffStep: number; readonly parentheses?: readonly [GlyphBox, GlyphBox] },
   side: 'left' | 'right'
 ): number {
   const isLeft = side === 'left';
@@ -100,6 +100,15 @@ function resolveTieHeadEdgeX(
       edgeX = isLeft
         ? Math.max(edgeX, entry.x + h.glyph.bbox.maxX)
         : Math.min(edgeX, entry.x + h.glyph.bbox.minX);
+    }
+    if (
+      h.parentheses &&
+      (Math.abs(h.staffStep - head.staffStep) <= 1 ||
+        (h.parentheses[0].bbox.minY <= head.y + 0.65 && h.parentheses[0].bbox.maxY >= head.y - 0.65))
+    ) {
+      edgeX = isLeft
+        ? Math.max(edgeX, entry.x + h.parentheses[1].bbox.maxX)
+        : Math.min(edgeX, entry.x + h.parentheses[0].bbox.minX);
     }
   }
   if (isLeft) {
@@ -369,6 +378,11 @@ function resolveSlurEndpointAnchor(
       liftPast(col.tremoloGlyph.bbox.minY, col.tremoloGlyph.bbox.maxY);
     }
   }
+  for (const h of col.heads) {
+    if (h.parentheses) {
+      for (const p of h.parentheses) liftPast(p.bbox.minY, p.bbox.maxY);
+    }
+  }
   for (const box of innerArticulationBoxes) {
     if (box.eventId === col.event.id && box.side === slurSide) {
       liftPast(box.bbox.minY, box.bbox.maxY);
@@ -401,7 +415,13 @@ function collectColumnSlurObstacles(
   for (const entry of cols) {
     const id = entry.col.event.id;
     if (exemptId && id === exemptId) continue;
-    for (const h of entry.col.heads) pushShiftedBBox(out, h.glyph.bbox, entry.x, id);
+    for (const h of entry.col.heads) {
+      pushShiftedBBox(out, h.glyph.bbox, entry.x, id);
+      if (h.parentheses) {
+        pushShiftedBBox(out, h.parentheses[0].bbox, entry.x, id);
+        pushShiftedBBox(out, h.parentheses[1].bbox, entry.x, id);
+      }
+    }
     for (const ll of entry.col.ledgerLines) pushShiftedBBox(out, getItemBBox(ll), entry.x, id);
     for (const acc of entry.col.accidentals) pushShiftedBBox(out, acc.bbox, entry.x, id);
     for (const dot of entry.col.dots) pushShiftedBBox(out, dot.bbox, entry.x, id);

@@ -91,10 +91,11 @@ export interface BezierCurveShape {
       - 最低音（`fromRank === 0`）弧朝下（`dir = -1`）；
       - 内声部中间音（`0 < fromRank < hc - 1`）按上下半区规则 `dir = fromRank >= hc / 2 ? +1 : -1`。
   - 单音符（`heads.length === 1`）保留 `TIE-02` 原符干反向及全音符中线规则不变。
-- **二度簇错位符头外缘清障（`resolveTieHeadEdgeX`，`[VERIFY-BOOK]`）**：
-  - 为避免局部延音线穿过同和弦二度错位邻音符头（`CHORD-01`），`layoutTies` 与跨系统半弧 `layoutCrossSystemTieHalf` 共用 `resolveTieHeadEdgeX(entry, head, side)`：
-    - `side === 'left'`：从 `entry.x + head.glyph.bbox.maxX` 起，扫掠同柱所有 `Math.abs(h.staffStep - head.staffStep) <= 1` 的邻音符头取 `max(..., entry.x + h.glyph.bbox.maxX)`，并越过同高度行附点（`Math.abs(d.y - head.y) <= 0.6`）取 `max(..., entry.x + d.bbox.maxX)`；
-    - `side === 'right'`：从 `entry.x + head.glyph.bbox.minX` 起，扫掠同柱所有 `Math.abs(h.staffStep - head.staffStep) <= 1` 的邻音符头取 `min(..., entry.x + h.glyph.bbox.minX)`。
+- **二度簇错位与括弧音符外缘清障（`resolveTieHeadEdgeX`，`[VERIFY-BOOK]`）**：
+  - 为避免局部延音线穿过同和弦二度错位邻音符头（`CHORD-01`）或括弧音符装饰字形（`PAR-01`），`layoutTies` 与跨系统半弧 `layoutCrossSystemTieHalf` 共用 `resolveTieHeadEdgeX(entry, head, side)`：
+    - `side === 'left'`：从 `entry.x + head.glyph.bbox.maxX` 起，扫掠同柱所有 `Math.abs(h.staffStep - head.staffStep) <= 1` 的邻音符头及对应 `h.parentheses`（若有）外侧右缘 `max(..., entry.x + h.glyph.bbox.maxX, entry.x + parenRight.bbox.maxX)`，并越过同高度行附点（`Math.abs(d.y - head.y) <= 0.6`）取 `max(..., entry.x + d.bbox.maxX)`；
+    - `side === 'right'`：从 `entry.x + head.glyph.bbox.minX` 起，扫掠同柱所有 `Math.abs(h.staffStep - head.staffStep) <= 1` 的邻音符头及对应 `h.parentheses`（若有）外侧左缘 `min(..., entry.x + h.glyph.bbox.minX, entry.x + parenLeft.bbox.minX)`。
+  - **受装饰延音端点的间距预留（`PAR-01`）**：当延音线起止端点带有 `parentheses`（含跨系统拆分半弧与短跨度相邻延音）时，同步在水平间距求解中为其预留净空，避免短延音线穿过 `noteheadParenthesisLeft` / `noteheadParenthesisRight`。
 - **试听分离（`AUD-01`）**：
   - `buildPlaybackTimeline` 仅合并存在 `TieLinkIR` 的音高时值，同和弦其余未延音音高各自独立起音且 `visualSpans` 保持原各拍事件高亮区间不变。
 - **可测不变量（Invariants）**：
@@ -140,8 +141,8 @@ export interface BezierCurveShape {
 - **出处**：Gould *Behind Bars* p. 113–118；`SYS-04`、`POLY-02`。
 - **定义**：
   1. **全列非豁免障碍物完备收集（`collectColumnSlurObstacles`）**：
-     - 除符头、加线、未成杠符干与倚音外，同步收集同列 `accidentals`、`dots`、`unBeamedFlag`、`restGlyph` 与 `breathGlyph` 的实际 `bbox`（全部附带宿主 `eventId`）；
-     - 所有 `beamedStems` 线段障碍亦附带 `eventId: s.sourceId`，且仅当 `exemptId && s.sourceId === exemptId` 时豁免，确保复调对位声部的符干、变音记号、附点、符尾、休止符与呼吸记号在弧线扫掠路径内永不被误豁免。
+     - 除符头、加线、未成杠符干与倚音外，同步收集同列 `head.parentheses`（`PAR-01` `noteheadParenthesis` 包围盒）、`accidentals`、`dots`、`unBeamedFlag`、`restGlyph` 与 `breathGlyph` 的实际 `bbox`（全部附带宿主 `eventId`）；短倚音自动圆滑线（`GRC-04`）同样将 `noteheadParenthesis` 包围盒纳入中间障碍清障；
+     - 所有 `beamedStems` 线段障碍亦附带 `eventId: s.sourceId`，且仅当 `exemptId && s.sourceId === exemptId` 时豁免，确保复调对位声部的符干、括弧音符、变音记号、附点、符尾、休止符与呼吸记号在弧线扫掠路径内永不被误豁免。
   2. **声部过滤混合朝向方向判定（`computeSlurDirection` & `layoutSlurs`）**：
      - 当圆滑线起止柱带有 `event.voiceId` 或复调 `stemRole`（`'up' | 'down'`）时，在计算 `forcedRole` 与 `noteDirs` 前严格过滤跨度柱列，仅保留与起/止端同声部（`col.event.voiceId === anchorVoiceId`）的柱序列；
      - 跨系统断行时 `systems.ts` 同样先按 `f.col.event.voiceId` 过滤 `spannedCols` 再调用 `computeSlurDirection`，保证交错拍位的 `v1`（`stemRole: 'up'` -> `dir = +1`）与 `v2`（`stemRole: 'down'` -> `dir = -1`）绝不因夹杂对位声部柱而发生弧向反转。

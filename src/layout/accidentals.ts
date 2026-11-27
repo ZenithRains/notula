@@ -196,10 +196,13 @@ export function layoutChordAccidentals(
   const vPad = ACCIDENTAL_CONSTANTS.verticalPad * scale;
   const pGap = ACCIDENTAL_CONSTANTS.parenGap * scale;
 
-  // Obstacles: all positioned noteheads + ledger line rectangles
+  // Obstacles: all positioned noteheads + parentheses + ledger line rectangles
   const obstacles: ObstacleRect[] = [];
   for (const h of heads) {
     obstacles.push(h.glyph.bbox);
+    if (h.parentheses) {
+      obstacles.push(h.parentheses[0].bbox, h.parentheses[1].bbox);
+    }
   }
   for (const ll of ledgerLines) {
     const halfT = ll.thickness / 2;

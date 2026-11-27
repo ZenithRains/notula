@@ -19,6 +19,7 @@ export type GlyphRole =
   | 'keyAccidental'
   | 'timeSig'
   | 'notehead'
+  | 'noteheadParenthesis'
   | 'flag'
   | 'rest'
   | 'accidental'
@@ -192,6 +193,7 @@ export interface PositionedHead {
   readonly dx: number;
   readonly y: number;
   readonly glyph: GlyphBox;
+  readonly parentheses?: readonly [GlyphBox, GlyphBox];
 }
 
 export interface BelowLabelSpec {
@@ -247,6 +249,7 @@ export interface ColumnLayout {
     readonly x: number;
     readonly minY: number;
     readonly maxY: number;
+    readonly parenMinY?: number;
     readonly color?: string;
     readonly highlightTag?: string;
   };

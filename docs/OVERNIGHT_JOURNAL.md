@@ -512,3 +512,22 @@
   - `dist-lib` 闭包体积：`audio: 33,591 B gz`（<= 35,840 B）、`integrations: 94,177 B gz`（<= 97,280 B，余 **3,103 B**）、`index: 103,521 B gz`（<= 107,520 B，余 **3,999 B**）、`all JS: 103,705 B gz`（<= 112,640 B，余 **8,935 B**），`sourcemaps with ../src/: 3/5`，`runtime deps: []`；`dist-obsidian/main.js: 303,464 B`。
 - **真机浏览器实拍（`http://localhost:5179`，`1440×1200`，`fcf46feb`）**：
   - Preset 29（`Wrap 52 sp` 2 系统，`0 issues`、`0` 控制台错误）：`10` 条 `rect.notula-analysisBracket` 与 `3` 枚居中 `text.notula-analysisBracketLabel`（`Motiv a`、`HC`、`PAC` 各 `1` 枚）；System 1 首段左钩 + 中点居中 `Motiv a`（误差 `< 0.001 px`），System 2 续行无左钩且右钩精确落在 `c''4`；下方 `HC` 与 `PAC` 清晰位于 `ii`/`V7`/`I` 与 `Ped.`/`*` 之下，Font 与 Standalone Paths（`0` `text.notula-glyph`、`52` 枚 Bravura `<path>`）均零碰撞。截图存档于 `browser_evidence/fcf46feb-1b98-475d-9179-a47fee917436/final_step_16.png`，Vite 守护进程已关闭。
+
+---
+
+## Cycle 23 — 2026-11-27 20:51 CST (Sprint 2: 括弧音符与编辑/暗示音 `PAR-01` [123 字形] + Preset 30)
+
+- **Cycle 23 焦点（Antigravity × Codex 共识）**：
+  - **`PAR-01` 括弧音符（Parenthesized / Editorial Noteheads：`\parenthesize`）**：提取 Bravura 1.482 官方 `noteheadParenthesisLeft`（`U+E0F5`）与 `noteheadParenthesisRight`（`U+E0F6`）至 **`123` glyphs**（`max BBox error = 0.0000 sp`），在不引入运行期依赖与音高时序变化的前提下，完整支持单音、和弦指定音、倚音缩放、提示变音 `(?)`、二度避让、同音复调合并/分离、延音线与圆滑线跨括弧连接、Standalone `<path>`/`data-event-id` 同步高亮与 Web Audio 100% 音频中立。
+- **核心改动**：
+  - 官方 SMuFL 提取（`scripts/extract-smufl-metrics.mjs`, `spec/smufl-mvp-metrics.json`, `src/metrics/*`, `tests/standalone-svg.test.ts`）：新增 `noteheadParenthesisLeft`/`Right` 至 **123** 个官方字形并锁定增量字节验证。
+  - DSL & IR（`src/dsl/ast.ts`, `src/dsl/parser.ts`, `src/ir/types.ts`, `src/ir/analyze.ts`）：在 `Note` 与 `ChordPitch` 前增加前缀 `Paren ::= "\parenthesize"`（不进入后缀表，连续前缀报 `PARSE_DUPLICATE_PARENTHESIZE` 告警，后接非音高 token 或 EOF 整体报 `PARSE_EXPECTED_PARENTHESIZED_PITCH` 并安全恢复）；在 `AstPitch`/`PitchIR` 增加 `parenthesized?: true`（在 `dedupChordPitches` 执行 OR 合并，主机音与倚音共用）。
+  - 共享括弧排版、全链路清障与复调协调（`src/layout/types.ts`, `stems-chords.ts`, `grace.ts`, `accidentals.ts`, `polyphony.ts`, `ties-slurs.ts`, `systems.ts`, `src/svg/emitter.ts`）：新增 `GlyphRole` `'noteheadParenthesis'`（纳入 `PLAYBACK_OWNED_GLYPH_ROLES`）与共享 `layoutNoteheadParentheses`（先结算符头二度错位、符干/符尾、加线再自低向高、先左后右单调外推 `opticalGap = 0.12 * scale`；孤立黑符头精确区间 `[-0.556, -0.120]` 与 `[1.300, 1.736] sp`）；将括弧墨迹传入变音记号、琶音、附点（右推 `+0.45 * scale`）、列宽/DP 断行、同音合并（仅相等标志合并并传递共享 `sourceIds` 供双向音符线、跨声部避让与 `v2` 连线锚点使用）、休止符防碰撞、以及延音线/圆滑线/短倚音圆滑线外缘避让。
+  - 规范、Preset 30 与文档（`spec/01`, `spec/03`, `spec/07`, `spec/REVIEW_CHECKLIST.md`, `playground/main.ts`, `README.md`, `ROADMAP.md`）：补全 `PAR-01`（唯一主规则 ID 升至 `107`）、`## 30. Cycle 23 收敛不变量`，新增 **Preset 30 (`30. Editorial Noteheads (\parenthesize)`)** 展示括弧音、警示变音 `(?)`、蓝高亮相配 `@primary` 琶音、跨行延音线与高加线和弦 `c'''`。
+- **Codex Diff 对抗式审查与闭环修复（`task-7424`）**：
+  - 核实 SMuFL 123 字形脚本可逐字节复现；发现并修复 2 项真实几何缺陷与测试 `Object.hasOwn` 清理：① 复调同音合并后 `v2` 移除了 `parentheses` 导致下声部延音线及短跨度预留穿入共享括弧（已在 `polyphony.ts` 为合并后 `v2` 保留共享括号包络供 `ties-slurs.ts` / `systems.ts` 测距，且保持 `systems.ts:2393` 仅渲染一份）；② 目标和弦隔度括弧（如 `<d''~ \parenthesize c''>8 <d'' \parenthesize f''>8`）超出 `|ΔstaffStep| <= 1` 被漏扫导致连线刺入（已在 `resolveTieHeadEdgeX` 对 `h.parentheses` 增加垂直墨迹重叠检查）；同步将测试中 `Object.hasOwn` 切换为 `hasOwn` / `Reflect.get`。
+- **全门禁实测验证（全部修复后）**：
+  - `npm run typecheck && npm run build && npm run build:lib && npm run build:obsidian && npm test` 全绿：**`35/35` 测试文件、`311/311` 单测全通过**（含新增 `tests/parenthesize.test.ts` 7 项与 `tests/audio-timeline.test.ts` 音频等价性测试）；`src/` `Object.hasOwn` `0` 命中；`spec/*.md` 唯一主规则 ID **`107`** 条无重复。
+  - `dist-lib` 闭包体积：`audio: 33,826 B gz`（<= 35,840 B）、`integrations: 96,103 B gz`（<= 97,280 B，余 **1,177 B**）、`index: 105,445 B gz`（<= 107,520 B，余 **2,075 B**）、`all JS: 105,629 B gz`（<= 112,640 B，余 **7,011 B**），`sourcemaps with ../src/: 3/5`，`runtime deps: []`；`dist-obsidian/main.js: 310,130 B`。
+- **真机浏览器实拍（`http://localhost:5179`，`7655d77d`）**：
+  - 核验 `Bravura 1.482 (123 glyphs)`、Preset 30（`Wrap 52 sp` 2 系统，`0 issues`、`0` 控制台错误）：`10` 枚 `.notula-noteheadParenthesis`（5 组完整括弧，其中 `<e'' \parenthesize f''@primary>` 双括弧继承 `#2563eb` 高亮），`des''?4.` 与 `(♭)` 及附点、琶音箭头、跨行延音线及 `c'''` 加线全数零碰撞；Standalone Paths（`0` `text.notula-glyph`、`10` 枚带 `data-event-id` 的 `noteheadParenthesis*` `<path>`）渲染清晰。截图存档于 `browser_evidence/7655d77d-3402-4d6e-9c3f-05ce330047a2/final_step_28.png`，Vite 守护进程已关闭。

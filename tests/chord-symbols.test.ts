@@ -233,7 +233,7 @@ describe('CHORD-SYM-01: Lead-Sheet & Slash Chord Symbols (\\ch / ^\\ch)', () => 
     const chGroups = groupChordBoxes(topClearanceRes.layout.items);
     expect(chGroups[2]!.maxX).toBeLessThan(endBar.x1);
 
-    const origHasOwn = Object.hasOwn;
+    const origHasOwn = Reflect.get(Object, 'hasOwn');
     try {
       Object.defineProperty(Object, 'hasOwn', { value: undefined, configurable: true });
       expect(() => renderToString('c\'4\\ch "F#7"', { mode: 'compact', standalone: true })).not.toThrow();

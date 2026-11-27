@@ -25,6 +25,7 @@
 | `DOT-01` | `spec/03-stems-chords-dots.md` | `dotStartX = rightEdge + 0.45 sp`；双附点步进 `+0.35 sp` 间隙 | 独立朝上 8 分符尾是否让附点避开符尾或收进符尾下方 | Gould p. 33–35 |
 | `REST-01` | `spec/03-stems-chords-dots.md` | 休止符附点固定 `y = +0.5 sp`，水平 `+0.4 sp` | 四分/八分/十六分休止符右轮廓不同，固定 `+0.4 sp` 是否会碰 32 分休止符顶部 | Gould p. 160 |
 | `REST-02` | `spec/03-stems-chords-dots.md` | `\measureRest` 居中 `restWhole`（`y = +1.0`），DP 预留最小小节内跨度并按最终边界中点对齐（含 `:|` 圆点与 `Compact` 虚拟右界） | 极窄小节带长标注或渐强线时最小撑宽余量 | Gould p. 160–163 |
+| `PAR-01` | `spec/03-stems-chords-dots.md` | `opticalGap = 0.12 * scale`（`noteheadParenthesisLeft`/`Right`），低到高左先右后单调外推、附点 `+0.45 sp`、延音线外缘锚定、跨声部避让与同度双标合并 | 密集二度簇、全音符或倚音（`0.65`）旁与强升号/附点并列时的括弧贴紧度 | Gould p. 82–83, 128 |
 | `ACC-01` | `spec/04-accidentals.md` | `accidentalToNoteGap = 0.28 sp` | 单升号/双升号/重降号视觉中心不同，统一外框间距与传统光学微调差异 | Gould p. 79–80 / Ross p. 131 |
 | `ACC-02` | `spec/04-accidentals.md` | `accVerticalPad = 0.15 sp` + BBox 判定 | 升号或还原号垂直过紧时可能引发视觉错觉 | Gould p. 80–81 |
 | `ACC-03` | `spec/04-accidentals.md` | `accColumnGap = 0.18 sp`，外缘向内交替列分配 | 3 个以上复杂音程（如减七和弦、四音密集簇）列顺序的传统习惯特例 | Gould p. 80–82 / Read p. 135 |
@@ -496,3 +497,20 @@ Cycle 22 聚焦带标签水平曲式与动机分析方括号（`BRK-01`：`\brac
    - `solveSystemMeasures` 与 DP 断行前预留可用宽度：`max(1.2, labelWidth + 0.60) sp`（起始系统，`labelFontSizeSp = 1.0 sp`，`estimateTextWidthSp` 已针对 non-BMP Emoji `1.30` / BMP 符号 `1.10` 校准）与 `1.2 sp`（续行片段）。
    - 碰撞后锚定首尾真实符头边界（仅当片段窄于 `1.2 sp` 时微调至 `1.2 sp`，真端钩绝不因长标签偏移离开目标音符）；采用 `thinBarlineThickness = 0.16 sp` 绘制 `LineShape`（`role: 'analysisBracket'`），真实端绘制 `0.65 sp` 向内折钩，跨系统接缝内缩 `0.20 sp + t/2` 且中段续行不画端钩（`0` hooks）；系统级清障避让全部分谱及大谱表元素保持 `>= 0.40 sp` 净空。
    - 标签在首段横轨精确中点 `(railX0 + railX1) / 2` 处对齐并夹紧在首系统可用区间内（`TextBox.role = 'analysisBracketLabel'`、`fontSizeSp = 1.0 sp`、轨-标净距 `>= 0.25 sp`），更新系统/全局边界并支持 `standalone: true` SVG / HAST 与 Playground Preset 29。
+
+---
+
+## 30. Cycle 23 收敛不变量（PAR-01）
+
+Cycle 23 聚焦括弧音符与编辑/暗示音（`PAR-01`：`\parenthesize`）从 DSL 前缀语法、Music IR、Bravura `123` 字形纯 `sp` 布局、弧线/附点/复调清障到 Standalone SVG 溯源与 Playground Preset 30 的全链路闭环，核心收敛不变量如下：
+
+1. **前置语法、错误恢复、IR 透传与音频中立（`DSL-01`、`DSL-02`、`IR-04`、`PAR-01`）**：
+   - `\parenthesize` 严格作为音高前置修饰（`Note ::= Paren? Pitch ...`、`ChordPitch ::= Paren? Pitch ...`），不在后缀表中，支持宿主音、和弦内单音与 `\grace` / `\acciaccatura` 内部音高；连续重复前缀触发告警 `PARSE_DUPLICATE_PARENTHESIZE` 并保持 `parenthesized: true`，未紧接音高（如 `r`/`s`/`<`/`>`/`}`/`\\`/EOF）则发出单一错误 `PARSE_EXPECTED_PARENTHESIZED_PITCH`（span 覆盖前缀序列）并在恢复 token 处无吞并继续。
+   - `PitchIR.parenthesized?: true` 原样透传至宿主音与倚音，和弦内重复音去重按逻辑或合并 `parenthesized`，且严格保持变音状态机、`?` 提示变音、延音/圆滑线链接与 `buildPlaybackTimeline` 100% 音频中立。
+2. **Bravura 1.482 `123` 字形、单调外推与跨模块清障（`PAR-01`、`DOT-01`、`POLY-03`）**：
+   - `spec/smufl-mvp-metrics.json`（`glyphCount = 123`）锁定 `noteheadParenthesisLeft`（`U+E0F5`，SW `[0, -0.724]`，NE `[0.436, 0.724]`，`adv = 0.292`）与 `noteheadParenthesisRight`（`U+E0F6`，SW `[-0.144, -0.724]`，NE `[0.292, 0.724]`，`adv = 0.292`）。
+   - 共享 `layoutNoteheadParentheses`（`stems-chords.ts` 与 `grace.ts` 共用）在裸符头、二度错位、符干、符尾/成杠清障段与加线完成后，按低到高、左先右后以 `opticalGap = 0.12 * scale` 执行单调外推不动点求解（孤立黑符头精确落于 `[-0.556, -0.120]` 与 `[1.300, 1.736] sp`）。
+   - 已定位 `parentheses` 传入变音记号（保持 `?` 括号成组）、琶音（`ARP-02`）、附点（`+0.45 sp` 越过右括弧）、复调碰撞清障（`resolveVoicePairCollision` 及同 `parenthesized` 标志同度合并共享 `sourceIds`）、`leftExtent`/`rightExtent`、Spacing Rods、DP 断行与最终包围盒。
+3. **弧线避让、播放高亮溯源与 Safari 14 兼容（`TIE-03`、`TIE-05`、`SLUR-03`、`SLUR-05`、`AUD-04`）**：
+   - `resolveTieHeadEdgeX` 取受装饰端点外缘墨迹避开 `noteheadParenthesisRight`/`Left` 并为短/跨行受装饰延音线预留水平间距；圆滑线与 `\acciaccatura` 短倚音连线将 `noteheadParenthesis` 包围盒纳入非豁免障碍物。
+   - `GlyphRole = 'noteheadParenthesis'` 加入 `PLAYBACK_OWNED_GLYPH_ROLES`，在 Font 与 Standalone `<defs><path>`/`<use>` 模式下均输出 `data-event-id`（及合并同度 `sourceIds`），保持 Safari 14 `hasOwn` 兼容与 Playground Preset 30（`52 sp` 折为 `2` 行、`0` 诊断）。

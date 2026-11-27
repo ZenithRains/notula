@@ -3,16 +3,96 @@ import { tremoloStrokeCount } from '../ir/analyze.js';
 import type { NoteOrChordEventIR, PitchIR, RestEventIR, VoiceStemRole } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { layoutChordAccidentals } from './accidentals.js';
-import { buildBelowAnnotationLocalItems, resolveHighlightColor } from './annotations.js';
+import { buildBelowAnnotationLocalItems, getItemBBox, resolveHighlightColor } from './annotations.js';
 import { buildLedgerLines, diatonicToStaffStep } from './staff.js';
 import {
   makeGlyphBox,
+  shiftItemX,
   shiftItemY,
+  type BBox,
   type ColumnLayout,
   type GlyphBox,
   type LineShape,
   type PositionedHead,
 } from './types.js';
+
+export const PAREN_CONSTANTS = {
+  opticalGapSp: 0.12,
+} as const;
+
+export function layoutNoteheadParentheses(
+  heads: readonly PositionedHead[],
+  parenthesizedFlags: readonly boolean[],
+  ledgerLines: readonly LineShape[],
+  stemObstacle: BBox | null,
+  flag: GlyphBox | null,
+  metrics: SmuflMetrics,
+  scale = 1
+): PositionedHead[] {
+  if (!parenthesizedFlags.some(Boolean)) return [...heads];
+  const g = PAREN_CONSTANTS.opticalGapSp * scale;
+  const lm = metrics.glyphs.noteheadParenthesisLeft;
+  const rm = metrics.glyphs.noteheadParenthesisRight;
+
+  const baseObs: BBox[] = heads.map((h) => h.glyph.bbox);
+  for (const ll of ledgerLines) baseObs.push(getItemBBox(ll));
+  if (stemObstacle) baseObs.push(stemObstacle);
+  if (flag) baseObs.push(flag.bbox);
+
+  const placedParens: BBox[] = [];
+  const sweepParen = (
+    gName: 'noteheadParenthesisLeft' | 'noteheadParenthesisRight',
+    initX: number,
+    head: PositionedHead,
+    isLeft: boolean
+  ): GlyphBox => {
+    let cur = makeGlyphBox(
+      gName,
+      initX,
+      head.y,
+      'noteheadParenthesis',
+      metrics,
+      scale,
+      head.glyph.sourceId,
+      head.glyph.color,
+      head.glyph.highlightTag
+    );
+    if (head.glyph.sourceIds) cur = { ...cur, sourceIds: head.glyph.sourceIds };
+    const maxIter = baseObs.length + placedParens.length + 2;
+    for (let iter = 0; iter < maxIter; iter++) {
+      let shift = 0;
+      const checkObs = (obs: BBox): void => {
+        if (cur.bbox.maxY <= obs.minY || cur.bbox.minY >= obs.maxY) return;
+        if (cur.bbox.maxX <= obs.minX - g + 1e-9 || cur.bbox.minX >= obs.maxX + g - 1e-9) return;
+        const delta = isLeft ? obs.minX - g - cur.bbox.maxX : obs.maxX + g - cur.bbox.minX;
+        if (isLeft ? delta < shift : delta > shift) shift = delta;
+      };
+      for (const obs of baseObs) checkObs(obs);
+      for (const obs of placedParens) checkObs(obs);
+      if (Math.abs(shift) <= 1e-9) break;
+      cur = shiftItemX(cur, shift);
+    }
+    placedParens.push(cur.bbox);
+    return cur;
+  };
+
+  return heads.map((h, i) => {
+    if (!parenthesizedFlags[i]) return h;
+    const left = sweepParen(
+      'noteheadParenthesisLeft',
+      h.glyph.bbox.minX - g - scale * lm.bBoxNE[0],
+      h,
+      true
+    );
+    const right = sweepParen(
+      'noteheadParenthesisRight',
+      h.glyph.bbox.maxX + g - scale * rm.bBoxSW[0],
+      h,
+      false
+    );
+    return { ...h, parentheses: [left, right] as const };
+  });
+}
 
 export const ARPEGGIO_CONSTANTS = {
   scale: 1.0,
@@ -298,104 +378,14 @@ export function layoutNoteColumn(
       : undefined;
   const sharedColor = resolveHighlightColor(sharedTag, palette);
 
-  // STAFF-06: Ledger lines after displacement
+  // STAFF-06: Ledger lines after displacement (using bare heads)
   const ledgerLines = buildLedgerLines(heads, metrics, sharedColor, sharedTag, event.id);
 
-  // ACC-01..03: Accidentals clearing noteheads AND ledger lines
-  const accidentals = layoutChordAccidentals(
-    sortedNotes,
-    heads,
-    ledgerLines,
-    metrics,
-    event.id,
-    1,
-    palette
-  );
-
-  // ARP-02: Vertical arpeggio wave (with optional up/down arrow) clearing noteheads, ledgers & accidentals
-  const arpeggios: GlyphBox[] = [];
-  if (event.arpeggio && heads.length >= 2) {
-    const scale = ARPEGGIO_CONSTANTS.scale;
-    const botY = heads[0]!.y;
-    const topY = heads[heads.length - 1]!.y;
-    const spanMinY = botY - ARPEGGIO_CONSTANTS.verticalOverhang;
-    const spanMaxY = topY + ARPEGGIO_CONSTANTS.verticalOverhang;
-    const targetSpan = spanMaxY - spanMinY;
-    const overlapMinY = spanMinY - 0.1;
-    const overlapMaxY = spanMaxY + 0.1;
-
-    let obsLeftX = Infinity;
-    const considerObs = (minX: number, minY: number, maxY: number): void => {
-      if (maxY >= overlapMinY && minY <= overlapMaxY) {
-        obsLeftX = Math.min(obsLeftX, minX);
-      }
-    };
-    for (const h of heads) considerObs(h.glyph.bbox.minX, h.glyph.bbox.minY, h.glyph.bbox.maxY);
-    for (const ll of ledgerLines) {
-      const ht = ll.thickness / 2;
-      considerObs(Math.min(ll.x1, ll.x2), Math.min(ll.y1, ll.y2) - ht, Math.max(ll.y1, ll.y2) + ht);
-    }
-    for (const acc of accidentals) considerObs(acc.bbox.minX, acc.bbox.minY, acc.bbox.maxY);
-    if (!Number.isFinite(obsLeftX)) obsLeftX = heads[0]!.glyph.bbox.minX;
-
-    const waveMaxX = obsLeftX - ARPEGGIO_CONSTANTS.toObstacleGap;
-    const gmUp = metrics.glyphs.wiggleArpeggiatoUp;
-    const repeatW = (gmUp.anchors?.repeatOffset?.[0] ?? gmUp.advanceWidth) * scale;
-    const midY = (botY + topY) / 2;
-    const segments: Array<{ glyphName: SmuflGlyphName; gy: number }> = [];
-
-    if (event.arpeggio === 'normal') {
-      const nW = Math.max(2, Math.ceil(targetSpan / repeatW));
-      const y0 = midY - (nW * repeatW) / 2;
-      for (let k = 0; k < nW; k++) {
-        segments.push({ glyphName: 'wiggleArpeggiatoUp', gy: y0 + k * repeatW });
-      }
-    } else if (event.arpeggio === 'up') {
-      const arrowLen = metrics.glyphs.wiggleArpeggiatoUpArrow.bBoxNE[0] * scale;
-      const nW = Math.max(0, Math.ceil((targetSpan - arrowLen) / repeatW));
-      const y0 = midY - (nW * repeatW + arrowLen) / 2;
-      for (let k = 0; k < nW; k++) {
-        segments.push({ glyphName: 'wiggleArpeggiatoUp', gy: y0 + k * repeatW });
-      }
-      segments.push({ glyphName: 'wiggleArpeggiatoUpArrow', gy: y0 + nW * repeatW });
-    } else {
-      const gmDownArrow = metrics.glyphs.wiggleArpeggiatoDownArrow;
-      const arrowAdv = (gmDownArrow.anchors?.repeatOffset?.[0] ?? gmDownArrow.advanceWidth) * scale;
-      const nW = Math.max(0, Math.ceil((targetSpan - arrowAdv) / repeatW));
-      const y0 = midY - (arrowAdv + nW * repeatW) / 2;
-      segments.push({ glyphName: 'wiggleArpeggiatoDownArrow', gy: y0 });
-      for (let k = 0; k < nW; k++) {
-        segments.push({ glyphName: 'wiggleArpeggiatoDown', gy: y0 + arrowAdv + k * repeatW });
-      }
-    }
-
-    const maxRightOverhang = Math.max(
-      0,
-      ...segments.map((seg) => -metrics.glyphs[seg.glyphName].bBoxSW[1] * scale)
-    );
-    const originX = waveMaxX - maxRightOverhang;
-    for (const seg of segments) {
-      arpeggios.push(
-        makeGlyphBox(
-          seg.glyphName,
-          originX,
-          seg.gy,
-          'arpeggio',
-          metrics,
-          scale,
-          event.id,
-          sharedColor,
-          sharedTag,
-          -90
-        )
-      );
-    }
-  }
-
-  // Stem & Flag (un-beamed)
+  // Stem & Flag (un-beamed) using bare heads
   let stemCenterXRel: number | null = null;
   let unBeamedStem: LineShape | null = null;
   let unBeamedFlag: GlyphBox | null = null;
+  let stemRayObstacle: BBox | null = null;
   const anchors: Array<{ x: number; y: number; label: string }> = [];
 
   if (stemDir !== null) {
@@ -411,16 +401,16 @@ export function layoutNoteColumn(
 
     const minY = heads[0]!.y;
     const maxY = heads[heads.length - 1]!.y;
+    const startY = stemDir === 'up' ? minY + upAnchor[1] : maxY + downAnchor[1];
     anchors.push({
       x: stemDir === 'up' ? upAnchor[0] : downAnchor[0],
-      y: stemDir === 'up' ? minY + upAnchor[1] : maxY + downAnchor[1],
+      y: startY,
       label: stemDir === 'up' ? 'stemUpSE' : 'stemDownNW',
     });
 
     if (!isBeamed) {
       const nominalLen = event.baseDen === 32 ? 4.25 : 3.5;
-      const startY = stemDir === 'up' ? minY + upAnchor[1] : maxY + downAnchor[1];
-      let nominalEndY =
+      const nominalEndY =
         stemDir === 'up'
           ? Math.max(0, maxY + nominalLen)
           : Math.min(0, minY - nominalLen);
@@ -471,6 +461,13 @@ export function layoutNoteColumn(
         color: sharedColor,
         highlightTag: sharedTag,
         sourceId: event.id,
+      };
+    } else {
+      stemRayObstacle = {
+        minX: stemCenterXRel - stemThickness / 2,
+        maxX: stemCenterXRel + stemThickness / 2,
+        minY: stemDir === 'up' ? startY : -Infinity,
+        maxY: stemDir === 'up' ? Infinity : startY,
       };
     }
   }
@@ -556,12 +553,122 @@ export function layoutNoteColumn(
     );
   }
 
+  // PAR-01: Parenthesized noteheads after bare heads, stems/rays, flags, and ledger lines
+  const headsWithParens = layoutNoteheadParentheses(
+    heads,
+    sortedNotes.map((n) => Boolean(n.pitch.parenthesized)),
+    ledgerLines,
+    unBeamedStem ? getItemBBox(unBeamedStem) : stemRayObstacle,
+    unBeamedFlag,
+    metrics,
+    1
+  );
+
+  // ACC-01..03: Accidentals clearing noteheads, parentheses, AND ledger lines
+  const accidentals = layoutChordAccidentals(
+    sortedNotes,
+    headsWithParens,
+    ledgerLines,
+    metrics,
+    event.id,
+    1,
+    palette
+  );
+
+  // ARP-02: Vertical arpeggio wave (with optional up/down arrow) clearing noteheads, parentheses, ledgers & accidentals
+  const arpeggios: GlyphBox[] = [];
+  if (event.arpeggio && headsWithParens.length >= 2) {
+    const scale = ARPEGGIO_CONSTANTS.scale;
+    const botY = headsWithParens[0]!.y;
+    const topY = headsWithParens[headsWithParens.length - 1]!.y;
+    const spanMinY = botY - ARPEGGIO_CONSTANTS.verticalOverhang;
+    const spanMaxY = topY + ARPEGGIO_CONSTANTS.verticalOverhang;
+    const targetSpan = spanMaxY - spanMinY;
+    const overlapMinY = spanMinY - 0.1;
+    const overlapMaxY = spanMaxY + 0.1;
+
+    let obsLeftX = Infinity;
+    const considerObs = (minX: number, minY: number, maxY: number): void => {
+      if (maxY >= overlapMinY && minY <= overlapMaxY) {
+        obsLeftX = Math.min(obsLeftX, minX);
+      }
+    };
+    for (const h of headsWithParens) {
+      considerObs(h.glyph.bbox.minX, h.glyph.bbox.minY, h.glyph.bbox.maxY);
+      if (h.parentheses) {
+        for (const p of h.parentheses) considerObs(p.bbox.minX, p.bbox.minY, p.bbox.maxY);
+      }
+    }
+    for (const ll of ledgerLines) {
+      const ht = ll.thickness / 2;
+      considerObs(Math.min(ll.x1, ll.x2), Math.min(ll.y1, ll.y2) - ht, Math.max(ll.y1, ll.y2) + ht);
+    }
+    for (const acc of accidentals) considerObs(acc.bbox.minX, acc.bbox.minY, acc.bbox.maxY);
+    if (!Number.isFinite(obsLeftX)) obsLeftX = headsWithParens[0]!.glyph.bbox.minX;
+
+    const waveMaxX = obsLeftX - ARPEGGIO_CONSTANTS.toObstacleGap;
+    const gmUp = metrics.glyphs.wiggleArpeggiatoUp;
+    const repeatW = (gmUp.anchors?.repeatOffset?.[0] ?? gmUp.advanceWidth) * scale;
+    const midY = (botY + topY) / 2;
+    const segments: Array<{ glyphName: SmuflGlyphName; gy: number }> = [];
+
+    if (event.arpeggio === 'normal') {
+      const nW = Math.max(2, Math.ceil(targetSpan / repeatW));
+      const y0 = midY - (nW * repeatW) / 2;
+      for (let k = 0; k < nW; k++) {
+        segments.push({ glyphName: 'wiggleArpeggiatoUp', gy: y0 + k * repeatW });
+      }
+    } else if (event.arpeggio === 'up') {
+      const arrowLen = metrics.glyphs.wiggleArpeggiatoUpArrow.bBoxNE[0] * scale;
+      const nW = Math.max(0, Math.ceil((targetSpan - arrowLen) / repeatW));
+      const y0 = midY - (nW * repeatW + arrowLen) / 2;
+      for (let k = 0; k < nW; k++) {
+        segments.push({ glyphName: 'wiggleArpeggiatoUp', gy: y0 + k * repeatW });
+      }
+      segments.push({ glyphName: 'wiggleArpeggiatoUpArrow', gy: y0 + nW * repeatW });
+    } else {
+      const gmDownArrow = metrics.glyphs.wiggleArpeggiatoDownArrow;
+      const arrowAdv = (gmDownArrow.anchors?.repeatOffset?.[0] ?? gmDownArrow.advanceWidth) * scale;
+      const nW = Math.max(0, Math.ceil((targetSpan - arrowAdv) / repeatW));
+      const y0 = midY - (arrowAdv + nW * repeatW) / 2;
+      segments.push({ glyphName: 'wiggleArpeggiatoDownArrow', gy: y0 });
+      for (let k = 0; k < nW; k++) {
+        segments.push({ glyphName: 'wiggleArpeggiatoDown', gy: y0 + arrowAdv + k * repeatW });
+      }
+    }
+
+    const maxRightOverhang = Math.max(
+      0,
+      ...segments.map((seg) => -metrics.glyphs[seg.glyphName].bBoxSW[1] * scale)
+    );
+    const originX = waveMaxX - maxRightOverhang;
+    for (const seg of segments) {
+      arpeggios.push(
+        makeGlyphBox(
+          seg.glyphName,
+          originX,
+          seg.gy,
+          'arpeggio',
+          metrics,
+          scale,
+          event.id,
+          sharedColor,
+          sharedTag,
+          -90
+        )
+      );
+    }
+  }
+
   // DOT-01: Augmentation dots (inherit pitch color when matched)
   const dots: GlyphBox[] = [];
   if (event.dots > 0) {
     let maxRightInk = -Infinity;
-    for (const h of heads) {
+    for (const h of headsWithParens) {
       maxRightInk = Math.max(maxRightInk, h.glyph.bbox.maxX);
+      if (h.parentheses) {
+        maxRightInk = Math.max(maxRightInk, h.parentheses[0].bbox.maxX, h.parentheses[1].bbox.maxX);
+      }
     }
     if (unBeamedFlag) {
       maxRightInk = Math.max(maxRightInk, unBeamedFlag.bbox.maxX);
@@ -593,7 +700,13 @@ export function layoutNoteColumn(
     leftExtent = Math.min(leftExtent, a);
     rightExtent = Math.max(rightExtent, b);
   };
-  for (const h of heads) ext(h.glyph.bbox.minX, h.glyph.bbox.maxX);
+  for (const h of headsWithParens) {
+    ext(h.glyph.bbox.minX, h.glyph.bbox.maxX);
+    if (h.parentheses) {
+      ext(h.parentheses[0].bbox.minX, h.parentheses[0].bbox.maxX);
+      ext(h.parentheses[1].bbox.minX, h.parentheses[1].bbox.maxX);
+    }
+  }
   for (const ll of ledgerLines) ext(ll.x1, ll.x2);
   for (const acc of accidentals) ext(acc.bbox.minX, acc.bbox.maxX);
   for (const arp of arpeggios) ext(arp.bbox.minX, arp.bbox.maxX);
@@ -632,7 +745,7 @@ export function layoutNoteColumn(
     isBeamed,
     stemDir,
     stemCenterXRel,
-    heads,
+    heads: headsWithParens,
     ledgerLines,
     accidentals,
     arpeggios,

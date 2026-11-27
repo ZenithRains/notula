@@ -5,11 +5,12 @@ import { layoutChordAccidentals } from './accidentals.js';
 import { collectObstacleBoxes, getItemBBox, resolveHighlightColor } from './annotations.js';
 import { BEAM_CONSTANTS, buildBeamSegmentsFromCounts } from './beaming.js';
 import { diatonicToStaffStep } from './staff.js';
-import { allocateChordDotSteps } from './stems-chords.js';
+import { allocateChordDotSteps, layoutNoteheadParentheses } from './stems-chords.js';
 import { buildVariableBezier, cubicPoint } from './ties-slurs.js';
 import {
   makeGlyphBox,
   shiftItemX,
+  type BBox,
   type BezierCurveShape,
   type ColumnLayout,
   type GlyphBox,
@@ -135,6 +136,7 @@ export interface AcciaccaturaSlurSource {
   readonly x: number;
   readonly minY: number;
   readonly maxY: number;
+  readonly parenMinY?: number;
   readonly color?: string;
   readonly highlightTag?: string;
 }
@@ -239,6 +241,7 @@ export function layoutGracePrefix(
     readonly sharedColor?: string;
     readonly sharedTag?: string;
     readonly lowestHead?: GlyphBox;
+    readonly lowestParenMinY?: number;
   }
 
   const localCols: LocalGraceCol[] = graceEvents.map((ev, colIdx) => {
@@ -285,7 +288,6 @@ export function layoutGracePrefix(
     const { tag: sharedTag, color: sharedColor } = resolveSharedGraceHighlight([ev], palette);
 
     const ledgers = buildScaledLedgers(heads, metrics, ev.id, sharedColor, sharedTag);
-    const accs = layoutChordAccidentals(sorted, heads, ledgers, metrics, ev.id, sc, palette);
 
     const upAnchor = headM.anchors?.stemUpSE ?? [headM.width, 0.168];
     const stemX = upAnchor[0] * sc - stemT / 2;
@@ -350,11 +352,33 @@ export function layoutGracePrefix(
       }
     }
 
-    const colItems: LayoutItem[] = [
-      ...ledgers,
-      ...heads.map((h) => h.glyph),
-      ...accs,
-    ];
+    const stemObstacle: BBox | null = stem
+      ? getItemBBox(stem)
+      : runByCol[colIdx] && ev.baseDen !== 1
+        ? {
+            minX: stemX - stemT / 2,
+            maxX: stemX + stemT / 2,
+            minY: minY + upAnchor[1] * sc,
+            maxY: Infinity,
+          }
+        : null;
+    const headsWithParens = layoutNoteheadParentheses(
+      heads,
+      sorted.map((n) => Boolean(n.pitch.parenthesized)),
+      ledgers,
+      stemObstacle,
+      flag,
+      metrics,
+      sc
+    );
+    const accs = layoutChordAccidentals(sorted, headsWithParens, ledgers, metrics, ev.id, sc, palette);
+
+    const colItems: LayoutItem[] = [...ledgers];
+    for (const h of headsWithParens) {
+      colItems.push(h.glyph);
+      if (h.parentheses) colItems.push(h.parentheses[0], h.parentheses[1]);
+    }
+    colItems.push(...accs);
     if (stem) colItems.push(stem);
     if (flag) colItems.push(flag);
     if (slash) colItems.push(slash);
@@ -362,7 +386,12 @@ export function layoutGracePrefix(
     if (ev.dots > 0) {
       const sortedDesc = [...sorted].sort((a, b) => b.step - a.step);
       let maxRightInk = stem ? stem.x1 + stem.thickness / 2 : -Infinity;
-      for (const h of heads) maxRightInk = Math.max(maxRightInk, h.glyph.bbox.maxX);
+      for (const h of headsWithParens) {
+        maxRightInk = Math.max(maxRightInk, h.glyph.bbox.maxX);
+        if (h.parentheses) {
+          maxRightInk = Math.max(maxRightInk, h.parentheses[0].bbox.maxX, h.parentheses[1].bbox.maxX);
+        }
+      }
 
       const dotSteps = allocateChordDotSteps(sortedDesc.map((n) => n.step));
       const dotM = metrics.glyphs.augmentationDot;
@@ -417,7 +446,8 @@ export function layoutGracePrefix(
       rightExt,
       sharedColor,
       sharedTag,
-      lowestHead: heads[0]?.glyph,
+      lowestHead: headsWithParens[0]?.glyph,
+      lowestParenMinY: headsWithParens[0]?.parentheses?.[0].bbox.minY,
     };
   });
 
@@ -561,6 +591,7 @@ export function layoutGracePrefix(
         x: (minX + maxX) / 2,
         minY: firstCol.lowestHead.bbox.minY,
         maxY: firstCol.lowestHead.bbox.maxY,
+        ...(firstCol.lowestParenMinY !== undefined ? { parenMinY: firstCol.lowestParenMinY } : {}),
         color: firstCol.sharedColor,
         highlightTag: firstCol.sharedTag,
       };
@@ -596,14 +627,20 @@ export function layoutAcciaccaturaSlurs(
   for (const { col, x } of candidates) {
     const src = col.acciaccaturaSlurSource!;
     const hostHead = col.heads[0]!;
-    let p0: Point = { x: x + src.x, y: src.minY - 0.22 };
+    let p0: Point = {
+      x: x + src.x,
+      y: (src.parenMinY !== undefined ? Math.min(src.minY, src.parenMinY) : src.minY) - 0.22,
+    };
     const p3X =
       x +
       (col.stemDir === 'down'
         ? hostHead.glyph.bbox.minX + 0.12
         : (hostHead.glyph.bbox.minX + hostHead.glyph.bbox.maxX) / 2 - 0.10);
     if (p3X - p0.x < 0.25) continue;
-    let p3: Point = { x: p3X, y: hostHead.glyph.bbox.minY - 0.25 };
+    const hostMinY = hostHead.parentheses
+      ? Math.min(hostHead.glyph.bbox.minY, hostHead.parentheses[0].bbox.minY)
+      : hostHead.glyph.bbox.minY;
+    let p3: Point = { x: p3X, y: hostMinY - 0.25 };
 
     const initSpan = Math.hypot(p3.x - p0.x, p3.y - p0.y);
     if (!Number.isFinite(initSpan) || initSpan <= 1e-4) continue;

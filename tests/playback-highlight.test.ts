@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { hasOwn } from '../src/dsl/ast.js';
 import {
   compile,
   renderToHast,
@@ -220,7 +221,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
           el.listeners[ev] = fn;
         },
         getAttribute(name: string) {
-          return Object.hasOwn(el.attrs, name) ? el.attrs[name]! : null;
+          return hasOwn(el.attrs, name) ? el.attrs[name]! : null;
         },
         querySelectorAll(selector: string) {
           if (selector !== '[data-event-id]' || !el.innerHTML) return [];
