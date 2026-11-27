@@ -213,6 +213,11 @@ export type AstStatement =
       readonly span: Span;
     }
   | {
+      readonly kind: 'volta';
+      readonly ending: 0 | 1 | 2;
+      readonly span: Span;
+    }
+  | {
       readonly kind: 'voiceDir';
       readonly dir: 'up' | 'down' | 'neutral';
       readonly span: Span;

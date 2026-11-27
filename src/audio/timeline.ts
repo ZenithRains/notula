@@ -8,6 +8,7 @@ import type {
   NoteOrChordEventIR,
   ScoreIR,
   TempoMarkIR,
+  VoltaRegionIR,
 } from '../ir/types.js';
 
 export interface GainContourPoint {
@@ -70,6 +71,7 @@ interface PlaybackMeasureStep {
   readonly mIdx: number;
   readonly saveOnEntry: boolean;
   readonly restoreOnEntry: boolean;
+  readonly voltaReentry?: boolean;
 }
 
 export function midiToFrequency(midi: number): number {
@@ -79,9 +81,11 @@ export function midiToFrequency(midi: number): number {
 
 function buildMeasureOrder(
   measures: readonly MeasureIR[],
-  expandRepeats: boolean
+  expandRepeats: boolean,
+  voltas?: readonly VoltaRegionIR[],
+  hasInvalidRepeats?: boolean
 ): PlaybackMeasureStep[] {
-  if (!expandRepeats) {
+  if (!expandRepeats || hasInvalidRepeats) {
     const count = Math.min(measures.length, MAX_PLAYBACK_OCCURRENCES);
     return Array.from({ length: count }, (_, i) => ({
       mIdx: i,
@@ -93,27 +97,63 @@ function buildMeasureOrder(
   let repeatStart = 0;
   let savedForRepeatStart: number | null = null;
   let justJumpedBack = false;
+  let justJumpedFromVolta = false;
   const repeated = new Set<number>();
+
+  const voltaByEnd1 = new Map<number, VoltaRegionIR>();
+  const voltaStarts = new Set<number>();
+  if (voltas) {
+    for (const v of voltas) {
+      if (
+        v.repeatStartMeasure >= 0 &&
+        v.repeatStartMeasure < v.ending1Start &&
+        v.ending1Start <= v.ending1End &&
+        v.ending1End + 1 === v.ending2Start &&
+        v.ending2Start <= v.ending2End &&
+        v.ending2End < measures.length
+      ) {
+        voltaByEnd1.set(v.ending1End, v);
+        voltaStarts.add(v.repeatStartMeasure);
+      }
+    }
+  }
+  let activeVoltaPass2: VoltaRegionIR | null = null;
 
   for (let i = 0; i < measures.length; i++) {
     if (steps.length >= MAX_PLAYBACK_OCCURRENCES) break;
     const m = measures[i]!;
-    if (!justJumpedBack && m.openingBarline === '|:') {
+    if (!justJumpedBack && (m.openingBarline === '|:' || (voltaStarts.has(i) && repeatStart !== i))) {
       repeatStart = i;
       savedForRepeatStart = null;
     }
 
     let saveOnEntry = false;
     let restoreOnEntry = false;
+    let voltaReentry = false;
     if (justJumpedBack) {
       restoreOnEntry = true;
+      voltaReentry = justJumpedFromVolta;
       justJumpedBack = false;
+      justJumpedFromVolta = false;
     } else if (i === repeatStart && savedForRepeatStart !== repeatStart) {
       saveOnEntry = true;
       savedForRepeatStart = repeatStart;
     }
 
-    steps.push({ mIdx: i, saveOnEntry, restoreOnEntry });
+    steps.push({ mIdx: i, saveOnEntry, restoreOnEntry, ...(voltaReentry ? { voltaReentry: true } : {}) });
+
+    if (activeVoltaPass2 !== null) {
+      if (i === activeVoltaPass2.ending1Start - 1) {
+        i = activeVoltaPass2.ending2Start - 1;
+        continue;
+      }
+      if (i === activeVoltaPass2.ending2End) {
+        activeVoltaPass2 = null;
+        repeatStart = i + 1;
+        savedForRepeatStart = null;
+        continue;
+      }
+    }
 
     if (m.barline === '|:') {
       repeatStart = i + 1;
@@ -122,8 +162,12 @@ function buildMeasureOrder(
     if ((m.barline === ':|' || m.barline === ':|:') && !repeated.has(i)) {
       repeated.add(i);
       justJumpedBack = true;
-      const jumpTarget = repeatStart;
-      i = jumpTarget - 1;
+      const v = voltaByEnd1.get(i);
+      if (v) {
+        activeVoltaPass2 = v;
+        justJumpedFromVolta = true;
+      }
+      i = (v ? v.repeatStartMeasure : repeatStart) - 1;
       continue;
     }
     if (m.barline === ':|:' && repeated.has(i)) {
@@ -352,7 +396,12 @@ export function buildPlaybackTimeline(
     };
   }
 
-  const steps = buildMeasureOrder(primaryMeasures, expandRepeats);
+  const steps = buildMeasureOrder(
+    primaryMeasures,
+    expandRepeats,
+    ir.voltas,
+    ir.hasInvalidRepeats
+  );
 
   // Measure duration across all staves for each measure index
   const measureDurationsRational: Array<Rational | null> = [];
@@ -534,6 +583,7 @@ export function buildPlaybackTimeline(
       readonly durSec: number;
       readonly occStartSec: number;
       readonly restoreOnEntry: boolean;
+      readonly voltaReentry: boolean;
       readonly voiceId: string;
       readonly ev: NoteOrChordEventIR;
       readonly attackVel: number;
@@ -792,6 +842,7 @@ export function buildPlaybackTimeline(
             durSec: Math.max(0, endSec - startSec),
             occStartSec: occTStart,
             restoreOnEntry: step.restoreOnEntry,
+            voltaReentry: Boolean(step.voltaReentry),
             voiceId: item.voiceId,
             ev: item.ev,
             attackVel: beatAttackVel,
@@ -835,7 +886,9 @@ export function buildPlaybackTimeline(
       const nextEntry =
         occEventLookup.get(`${curEntry.occIdx}:${nextEvId}`) ??
         occEventLookup.get(`${curEntry.occIdx + 1}:${nextEvId}`);
-      if (!nextEntry) return null;
+      if (!nextEntry || (nextEntry.occIdx !== curEntry.occIdx && nextEntry.restoreOnEntry)) {
+        return null;
+      }
       const isContiguous =
         nextEntry.occIdx === curEntry.occIdx
           ? curEntry.beatEnd !== null
@@ -862,7 +915,7 @@ export function buildPlaybackTimeline(
         let gStart = hostStartSec - totalGrace;
         for (const ge of ev.gracePrefix) {
           let graceBaseVel = entry.steadyVel;
-          if (hasStaffHairpins) {
+          if (hasStaffHairpins && !(entry.voltaReentry && gStart < entry.occStartSec - 1e-9)) {
             const segAtGrace = findContourSegmentAt(contourSegments, gStart);
             const useActualGraceTime =
               (segAtGrace !== null && segAtGrace.isHairpin) ||

@@ -94,6 +94,7 @@ export default class NotulaObsidianPlugin {
         pxPerSp,
         maxWidth: lastMaxWidth,
         standalone: true, // Zero-font pure SVG paths — works inside Obsidian sandbox cleanly
+        color: 'currentColor',
       });
 
       (el as HTMLElement & { empty?: () => void }).empty?.();
@@ -160,6 +161,7 @@ export default class NotulaObsidianPlugin {
             pxPerSp,
             maxWidth: nextMaxWidth,
             standalone: true,
+            color: 'currentColor',
           });
           highlight.dispose();
           stage.innerHTML = res.svg;

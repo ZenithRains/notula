@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮与分段速度时钟（`AUD-01`–`AUD-06`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟与一二房回放隔离（`AUD-01`–`AUD-07`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -176,6 +176,27 @@
 
 ---
 
+## AUD-07：一二房（Volta）两遍回放、状态隔离与嵌套反复安全回退
+- **置信度**：`[STANDARD]`
+- **规则出处**：`REP-02` (`ScoreIR.voltas` / `ScoreIR.hasInvalidRepeats`)、`AUD-03` 反复状态快照与 `AUD-06` 分段速度时钟。
+- **数学定义**：
+  1. **线性与嵌套反复守卫**：
+     - `buildMeasureOrder(measures, expandRepeats, voltas, hasInvalidRepeats)` 在 `expandRepeats === false` 或 `hasInvalidRepeats === true`（嵌套或重叠反复小节线触发 `IR_NESTED_REPEAT`）时，一律安全回退为线性顺序 `[0 .. min(measures.length, MAX_PLAYBACK_OCCURRENCES) - 1]`，绝不按错位反复小节线误跳。
+  2. **一二房两遍展开序列**：
+     - 当 `expandRepeats === true` 且 `!hasInvalidRepeats` 时，对每个有效 `VoltaRegionIR`：
+       - **第 1 遍**：按顺序播放公共段 `[repeatStartMeasure .. ending1Start - 1]`，进入并播放一房 `[ending1Start .. ending1End]`（并在 `repeatStartMeasure` 入口设置 `saveOnEntry = true`）；
+       - **回跳与第 2 遍**：在 `ending1End` 的 `:|` 处跳回 `repeatStartMeasure`（设置 `restoreOnEntry = true`），重播公共段 `[repeatStartMeasure .. ending1Start - 1]`，在 `ending1Start - 1` 末尾**跳过整个一房 `[ending1Start .. ending1End]`** 直跳 `ending2Start`，连续播放二房 `[ending2Start .. ending2End]`；
+       - **二房出口与连环双反复**：到达 `ending2End` 后结束当前 Volta 作用域并重置下一反复起点 `repeatStart = ending2End + 1`（因此若 `ending2End` 以 `:|:` 闭合，不回跳原一二房，而是正确开启后续 `ending2End + 1` 的新反复段）。
+  3. **零状态泄漏保证（State Isolation）**：
+     - 第 2 遍重入 `repeatStartMeasure` 时的 `restoreOnEntry = true` 同步复位该谱表稳态力度 `steadyVel`、清除任何未闭合渐强渐弱 `activeHp = null`、并复位 `activeQuarterBpm` 至入段前快照；随后重新演进公共段且完全跳过一房（仅匹配连续相邻小节索引的跨小节 `HairpinIR` 也不在 `[ending1Start - 1 -> ending2Start]` 处误匹配）；
+     - 跨小节延音线查找 `findContiguousNextEntry` 仅在相邻展开出现 `occIdx -> occIdx + 1` 上匹配且禁止跨 `restoreOnEntry` 回跳合并；一房内部的力度记号、渐强渐弱、速度变更、延音线与圆滑线绝不泄漏至第 2 遍或二房。
+- **可测不变量（Invariants）**：
+  - `|: c'1 | \volta 1 d'1 :| \volta 2 e'1 ||` 在 `expandRepeats: true` 下精确播放 `[0, 1, 0, 2]`（`[C4, D4, C4, E4]`），在 `expandRepeats: false` 下播放 `[0, 1, 2]`；含 `:|:` 结尾的二房继续正确展开后续反复段。
+  - `|: c'1 |: d'1 :| e'1 :|`（`hasInvalidRepeats === true`）在 `expandRepeats: true` 下回退播放 `[0, 1, 2]`。
+  - 在 `\volta 1` 内标注 `\f\<` / `\ff`、`\tempo 4 = 240` 或从公共小节延音进入 `\volta 1`（`c'1~ | \volta 1 c'1 :| \volta 2 d'1`）时，第 2 遍与 `\volta 2` 严格恢复公共段入口状态并保持各自音符与时长完全独立。
+
+---
+
 ## ECO-01：Markdown / Rehype / 自动渲染与 Obsidian 插件集成契约
 - **置信度**：`[STANDARD]`
 - **设计要求**：
@@ -184,6 +205,7 @@
      - `src/integrations/markdown.ts` 仅从 `../render.js`、`../svg/emitter.js`、`../micro/micro.js` 导入，**严禁导入 `../index.js`**，消除 `index <-> integrations` 循环依赖并确保 `dist-lib/audio.js` 静态闭包绝不拉入排版、字形路径或 Markdown 集成代码。
      - **围栏代码块**：```` ```notula ````（支持 `compact` / `micro` / `maxWidth=64` 等行首参数）默认以 `standalone: true` 同步渲染，避免和 KaTeX `$...$` 数学语法冲突。
      - **行内代码**：`` `notula:<expr>` `` 路由至 `Micro-Inline`（1.2–1.6 em），`` `notula-compact:<dsl>` `` 路由至 `Compact-Inline`（`sizeUnit: 'em'`）。
+     - **深色模式自适应配色（`currentColor` 嵌入默认）**：`NotulaPluginOptions` 提供可选 `color?: string`，在 `notulaMarkdownItPlugin`、`createRehypeNotulaPlugin`、`renderNotulaInElement` 及 `examples/obsidian-plugin` 嵌入适配器中默认透传 `'currentColor'`（自动继承宿主页面深/浅色前景文本颜色），同时保持底层 `emitSvg` / `compileMicro` 独立导出接口的默认颜色 `#18181b` 不变。
   2. **XSS 防护与集成参数校验**：
      - 在 `notulaMarkdownItPlugin` 的 **`fence` 与 `code_inline` 两条异常/降级回退分支**中，必须通过 `escapeHtml` 转义 `&`、`<`、`>`、`"`、`'`，禁止将未转义的用户源码直接拼接进 `<pre><code>...</code></pre>` 或 `<code>...</code>`；
      - 在调用 `renderToString` / `renderToHast` 或换算行宽前，强制校验集成数值选项：`defaultPxPerSp` 夹紧 `[4, 64]`（默认 `12`）、`maxWidthSp` 夹紧 `[12, 500]`（非有限或非法时为 `undefined`）、`emPerSp` 夹紧 `[0.05, 2]`（默认 `0.25`）。

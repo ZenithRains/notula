@@ -62,7 +62,8 @@ export interface LineShape {
     | 'tupletBracket'
     | 'graceSlash'
     | 'microLine'
-    | 'hairpin';
+    | 'hairpin'
+    | 'voltaBracket';
   readonly color?: string;
   readonly highlightTag?: string;
   readonly sourceId?: string;
@@ -104,7 +105,14 @@ export interface TextBox {
   readonly y: number; // sp (Y-up baseline Y)
   readonly fontSizeSp: number;
   readonly align: 'start' | 'center' | 'end';
-  readonly role: 'analysisAbove' | 'analysisBelow' | 'romanRoot' | 'romanFigure' | 'tempoText' | 'microText';
+  readonly role:
+    | 'analysisAbove'
+    | 'analysisBelow'
+    | 'romanRoot'
+    | 'romanFigure'
+    | 'tempoText'
+    | 'microText'
+    | 'voltaLabel';
   readonly italic?: boolean;
   readonly bold?: boolean;
   readonly color?: string;

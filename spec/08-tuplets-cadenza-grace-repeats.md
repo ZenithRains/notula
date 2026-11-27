@@ -100,7 +100,33 @@
 - **几何排布**（自左向右，竖线跨越 `[-2.065, +2.065]`，双圆点置于 `y = -0.5 sp` 与 `y = +0.5 sp`，`glyphX = dotLeftX` 使墨迹边缘精确留出 `0.16 sp` 净距）：
   - **前反复 `|:`**：粗线（`0.5`）+ `0.4` + 细线（`0.16`）+ `0.16` + 双圆点（`0.4`，总宽 `1.62 sp`）。
   - **后反复 `:|`**：双圆点（`0.4`）+ `0.16` + 细线（`0.16`）+ `0.4` + 粗线（`0.5`）（总宽 `1.62 sp`）。
-  - **双反复 `:|:`**：双圆点（`0.4`）+ `0.16` + 细线（`0.16`）+ `0.4` + 粗线（`0.5`）+ `0.4` + 细线（`0.16`）+ `0.16` + 双圆点（`0.4`）（总宽 `2.74 sp`）。
+  - **双反复 `:|:` 与独立 `|:` 跨系统断行拆分**：同一系统内 `:|:` 总宽 `2.74 sp`（`.. 0.5 + 0.4 + 0.16 + 0.16 + 0.4`）；若 `:|:` 或独立后置 `|:` 小节恰位于某系统最末小节，则于切出系统末尾分别降级为闭合 `:|` 或普通 `|`，并于下一续行系统前导区之后绘制前导 `|:`（DP 宽度规划与最终排版共享该 `repeatBarDotAllowance` / `measureExtraStartWidth` 增量）。
+
+### `REP-02` `\volta 0 | 1 | 2` 一二房反复语法、IR 归约与嵌套反复守卫 `[STANDARD]`
+- **出处**：Gould *Behind Bars* pp. 235–240（一二房记谱结构与合法边界约束）。
+- **DSL 与 AST 定义**：
+  - `VoltaStmt := "\volta" ("0" | "1" | "2")`（仅接受整数 `0`、`1`、`2`，其余或缺失参数报 `PARSE_INVALID_VOLTA`）。
+- **Music IR 语义与校验（`resolveScoreRepeats` -> `ScoreIR.voltas` / `ScoreIR.hasInvalidRepeats`）**：
+  - 仅允许书写于顶层谱表（`staffIndex === 0`）的小节边界处，且禁止置于 `<< >>` 复调或 `\tuplet` 内部（对应警告 `IR_VOLTA_NON_TOP_STAFF`、`IR_VOLTA_INVALID_CONTEXT`、`IR_VOLTA_MID_MEASURE`）。
+  - 每个有效 `VoltaRegionIR`（`repeatStartMeasure`, `ending1Start`, `ending1End`, `ending2Start`, `ending2End`, `ending2Closed`）须满足：
+    1. `\volta 1` 前存在明确 `|:` / `:|:` 起点且中间至少包含 1 个公共小节（否则报 `IR_VOLTA_MISSING_REPEAT_START` / `IR_VOLTA_NO_COMMON_BAR`）；
+    2. 一房与二房均至少包含 1 个小节（`IR_VOLTA_EMPTY_ENDING`），`\volta 1` 须以 `:|` 闭合（`IR_VOLTA_MISSING_REPEAT_END`）并紧接配对 `\volta 2`（`IR_VOLTA_MISSING_ENDING2` / `IR_VOLTA_MISSING_ENDING1` / `IR_VOLTA_DUPLICATE_ENDING2`）；
+    3. 二房以 `||`、`\.`（`|.`）、`:|:` 或显式 `\volta 0` 闭合时置 `ending2Closed = true`，若自然延至乐曲末尾则置 `ending2Closed = false`（若随后开启新 `\volta 1` 前未闭合报 `IR_VOLTA_UNCLOSED_ENDING2`，孤立 `\volta 0` 报 `IR_VOLTA_UNEXPECTED_END`）；
+    4. 区域内禁止嵌套反复小节线（`IR_VOLTA_NESTED_IN_ENDING`）、禁止 `\volta 1` 内部变更调号或拍号（`IR_VOLTA_SIG_CHANGE_IN_ENDING1`）、禁止延音线/圆滑线/渐强渐弱线从 `\volta 1` 跨越至 `\volta 2`（`IR_VOLTA_CURVE_CROSSING`）。
+  - **嵌套或重叠反复守卫**：扫描全谱反复起止深度，一旦检测到嵌套或重叠反复小节线，发出 `IR_NESTED_REPEAT` 并置 `ScoreIR.hasInvalidRepeats = true`，供试听引擎回退至线性顺序播放（`AUD-07`）。
+- **黄金测试乐句（`REP-02`）**：`\clef treble \time 4/4 |: c'1 | \volta 1 d'1 :| \volta 2 e'1 ||`（解析为 `repeatStartMeasure = 0`、`ending1 = [1..1]`、`ending2 = [2..2]`、`ending2Closed = true`）。
+
+### `REP-03` 一二房（Volta）括号几何、防碰撞与跨系统拆分 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：`spec/smufl-mvp-metrics.json`（`repeatEndingLineThickness = 0.16 sp`）、Gould *Behind Bars* pp. 235–240。
+- **LayoutTree 语义角色与几何规范**：
+  - 使用 `LineShape.role = 'voltaBracket'`（线宽 `metrics.engravingDefaults.repeatEndingLineThickness = 0.16 sp` `[VERIFIED-SMUFL]`）与 `TextBox.role = 'voltaLabel'`（文本 `'1.'` 与 `'2.'`），仅渲染于顶层谱表（`staffIndex === 0`）上方。
+  - **同系统齐平与最小清障**：同一系统内的 `\volta 1` 与 `\volta 2` 括号共享对齐的水平顶线 `y`，确保顶线及内部标签与顶层谱表内所有音符、符干、符杠、连音括号、圆滑线、奏法/力度记号及上方分析文本保持 `>= 1.0 sp` `[VERIFY-BOOK]` 垂直净空（并计入系统包络用于 `SYS-05` 行距计算）。
+  - **折钩与开关规则（`hookLength ≈ 1.5 sp` `[VERIFY-BOOK]`）**：
+    - `\volta 1`：左端（`ending1Start` 左界）及右端（`ending1End` 闭合 `:|` 处）均向下绘制 `~1.5 sp` 垂直折钩；
+    - `\volta 2`：左端（`ending2Start` 左界）向下绘制 `~1.5 sp` 垂直折钩；**仅当 `ending2Closed === true` 时**于右端绘制闭合折钩，`ending2Closed === false` 时右侧保持开放无折钩；
+    - 标签 `'1.'` / `'2.'` 贴靠各自起始钩内侧左上方对齐放置。
+  - **跨系统折行拆分**：若 `\volta 1` 或 `\volta 2` 横跨系统断行边界，首行切片仅绘起始钩与水平横线，末尾切片仅按闭合规则绘制终止钩（开放二房末尾仍保持开放），并在续行切片内侧左上方重复提示标签（`'1.'` / `'2.'`）。
+- **黄金测试乐句（`REP-03`）**：`\clef treble \time 4/4 |: c'1 | \volta 1 d'1 | \break e'1 :| \volta 2 f'1 | \break g'1 ||`（验证三行拆分下 `Sys 0` 绘一房起钩 `'1.'`、`Sys 1` 同行齐平续行一房 `'1.'`（含闭钩）与二房起钩 `'2.'`、`Sys 2` 绘二房续行 `'2.'` 及闭钩）。
 
 ---
 

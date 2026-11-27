@@ -519,7 +519,8 @@ export function layoutTextAnnotations(
   existingItems: readonly LayoutItem[],
   colFingeringBounds: ReadonlyMap<string, { minY: number; maxY: number }>,
   palette: Readonly<Record<string, string>> | undefined,
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  minXBound = 0
 ): { belowItems: LayoutItem[]; aboveItems: TextBox[] } {
   const belowItems: LayoutItem[] = [];
   const aboveItems: TextBox[] = [];
@@ -541,8 +542,10 @@ export function layoutTextAnnotations(
 
   for (const { col, x } of globalColumns) {
     if (!col.belowLabelLocal) continue;
+    const absMinX = x + col.belowLabelLocal.minX;
+    const clampDx = absMinX < minXBound ? minXBound - absMinX : 0;
     for (const it of col.belowLabelLocal.items) {
-      belowItems.push(shiftItemY(shiftItemX(it, x), yBelow));
+      belowItems.push(shiftItemY(shiftItemX(it, x + clampDx), yBelow));
     }
   }
 
@@ -561,10 +564,13 @@ export function layoutTextAnnotations(
     const color = resolveHighlightColor(evHl, palette);
 
     for (const label of anns.above) {
-      const probe = makeTextBox(label, headCenterX, 0, PEDAGOGY_CONSTANTS.aboveFontSizeSp, 'center', 'analysisAbove', {
+      let probe = makeTextBox(label, headCenterX, 0, PEDAGOGY_CONSTANTS.aboveFontSizeSp, 'center', 'analysisAbove', {
         color,
         highlightTag: evHl,
       });
+      if (probe.bbox.minX < minXBound) {
+        probe = shiftItemX(probe, minXBound - probe.bbox.minX);
+      }
       const env = getVertEnvelopeAtX(allBoxes, probe.bbox.minX, probe.bbox.maxX);
       const fingTop = colFingeringBounds.get(col.event.id)?.maxY ?? -Infinity;
       let baseMinY = Math.max(env.maxY, fingTop, 2.0) + PEDAGOGY_CONSTANTS.aboveGap;
@@ -588,7 +594,8 @@ export function layoutAnnotations(
   globalColumns: ReadonlyArray<{ col: ColumnLayout; x: number }>,
   existingItems: readonly LayoutItem[],
   palette: Readonly<Record<string, string>> | undefined,
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  minXBound = 0
 ): { fingerings: GlyphBox[]; belowItems: LayoutItem[]; aboveItems: TextBox[] } {
   const { fingerings, colFingeringBounds } = layoutFingerings(
     globalColumns,
@@ -601,7 +608,8 @@ export function layoutAnnotations(
     [...existingItems, ...fingerings],
     colFingeringBounds,
     palette,
-    metrics
+    metrics,
+    minXBound
   );
   return { fingerings, belowItems, aboveItems };
 }
@@ -729,7 +737,7 @@ function cubicCritParams(v0: number, v1: number, v2: number, v3: number): number
   return out;
 }
 
-function collectObstacleBoxes(items: readonly LayoutItem[]): BBox[] {
+export function collectObstacleBoxes(items: readonly LayoutItem[]): BBox[] {
   const boxes: BBox[] = [];
   for (const item of items) {
     if (item.kind === 'line' && item.role === 'staffLine') continue;

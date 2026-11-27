@@ -29,15 +29,18 @@ import type {
   ScoreIR,
   StaffIR,
   TempoMarkIR,
+  VoltaRegionIR,
 } from '../ir/types.js';
 import { BRAVURA_METRICS, type SmuflMetrics } from '../metrics/bravura-metrics.js';
 import {
   buildTempoMarkLocalItems,
+  collectObstacleBoxes,
   estimateTextWidthSp,
   getItemBBox,
   layoutFingerings,
   layoutTempoMarks,
   layoutTextAnnotations,
+  makeTextBox,
   PEDAGOGY_CONSTANTS,
   resolveHighlightColor,
   TEMPO_CONSTANTS,
@@ -109,6 +112,17 @@ export const SYSTEM_CONSTANTS = {
   interStaffInkClearance: 1.4,
   defaultSystemGap: 3.5,
   raggedLastRatio: 0.65,
+} as const;
+
+export const VOLTA_CONSTANTS = {
+  hookLength: 1.5,
+  minClearance: 1.0,
+  fontSizeSp: 1.2,
+  labelPadLeft: 0.35,
+  labelPadTop: 0.18,
+  sameSystemOpenGap: 0.35,
+  afterBarStartGap: 0.25,
+  afterPreambleStartGap: 0.35,
 } as const;
 
 function ratKey(r: Rational): string {
@@ -753,9 +767,15 @@ function solveSystemMeasures(
 
     let openBuiltRightEdgeX: number | undefined;
     const refMeasure = preparedStaves[0]!.measures[mIdx]!.measure;
-    if (refMeasure.openingBarline) {
-      openingBarlines.push({ measureIdx: mIdx, leftX: cursorX, kind: refMeasure.openingBarline });
-      const openBuilt = buildBarlineShapes(refMeasure.openingBarline, cursorX, metrics);
+    const prevMeasure = mIdx > 0 ? preparedStaves[0]!.measures[mIdx - 1]!.measure : undefined;
+    const effectiveOpeningBarline: '|:' | undefined =
+      refMeasure.openingBarline ??
+      (isSystemStart && startM > 0 && (prevMeasure?.barline === ':|:' || prevMeasure?.barline === '|:')
+        ? '|:'
+        : undefined);
+    if (effectiveOpeningBarline) {
+      openingBarlines.push({ measureIdx: mIdx, leftX: cursorX, kind: effectiveOpeningBarline });
+      const openBuilt = buildBarlineShapes(effectiveOpeningBarline, cursorX, metrics);
       openBuiltRightEdgeX = openBuilt.rightEdgeX;
       cursorX = openBuilt.rightEdgeX + SPACING_CONSTANTS.postBarlineGap;
     }
@@ -1047,9 +1067,12 @@ function solveSystemMeasures(
           x = reqX;
         }
 
-        // PED-04 cross-column & cross-bar below-label Rod per staff
+        // PED-04 cross-column & cross-bar below-label Rod + left-edge clamp per staff
         for (const sl of slice.slots) {
           if (isFullMeasureRestCol(sl.col)) continue;
+          if (sl.col.belowLabelLocal && x + sl.col.belowLabelLocal.minX < staffStartX + 0.2) {
+            x = staffStartX + 0.2 - sl.col.belowLabelLocal.minX;
+          }
           const prevBelow = lastBelowByStaff[sl.staffIdx];
           if (sl.col.belowLabelLocal && prevBelow) {
             const minXForLabel =
@@ -1266,9 +1289,17 @@ function solveSystemMeasures(
         }
       }
       if (!Number.isFinite(maxRightAfterLast)) maxRightAfterLast = lastSliceX;
+      const effectiveClosingBarline: BarlineKind =
+        mIdx === endM && endM < totalMeasureCount - 1
+          ? refMeasure.barline === ':|:'
+            ? ':|'
+            : refMeasure.barline === '|:'
+              ? '|'
+              : refMeasure.barline
+          : refMeasure.barline;
       // Compute closing barline dot overhang when repeat dots sit left of the main line (e.g. ':|' or ':|:')
       const repeatBarDotAllowance =
-        refMeasure.barline === ':|' || refMeasure.barline === ':|:'
+        effectiveClosingBarline === ':|' || effectiveClosingBarline === ':|:'
           ? metrics.engravingDefaults.repeatBarlineDotSeparation + metrics.glyphs.repeatDot.width
           : 0;
       const minEndAfterLast = Math.max(
@@ -1288,15 +1319,23 @@ function solveSystemMeasures(
       cursorX = Math.max(cursorX, lastTempoRightX + preBarlineGap);
     }
 
+    const effectiveClosingBarline: BarlineKind =
+      mIdx === endM && endM < totalMeasureCount - 1
+        ? refMeasure.barline === ':|:'
+          ? ':|'
+          : refMeasure.barline === '|:'
+            ? '|'
+            : refMeasure.barline
+        : refMeasure.barline;
     const isScoreLast = mIdx === totalMeasureCount - 1;
     const suppressBar =
-      options.suppressFinalImplicitBarline && isScoreLast && refMeasure.barline === '|';
+      options.suppressFinalImplicitBarline && isScoreLast && effectiveClosingBarline === '|';
     const closeBarLeftX = cursorX;
     if (suppressBar) {
-      barlines.push({ measureIdx: mIdx, leftX: closeBarLeftX, kind: refMeasure.barline, suppress: true });
+      barlines.push({ measureIdx: mIdx, leftX: closeBarLeftX, kind: effectiveClosingBarline, suppress: true });
     } else {
-      const barInfo = buildBarlineShapes(refMeasure.barline, closeBarLeftX, metrics);
-      barlines.push({ measureIdx: mIdx, leftX: closeBarLeftX, kind: refMeasure.barline, suppress: false });
+      const barInfo = buildBarlineShapes(effectiveClosingBarline, closeBarLeftX, metrics);
+      barlines.push({ measureIdx: mIdx, leftX: closeBarLeftX, kind: effectiveClosingBarline, suppress: false });
       cursorX = barInfo.rightEdgeX;
     }
     if (fullRestEntries.length > 0) {
@@ -1706,6 +1745,163 @@ function computeItemsFullBBox(
     }
   }
   return { totalWidth, minY: env.minY, maxY: env.maxY };
+}
+
+function layoutSystemVoltas(
+  voltas: readonly VoltaRegionIR[],
+  sys: SolvedSystemGeometry,
+  staffStartX: number,
+  existingStaff0Items: readonly LayoutItem[],
+  metrics: SmuflMetrics
+): LayoutItem[] {
+  if (voltas.length === 0) return [];
+  const obstacleBoxes = collectObstacleBoxes(existingStaff0Items);
+  const staffThickness = metrics.engravingDefaults.staffLineThickness;
+  const thickness = metrics.engravingDefaults.repeatEndingLineThickness;
+  const ht = thickness / 2;
+  const baseStaffTopY = 2.0 + staffThickness / 2;
+
+  const barRightX = (bp: { readonly kind: BarlineKind; readonly leftX: number }): number =>
+    buildBarlineShapes(bp.kind, bp.leftX, metrics).rightEdgeX;
+
+  const resolveSliceStartX = (sliceStartM: number): number => {
+    if (sliceStartM === sys.startM) {
+      return (
+        Math.max(staffStartX, sys.preambleInkRightByStaff[0] ?? staffStartX) +
+        VOLTA_CONSTANTS.afterPreambleStartGap
+      );
+    }
+    const prevBar = sys.barlines[sliceStartM - 1 - sys.startM];
+    if (!prevBar || prevBar.suppress) {
+      return (prevBar?.leftX ?? staffStartX) + VOLTA_CONSTANTS.afterBarStartGap;
+    }
+    const gap =
+      prevBar.kind === ':|' ? VOLTA_CONSTANTS.sameSystemOpenGap : VOLTA_CONSTANTS.afterBarStartGap;
+    return barRightX(prevBar) + gap;
+  };
+
+  const resolveSliceEndX = (sliceEndM: number): number => {
+    const closeBar = sys.barlines[sliceEndM - sys.startM];
+    if (!closeBar) return sys.staffRightX;
+    if (closeBar.suppress) {
+      return sliceEndM === sys.endM ? sys.staffRightX : closeBar.leftX;
+    }
+    return barRightX(closeBar);
+  };
+
+  const computeReqRoofY = (x0: number, x1: number): number => {
+    let maxObsY = baseStaffTopY;
+    for (const b of obstacleBoxes) {
+      if (b.maxX >= x0 - 0.1 && b.minX <= x1 + 0.1) {
+        maxObsY = Math.max(maxObsY, b.maxY);
+      }
+    }
+    return maxObsY + VOLTA_CONSTANTS.minClearance + VOLTA_CONSTANTS.hookLength;
+  };
+
+  const out: LayoutItem[] = [];
+  for (const volta of voltas) {
+    const slices: Array<{
+      readonly startX: number;
+      readonly endX: number;
+      readonly drawLeftHook: boolean;
+      readonly drawRightHook: boolean;
+      readonly label: '1.' | '2.';
+      readonly reqRoofY: number;
+    }> = [];
+
+    const endings: Array<{
+      readonly startM: number;
+      readonly endM: number;
+      readonly closed: boolean;
+      readonly label: '1.' | '2.';
+    }> = [
+      { startM: volta.ending1Start, endM: volta.ending1End, closed: true, label: '1.' },
+      {
+        startM: volta.ending2Start,
+        endM: volta.ending2End,
+        closed: volta.ending2Closed,
+        label: '2.',
+      },
+    ];
+
+    for (const ed of endings) {
+      const sliceStartM = Math.max(ed.startM, sys.startM);
+      const sliceEndM = Math.min(ed.endM, sys.endM);
+      if (sliceStartM > sliceEndM) continue;
+
+      const startX = resolveSliceStartX(sliceStartM);
+      const endX = Math.max(startX + 1.5, resolveSliceEndX(sliceEndM));
+      slices.push({
+        startX,
+        endX,
+        drawLeftHook: sliceStartM === ed.startM,
+        drawRightHook: sliceEndM === ed.endM && ed.closed,
+        label: ed.label,
+        reqRoofY: computeReqRoofY(startX, endX),
+      });
+    }
+
+    if (slices.length === 0) continue;
+    const sharedRoofY = Math.max(...slices.map((s) => s.reqRoofY));
+
+    for (const sl of slices) {
+      out.push({
+        kind: 'line',
+        x1: sl.startX,
+        y1: sharedRoofY,
+        x2: sl.endX,
+        y2: sharedRoofY,
+        thickness,
+        role: 'voltaBracket',
+      });
+
+      if (sl.drawLeftHook) {
+        const lx = sl.startX + ht;
+        out.push({
+          kind: 'line',
+          x1: lx,
+          y1: sharedRoofY - VOLTA_CONSTANTS.hookLength,
+          x2: lx,
+          y2: sharedRoofY + ht,
+          thickness,
+          role: 'voltaBracket',
+        });
+      }
+
+      if (sl.drawRightHook) {
+        const rx = sl.endX - ht;
+        out.push({
+          kind: 'line',
+          x1: rx,
+          y1: sharedRoofY - VOLTA_CONSTANTS.hookLength,
+          x2: rx,
+          y2: sharedRoofY + ht,
+          thickness,
+          role: 'voltaBracket',
+        });
+      }
+
+      const labelX =
+        sl.startX +
+        (sl.drawLeftHook ? thickness + VOLTA_CONSTANTS.labelPadLeft : VOLTA_CONSTANTS.labelPadLeft);
+      const labelMaxY = sharedRoofY - ht - VOLTA_CONSTANTS.labelPadTop;
+      const ascent = VOLTA_CONSTANTS.fontSizeSp * 0.78;
+      out.push(
+        makeTextBox(
+          sl.label,
+          labelX,
+          labelMaxY - ascent,
+          VOLTA_CONSTANTS.fontSizeSp,
+          'start',
+          'voltaLabel',
+          { bold: true }
+        )
+      );
+    }
+  }
+
+  return out;
 }
 
 export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {}): LayoutTree {
@@ -2142,7 +2338,8 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         preTextItems,
         fingRes.colFingeringBounds,
         options.palette,
-        metrics
+        metrics,
+        staffStartX
       );
 
       const staffItems: LayoutItem[] = [
@@ -2150,6 +2347,10 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         ...textAnnRes.belowItems,
         ...textAnnRes.aboveItems,
       ];
+
+      if (sIdx === 0 && ir.voltas && ir.voltas.length > 0) {
+        staffItems.push(...layoutSystemVoltas(ir.voltas, sys, staffStartX, staffItems, metrics));
+      }
 
       if (sIdx === 0 && !suppressTempos && preparedTempos.length > 0) {
         const sysTempos: TempoAnchorInput[] = [];
@@ -2279,16 +2480,25 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
     const measureIndices: number[] = [];
     for (let m = sys.startM; m <= sys.endM; m++) measureIndices.push(m);
 
+    const sysWidthFromItems = sysItemsLocal.reduce((acc, it) => {
+      if (it.kind === 'polygon' || it.kind === 'bezierPath') return acc;
+      return Math.max(acc, getItemBBox(it).maxX);
+    }, sys.finalWidth);
+    const effectiveWidthLimit = plans[sysIdx]?.targetWidth ?? maxWidth ?? targetWidth;
+    if (effectiveWidthLimit !== undefined && sysWidthFromItems > effectiveWidthLimit + 1e-6) {
+      anyOverflowed = true;
+    }
+
     systemBounds.push({
       index: sysIdx,
       measureIndices,
-      width: sys.finalWidth,
+      width: sysWidthFromItems,
       minY: sysAbsMinY,
       maxY: sysAbsMaxY,
       staffCenterYs: absStaffYs,
     });
 
-    globalMaxWidth = Math.max(globalMaxWidth, sys.finalWidth);
+    globalMaxWidth = Math.max(globalMaxWidth, sysWidthFromItems);
     prevSysAbsMinY = sysAbsMinY;
     prevSysBottomStaffAbsY = absStaffYs[absStaffYs.length - 1]!;
   }

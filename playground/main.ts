@@ -235,6 +235,17 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 }
 `,
   },
+  {
+    label: '18. Volta 1st & 2nd Endings',
+    wrapWidth: 52,
+    code: `% 1st & 2nd endings with multi-measure volta brackets, narrow wrap splitting, dynamics & Roman numerals
+\\clef treble \\key c \\major \\time 4/4
+\\tempo "Allegretto" 4 = 112
+|: c'4\\p_"I" d'4 e'4 f'4 | g'4^"Common"_"V" e'4 c'2 |
+\\volta 1 d'4\\f\\<_"ii" e'4 f'4 g'4 | a'4 g'4 f'4\\ff d'4 :|
+\\volta 2 e'4\\mf_"iii" g'4 c''4 b'4 | c''2^"Cadence"_"I" c'2 ||
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

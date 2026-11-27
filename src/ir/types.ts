@@ -232,6 +232,16 @@ export interface TempoMarkIR {
   readonly span: Span;
 }
 
+export interface VoltaRegionIR {
+  readonly id: string;
+  readonly repeatStartMeasure: number;
+  readonly ending1Start: number;
+  readonly ending1End: number;
+  readonly ending2Start: number;
+  readonly ending2End: number;
+  readonly ending2Closed: boolean;
+}
+
 export type StaffGroupKind = 'single' | 'grandStaff' | 'stacked';
 
 export interface ScoreIR {
@@ -242,6 +252,8 @@ export interface ScoreIR {
   readonly slurs: readonly SlurLinkIR[];
   readonly tuplets: readonly TupletIR[];
   readonly tempos?: readonly TempoMarkIR[];
+  readonly voltas?: readonly VoltaRegionIR[];
+  readonly hasInvalidRepeats?: boolean;
   readonly minEventDuration: Rational;
   readonly diagnostics: readonly Diagnostic[];
 }

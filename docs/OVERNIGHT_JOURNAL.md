@@ -223,3 +223,25 @@
 
 ## Overnight Summary (Cycles 1–8)
 - **收敛停机点（`2026-11-27 08:39 CST`）**：连续完成 8 轮「实证体检 -> 双 AI 辩论定案 -> Swarm 并行落地 -> Codex 终审 `0·0·0 PASS` -> 浏览器真机实拍 -> 本地原子提交」闭环，最终以 **`P0: 0 · P1: 0 · P2: 0 — Verdict: PASS`**、**23 文件 185 项全绿单测**、`dist-lib` 全库总 gzip `< 96 KiB`（零 runtime `dependencies`）干净收敛，严守 `AGENTS.md` MIT 净室与 Anti-Goals 边界。
+
+---
+
+## Cycle 9 (Sprint 2 Launch)
+
+- **时间**：`2026-11-27 13:41 – 14:49 CST`
+- **分支 / 基线**：`nightly/sprint-2` @ `7799904`（Stage A GitHub `ZenithRains/notula` `main` 初始化与 CI 上线基线）
+
+### 1. 本轮核心交付（4 项基线 P1 修复 + 二段式一二房反复 `\volta`）
+- **P1.1 — 嵌套/重叠反复守卫（`IR_NESTED_REPEAT` + 线性回退，`AUD-07`）**：`src/ir/analyze.ts` 通过 `scanRepeatDepth`、`scanRepeatOverlap`、`authoredMeasures`（多谱表同步前扫描）与 `openingBarline === '|:'` 重复守卫捕获各类嵌套/重叠反复并置 `ScoreIR.hasInvalidRepeats = true`，`src/audio/timeline.ts` 回退为线性顺序播放 `[0 .. N-1]`。
+- **P1.2 — 跨系统反复小节线拆分（`REP-01`）**：`src/layout/systems.ts` `solveSystemMeasures` 在系统断行处将 `:|:` 拆分为切出系统闭合 `:|` 与续行前导区后 `|:`，并将独立后置 `|:` 拆分为切出 `|` 与续行前导 `|:`，DP 规划与最终排版共享一致宽度增量。
+- **P1.3 — 左侧教学标注视口边界钳制（`PED-*`）**：`src/layout/annotations.ts` 与 `src/layout/systems.ts` 将贴左边缘的 `analysisAbove`、`analysisBelow`、罗马数字、数字低音钳制至 `bbox.minX >= staffStartX`，同步刷新 `systemBounds[].width` 与 `LayoutTree.overflowed`，消除左侧 `viewBox` 裁切。
+- **P1.4 — 宿主自适应 `currentColor` 嵌入（`ECO-01`）**：`src/integrations/markdown.ts`（`NotulaPluginOptions.color` 默认 `'currentColor'`）与 `examples/obsidian-plugin/main.ts` 统一默认使用 `currentColor` 以原生适配暗黑模式，同时严格保持独立 API `emitSvg` / `compileMicro` 的默认 `#18181b` 墨色不变。
+- **Phase 5 新特性 — 二段式一二房反复（`REP-02`, `REP-03`, `AUD-07`）**：
+  - **DSL / AST / IR**：新增 `\volta 0 | 1 | 2`（含小数参数 `.0` 拒斥 `PARSE_INVALID_VOLTA`）与 `VoltaRegionIR`，覆盖 `|:` 起点、公共小节、`ending1` 闭合 `:|`、禁止一房内调号/拍号/延迟变调（`sigChangeMeasures`）、禁止跨房曲线/渐变（`crossRepeatHairpins` 与 `b >= s2`）、开放/闭合二房末尾及多谱表合成小节边界保护（`rawTopCount`）。
+  - **纯 `sp` 排版（`REP-03`）**：顶层谱表上方渲染齐平 `voltaBracket`（SMuFL `repeatEndingLineThickness = 0.16 sp`、`1.5 sp` 折钩、开放二房省略末钩）与 `voltaLabel`（`'1.'`/`'2.'`），并支持跨系统折行拆分与续行标签。
+  - **试听隔离（`AUD-07`）**：`src/audio/timeline.ts` 实现 `[repeatStart .. ending1End] -> [repeatStart .. ending1Start - 1] -> [ending2Start .. ending2End]` 两遍序列与跳房状态全隔离（含 `voltaReentry` 防止二遍入口倚音采样一房尾迹），新增 Playground Preset `18. Volta 1st & 2nd Endings`。
+
+### 2. 对抗审查、全门禁与真机实拍闭环
+- **Codex 对抗审查**：Pass 1（`01a21ba3`：`0 P0 · 4 P1 · 2 P2`）与 Pass 2（`01a21bae`：`0 P0 · 2 P1 · 3 P2`）全部精准复现并逐一补齐修复与回归单测；Pass 3 受上游 `chatgpt.com/backend-api` 网络路由超时（`workspace routing discovery timed out`）阻塞，已排入 Cycle 10 开场补齐盲审与 `audio.js` 原生体积瘦身。
+- **全门禁实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全绿（**24 文件 / 196 tests passing**，`spec/` 全规则 ID 唯一）；`dist-lib` 闭包实测：`Audio` `122,803 B`（`34,370 B` gzip）、`Integrations` `315,071 B`（`91,683 B` gzip）、`Main (index)` `344,217 B`（`100,838 B` gzip）、`All JS` `344,448 B`（`101,030 B` gzip），零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，`ce890453`）**：Preset 18（`52 sp`、`35 sp` 跨行拆房、Standalone Paths、`▶ Play`/`■ Stop` 高亮）、长左缘 `analysisAbove`（0 左裁切）与 `:|:` 跨行拆分（续行前导 `F♯` 后紧随 `|:`）全部通过，`0 issues`，截图存档于 `browser_evidence/ce890453-a617-4f34-bd17-00b0c744f8d6/final_step_28.png`，Vite 守护进程已关闭。

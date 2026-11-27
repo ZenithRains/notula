@@ -1623,4 +1623,129 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(nhrGraces).toHaveLength(2);
     expect(nhrGraces[1]!.velocity).toBeCloseTo(0.72 * 0.76, 6);
   });
+
+  it('AUD-07: expands two-pass volta 1/2 endings, respects :|: after ending 2, and guards nested repeats', () => {
+    // 1. Classic [0, 1, 0, 2] volta sequence + expandRepeats: false linear [0, 1, 2]
+    const vSimple = analyze(
+      parse("\\clef treble \\time 4/4 |: c'1 | \\volta 1 d'1 :| \\volta 2 e'1 ||")
+    );
+    expect(vSimple.hasInvalidRepeats).toBeUndefined();
+    expect(vSimple.voltas).toHaveLength(1);
+    const tlVolta = buildPlaybackTimeline(vSimple, { bpm: 120, expandRepeats: true });
+    expect(tlVolta.events.map((e) => e.midi)).toEqual([60, 62, 60, 64]);
+    expect(tlVolta.events.map((e) => e.startSec)).toEqual([0, 2, 4, 6]);
+    expect(tlVolta.totalDurationSec).toBeCloseTo(8.0, 6);
+
+    const tlLinear = buildPlaybackTimeline(vSimple, { bpm: 120, expandRepeats: false });
+    expect(tlLinear.events.map((e) => e.midi)).toEqual([60, 62, 64]);
+    expect(tlLinear.totalDurationSec).toBeCloseTo(6.0, 6);
+
+    // 2. Multi-bar endings + :|: on ending2End opening a new repeat
+    const vMulti = analyze(
+      parse(
+        "\\clef treble \\time 4/4 c'1 |: d'1 | e'1 | \\volta 1 f'1 | g'1 :| \\volta 2 a'1 | b'1 :|: c''1 :|"
+      )
+    );
+    const tlMulti = buildPlaybackTimeline(vMulti, { bpm: 120, expandRepeats: true });
+    // [0, 1, 2, 3, 4, 1, 2, 5, 6, 7, 7] -> C4, D4, E4, F4, G4, D4, E4, A4, B4, C5, C5
+    expect(tlMulti.events.map((e) => e.midi)).toEqual([
+      60, 62, 64, 65, 67, 62, 64, 69, 71, 72, 72,
+    ]);
+
+    // 3. Grand Staff volta synchronization across staves
+    const vGrand = analyze(
+      parse(`
+        \\grandStaff {
+          \\staff { \\clef treble \\time 4/4 |: c'1 | \\volta 1 d'1 :| \\volta 2 e'1 || }
+          \\staff { \\clef bass \\time 4/4 |: c1 | g,1 :| c1 || }
+        }
+      `)
+    );
+    const tlGrand = buildPlaybackTimeline(vGrand, { bpm: 120, expandRepeats: true });
+    const rh = tlGrand.events.filter((e) => e.staffId === 's1');
+    const lh = tlGrand.events.filter((e) => e.staffId === 's2');
+    expect(rh.map((e) => e.midi)).toEqual([60, 62, 60, 64]);
+    expect(lh.map((e) => e.midi)).toEqual([48, 43, 48, 48]);
+    expect(lh.map((e) => e.startSec)).toEqual([0, 2, 4, 6]);
+
+    // 4. P1 #1: Nested / overlapping repeats set hasInvalidRepeats -> linear fallback [0 .. N-1]
+    const nested = analyze(parse("\\clef treble \\time 4/4 |: c'1 |: d'1 :| e'1 :|"));
+    expect(nested.hasInvalidRepeats).toBe(true);
+    expect(nested.diagnostics.some((d) => d.code === 'IR_NESTED_REPEAT')).toBe(true);
+    const tlNested = buildPlaybackTimeline(nested, { bpm: 120, expandRepeats: true });
+    expect(tlNested.events.map((e) => e.midi)).toEqual([60, 62, 64]);
+
+    const overlap = analyze(parse("\\clef treble \\time 4/4 |: c'1 :| d'1 :|"));
+    expect(overlap.hasInvalidRepeats).toBe(true);
+    const tlOverlap = buildPlaybackTimeline(overlap, { bpm: 120, expandRepeats: true });
+    expect(tlOverlap.events.map((e) => e.midi)).toEqual([60, 62]);
+  });
+
+  it('AUD-07: isolates dynamics, hairpins, tempos, and ties in skipped ending 1 from ending 2', () => {
+    // 1. Dynamics & hairpins in ending 1 do not leak into pass 2 or ending 2
+    const dynIr = analyze(
+      parse(
+        "\\clef treble \\time 4/4 c'1\\pp |: d'1 | \\volta 1 e'1\\f\\< | f'1\\ff :| \\volta 2 g'1 |."
+      )
+    );
+    const dynTl = buildPlaybackTimeline(dynIr, { bpm: 120 });
+    // [c'(0.34), d'(0.34), e'(0.84->0.94), f'(0.94), d'(0.34), g'(0.34)]
+    expect(dynTl.events.map((e) => e.midi)).toEqual([60, 62, 64, 65, 62, 67]);
+    expect(dynTl.events[0]!.velocity).toBeCloseTo(0.34, 6);
+    expect(dynTl.events[1]!.velocity).toBeCloseTo(0.34, 6);
+    expect(dynTl.events[2]!.velocity).toBeCloseTo(0.84, 6);
+    expect(dynTl.events[3]!.velocity).toBeCloseTo(0.94, 6);
+    expect(dynTl.events[4]!.velocity).toBeCloseTo(0.34, 6);
+    expect(dynTl.events[5]!.velocity).toBeCloseTo(0.34, 6);
+    expect(dynTl.events[5]!.gainContour).toBeUndefined();
+
+    // 2. Hairpin from common measure into ending 1 does not bleed into ending 2 on pass 2
+    const hpCrossIr = analyze(
+      parse("\\clef treble \\time 4/4 |: c'2\\p\\< d'2 | \\volta 1 e'1\\f :| \\volta 2 f'1 |.")
+    );
+    const hpTl = buildPlaybackTimeline(hpCrossIr, { bpm: 120 });
+    // Pass 1: c'2 (0.46, contour), d'2 (contour), e'1 (0.84); Pass 2: c'2 (0.46, no contour), d'2 (0.46), f'1 (0.46)
+    expect(hpTl.events).toHaveLength(6);
+    expect(hpTl.events[0]!.gainContour).toBeDefined();
+    expect(hpTl.events[2]!.velocity).toBeCloseTo(0.84, 6);
+    expect(hpTl.events[3]!.velocity).toBeCloseTo(0.46, 6);
+    expect(hpTl.events[3]!.gainContour).toBeUndefined();
+    expect(hpTl.events[5]!.velocity).toBeCloseTo(0.46, 6);
+    expect(hpTl.events[5]!.gainContour).toBeUndefined();
+
+    // 3. Tempo change inside ending 1 does not leak into pass 2 or ending 2
+    const tempoIr = analyze(
+      parse("\\clef treble \\time 4/4 \\tempo 4 = 120 |: c'1 | \\volta 1 \\tempo 4 = 240 d'1 :| \\volta 2 e'1 ||")
+    );
+    const tempoTl = buildPlaybackTimeline(tempoIr);
+    expect(tempoTl.bpm).toBe(120);
+    // m0 (2.0s), m1 at 240 BPM (1.0s), m0 restored to 120 BPM (2.0s), m2 stays 120 BPM (2.0s)
+    expect(tempoTl.events.map((e) => e.durationSec)).toEqual([2.0, 1.0, 2.0, 2.0]);
+    expect(tempoTl.events.map((e) => e.startSec)).toEqual([0, 2.0, 3.0, 5.0]);
+    expect(tempoTl.totalDurationSec).toBeCloseTo(7.0, 6);
+
+    // 4. Tie from common measure into ending 1 merges on pass 1 only, leaving pass 2 & ending 2 clean
+    const tieIr = analyze(
+      parse("\\clef treble \\time 4/4 |: c'1~ | \\volta 1 c'1 :| \\volta 2 d'1 ||")
+    );
+    const tieTl = buildPlaybackTimeline(tieIr, { bpm: 120 });
+    // Pass 1: c'1~c'1 (4.0s at t=0); Pass 2: c'1 (2.0s at t=4.0), d'1 (2.0s at t=6.0)
+    expect(tieTl.events.map((e) => e.midi)).toEqual([60, 60, 62]);
+    expect(tieTl.events[0]!.startSec).toBeCloseTo(0, 6);
+    expect(tieTl.events[0]!.durationSec).toBeCloseTo(4.0, 6);
+    expect(tieTl.events[1]!.startSec).toBeCloseTo(4.0, 6);
+    expect(tieTl.events[1]!.durationSec).toBeCloseTo(2.0, 6);
+    expect(tieTl.events[2]!.startSec).toBeCloseTo(6.0, 6);
+    expect(tieTl.events[2]!.durationSec).toBeCloseTo(2.0, 6);
+
+    // 5. Opening grace note at pass-2 re-entry uses restored steady velocity, not skipped ending 1 contour
+    const voltaGraceIr = analyze(
+      parse("\\clef treble \\time 4/4 |: \\grace { g'16 } c'1 | \\volta 1 d'4\\f\\< e'4\\ff f'2 :| \\volta 2 g'1 ||")
+    );
+    const vgTl = buildPlaybackTimeline(voltaGraceIr, { bpm: 120 });
+    const vgGraces = vgTl.events.filter((e) => e.isGrace);
+    expect(vgGraces).toHaveLength(2);
+    expect(vgGraces[0]!.velocity).toBeCloseTo(0.72 * 0.76, 6);
+    expect(vgGraces[1]!.velocity).toBeCloseTo(0.72 * 0.76, 6);
+  });
 });

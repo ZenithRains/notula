@@ -38,6 +38,7 @@
 | `TIE-03` | `spec/07-ties-slurs.md` | `tieHorizontalGap = 0.25 sp`，垂直起点 `±0.35 sp`，弧高 `0.55..1.35 sp` | 跨小节极短延音线及谱线中峰避让 `+0.22 sp` 的视觉微调 | Gould p. 65–67 |
 | `SLUR-03` | `spec/07-ties-slurs.md` | 端点偏置 `0.45 / 0.70 sp`，基础拱高 `0.85..2.8 sp`，碰撞裕量 `0.28 sp` | 大跨度跳进（跨 2 八度）连线端头抬升与防“蘑菇头”曲线权重 | Gould p. 112–118 |
 | `TUP-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `tupletNumToBeamGap = 0.45 sp`，`tupletClearance = 0.55 sp`，钩长 `0.65 sp` | 连音括号何时省略（如含断杠或跨越休止符）及多位数字缺口宽度 | Gould p. 196–200 |
+| `REP-03` | `spec/08-tuplets-cadenza-grace-repeats.md` | 顶谱表一二房括号线宽 `0.16 sp`（SMuFL），清障 `>= 1.0 sp`，折钩高 `~1.5 sp`，跨系统续行重复标签 | 极窄多系统折行下二房跨行括号标签重复位置与高加线/标签避让 | Gould p. 235–240 |
 | `CAD-01` | `spec/08-tuplets-cadenza-grace-repeats.md` | `\cadenzaOn` 下未加 `[` `]` 的连续音符默认按每 4 音分组 | 华彩长音阶按 4 音、6 音或节拍习惯分组的排版审美 | Gould p. 566 |
 | `GRC-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `graceScale = 0.65`，符干宽 `metrics.engravingDefaults.stemThickness * 0.75`（Bravura 默认 `0.09 sp`），内部/宿主间距 `0.45 sp` | 倚音在双拍子拥挤小节内与小节线/前音符的间隙压缩极限 | Gould p. 127–131 |
 | `GRC-03` | `spec/08-tuplets-cadenza-grace-repeats.md` | 多音成杠短倚音对角斜线（长度 `1.4 sp`，斜率 `+0.8`） | 单音（使用 SMuFL 锚点）vs 多音成杠倚音的斜线角度与穿透位置 | Gould p. 129–130 |
@@ -281,3 +282,17 @@ Cycle 7 针对高危 P0 缺陷修复（同度合并几何归属、复调/连音/
 1. **同谱表双声部共享节拍线变音状态（`IR-04`）**：`reconcilePolyphonyAccidentals` 按 `beatStart` 切片协调合并后的 `v1`/`v2`（及前置 `gracePrefix`）变音记号、跨声部消除（`fis'4` 后 `f'4` 显式标 `♮`）、同拍异变音冲突双显并重置状态、及延音抑制/提示继承。
 2. **跨系统单音连音符延续分段（`TUP-02`）**：`layoutTuplets` 允许 `tup.eventIds.length >= 2 && entries.length >= 1` 的跨行单音分段按 `max(1.5, inkW + numeralPadding + 0.6)` 渲染清晰延续括号与 `N` / `N:M` 数字，断口绝不侵占两侧折钩。
 3. **严格 TypeScript 生态契约（`ECO-01`）**：`MarkdownItLike` / `notulaMarkdownItPlugin` 泛型兼容上游 `markdown-it` 的 `Token` 子集与多参数 `RenderRule`，同时 `examples/obsidian-plugin/main.ts` `onload(plugin = this)` 诚实定位为零依赖参考适配器（外部 `main.js` 打包纳入后续版本候选）。
+
+---
+
+## 16. Cycle 9 收敛不变量
+
+Cycle 9 聚焦一二房反复括号（`\volta 1` / `\volta 2` / `\volta 0`）、两遍回放状态隔离、嵌套反复守卫、跨系统 `:|:` 拆分、左侧边界标注夹紧与深色模式嵌入默认色，核心闭环不变量如下：
+
+1. **Volta 语法、验证与嵌套反复守卫（`REP-02`、`AUD-07`）**：
+   - `\volta 0 | 1 | 2` 严格限定顶层谱表小节边界（禁止嵌入 `<< >>` / `\tuplet`）；`resolveScoreRepeats` 产出 `ScoreIR.voltas` 并校验起止配对、闭合、禁止 `\volta 1` 变调/变拍与跨房弧线（`IR_VOLTA_*`），检测到嵌套或重叠反复时发出 `IR_NESTED_REPEAT` 并置 `ScoreIR.hasInvalidRepeats = true`。
+   - `buildMeasureOrder` 在 `hasInvalidRepeats === true` 或 `expandRepeats === false` 时统一回退线性 `[0 .. N-1]`（受 `MAX_PLAYBACK_OCCURRENCES` 上限保护）；合法 Volta 精确展开两遍顺序并跳过一房，依赖 `restoreOnEntry` 与防回跳延音守卫保证一房的力度、hairpin、速度与延音线绝不泄漏至第 2 遍或二房，且正确处理二房末尾 `:|:` 开启后续新反复段。
+2. **Volta 括号排版与跨系统 `:|:` 拆分（`REP-03`、`REP-01`）**：
+   - 新增 `LineShape.role: 'voltaBracket'`（线宽 `0.16 sp`）与 `TextBox.role: 'voltaLabel'`，仅在顶层谱表上方按同系统齐平 `y` 清障 `>= 1.0 sp` 绘制 `~1.5 sp` 折钩（二房右钩受 `ending2Closed` 控制）与 `'1.'`/`'2.'` 标签，并支持跨系统折行切片与续行重复标签；系统末尾 `:|:` 自动拆分为切出末尾 `:|` 与续行前导后 `|:` 并保持 DP 宽度一致。
+3. **左侧标注边界夹紧与嵌入 `currentColor`（`SYS-05`、`ECO-01`）**：
+   - 最左侧音符上的长上方/下方标注与罗马数字强制夹紧至 `bbox.minX >= staffStartX`（系统左界 `>= 0`）并同步更新 `overflowed` 与 `LayoutTree.width`；Markdown / Rehype / Obsidian 嵌入适配器新增 `NotulaPluginOptions.color` 默认 `'currentColor'`，同时保留独立 `emitSvg` / `compileMicro` 默认 `#18181b`。
