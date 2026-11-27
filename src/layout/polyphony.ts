@@ -3,7 +3,7 @@ import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { ACCIDENTAL_CONSTANTS } from './accidentals.js';
 import { getItemBBox } from './annotations.js';
 import { GRACE_CONSTANTS } from './grace.js';
-import { ARPEGGIO_CONSTANTS } from './stems-chords.js';
+import { ARPEGGIO_CONSTANTS, BREATH_CONSTANTS } from './stems-chords.js';
 import {
   shiftItemX,
   shiftItemY,
@@ -37,6 +37,7 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
     arpeggios: col.arpeggios.map((a) => shiftItemX(a, dx)),
     dots: col.dots.map((d) => shiftItemX(d, dx)),
     restGlyph: col.restGlyph ? shiftItemX(col.restGlyph, dx) : null,
+    breathGlyph: col.breathGlyph ? shiftItemX(col.breathGlyph, dx) : null,
     unBeamedStem: col.unBeamedStem ? shiftItemX(col.unBeamedStem, dx) : null,
     unBeamedFlag: col.unBeamedFlag ? shiftItemX(col.unBeamedFlag, dx) : null,
     graceItems: col.graceItems.map((gi) => shiftItemX(gi, dx)),
@@ -70,6 +71,7 @@ export function recomputeColumnExtents(col: ColumnLayout): ColumnLayout {
   for (const arp of col.arpeggios) spanB(arp.bbox);
   for (const d of col.dots) spanB(d.bbox);
   if (col.restGlyph) spanB(col.restGlyph.bbox);
+  if (col.breathGlyph) spanB(col.breathGlyph.bbox);
   if (col.unBeamedFlag) spanB(col.unBeamedFlag.bbox);
   if (col.unBeamedStem) {
     const ht = col.unBeamedStem.thickness / 2;
@@ -216,11 +218,25 @@ function resolveCrossVoiceAccidentals(
   const placedUnits: BBox[] = v1Units.map((u) => u.bbox);
 
   // Push any v1 accidental units if they intersect v2 heads/ledgers (possible when v2 < v1 crossed)
-  const fixedV1Accs: GlyphBox[] = [];
+  const fixedV1Units: AccidentalUnit[] = [];
+  let anyV1Moved = false;
   for (let i = 0; i < v1Units.length; i++) {
-    const resolved = shiftAccidentalUnitLeft(v1Units[i]!, staticObstacles, placedUnits, i);
+    const resolved = shiftAccidentalUnitLeft(v1Units[i]!, staticObstacles, []);
+    if (Math.abs(resolved.bbox.minX - v1Units[i]!.bbox.minX) > 1e-6) {
+      anyV1Moved = true;
+    }
     placedUnits[i] = resolved.bbox;
-    fixedV1Accs.push(...resolved.glyphs);
+    fixedV1Units.push(resolved);
+  }
+  const fixedV1Accs: GlyphBox[] = [];
+  if (anyV1Moved) {
+    for (let i = 0; i < fixedV1Units.length; i++) {
+      const resolved = shiftAccidentalUnitLeft(fixedV1Units[i]!, staticObstacles, placedUnits, i);
+      placedUnits[i] = resolved.bbox;
+      fixedV1Accs.push(...resolved.glyphs);
+    }
+  } else {
+    for (const u of fixedV1Units) fixedV1Accs.push(...u.glyphs);
   }
 
   // Push v2 accidental units clear of v1 accidentals, heads/ledgers, and earlier v2 accidental units
@@ -327,6 +343,61 @@ function resolveCrossVoiceDots(
   };
 }
 
+function nonBreathRightExtent(col: ColumnLayout): number {
+  let maxX = -Infinity;
+  for (const h of col.heads) maxX = Math.max(maxX, h.glyph.bbox.maxX);
+  for (const ll of col.ledgerLines) maxX = Math.max(maxX, ll.x1, ll.x2);
+  for (const acc of col.accidentals) maxX = Math.max(maxX, acc.bbox.maxX);
+  for (const arp of col.arpeggios) maxX = Math.max(maxX, arp.bbox.maxX);
+  for (const d of col.dots) maxX = Math.max(maxX, d.bbox.maxX);
+  if (col.restGlyph) maxX = Math.max(maxX, col.restGlyph.bbox.maxX);
+  if (col.unBeamedFlag) maxX = Math.max(maxX, col.unBeamedFlag.bbox.maxX);
+  if (col.unBeamedStem) {
+    maxX = Math.max(maxX, col.unBeamedStem.x1 + col.unBeamedStem.thickness / 2);
+  }
+  for (const gi of col.graceItems) maxX = Math.max(maxX, getItemBBox(gi).maxX);
+  return maxX;
+}
+
+function resolveCrossVoiceBreathMarks(
+  v1: ColumnLayout,
+  v2: ColumnLayout
+): { v1: ColumnLayout; v2: ColumnLayout } {
+  if (!v1.breathGlyph && !v2.breathGlyph) return { v1, v2 };
+
+  let nextV1 = v1;
+  let nextV2 = v2;
+  if (nextV1.breathGlyph && nextV2.breathGlyph) {
+    if (
+      nextV2.breathGlyph.glyphName === 'caesura' &&
+      nextV1.breathGlyph.glyphName !== 'caesura'
+    ) {
+      nextV1 = { ...nextV1, breathGlyph: null };
+    } else {
+      nextV2 = { ...nextV2, breathGlyph: null };
+    }
+  }
+
+  const maxRight = Math.max(nonBreathRightExtent(nextV1), nonBreathRightExtent(nextV2));
+  const ensureClear = (col: ColumnLayout): ColumnLayout => {
+    if (!col.breathGlyph) return recomputeColumnExtents(col);
+    const gap =
+      col.breathGlyph.glyphName === 'caesura'
+        ? BREATH_CONSTANTS.caesuraGap
+        : BREATH_CONSTANTS.commaGap;
+    let bg = col.breathGlyph;
+    if (Number.isFinite(maxRight) && bg.bbox.minX < maxRight + gap - 1e-6) {
+      bg = shiftItemX(bg, maxRight + gap - bg.bbox.minX);
+    }
+    return recomputeColumnExtents({ ...col, breathGlyph: bg });
+  };
+
+  return {
+    v1: ensureClear(nextV1),
+    v2: ensureClear(nextV2),
+  };
+}
+
 function buildRestLedgerLine(rest: GlyphBox, metrics: SmuflMetrics): LineShape {
   const ext = metrics.engravingDefaults.legerLineExtension;
   const thickness = metrics.engravingDefaults.legerLineThickness;
@@ -399,11 +470,12 @@ export function resolveVoicePairCollision(
 
   if (v1.event.kind === 'rest' || v2.event.kind === 'rest') {
     const restResolved = resolveRestCollision(v1, v2, metrics);
-    return resolveCrossVoiceAccidentals(restResolved.v1, restResolved.v2);
+    const accRes = resolveCrossVoiceAccidentals(restResolved.v1, restResolved.v2);
+    return resolveCrossVoiceBreathMarks(accRes.v1, accRes.v2);
   }
 
   if (v1.heads.length === 0 || v2.heads.length === 0) {
-    return { v1, v2 };
+    return resolveCrossVoiceBreathMarks(v1, v2);
   }
 
   const v1MinStep = v1.heads[0]!.staffStep;
@@ -500,7 +572,8 @@ export function resolveVoicePairCollision(
   }
 
   const accRes = resolveCrossVoiceAccidentals(v1, v2);
-  return resolveCrossVoiceDots(accRes.v1, accRes.v2, metrics);
+  const dotRes = resolveCrossVoiceDots(accRes.v1, accRes.v2, metrics);
+  return resolveCrossVoiceBreathMarks(dotRes.v1, dotRes.v2);
 }
 
 /**

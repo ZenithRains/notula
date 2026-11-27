@@ -15,6 +15,7 @@ import type {
   OttavaShift,
   PedalKind,
   PitchLetter,
+  BreathMarkKind,
   Span,
   TimeSignatureSymbol,
 } from '../dsl/ast.js';
@@ -22,6 +23,7 @@ import type {
 export type {
   ArpeggioKind,
   ArticulationKind,
+  BreathMarkKind,
   DynamicKind,
   HairpinKind,
   MarkPlacement,
@@ -112,6 +114,7 @@ export interface NoteOrChordEventIR {
   readonly articulations?: readonly ArticulationIR[];
   readonly ornament?: OrnamentIR;
   readonly arpeggio?: ArpeggioKind;
+  readonly breathMark?: BreathMarkKind;
   readonly dynamic?: DynamicIR;
   readonly gracePrefix?: readonly GraceEventIR[];
   readonly tupletIds?: readonly string[];
@@ -132,6 +135,7 @@ export interface RestEventIR {
   readonly beamCount: 0;
   readonly annotations?: AnnotationIR;
   readonly articulations?: readonly ArticulationIR[];
+  readonly breathMark?: BreathMarkKind;
   readonly dynamic?: DynamicIR;
   readonly tupletIds?: readonly string[];
   readonly voiceId?: string;

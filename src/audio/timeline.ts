@@ -1161,10 +1161,20 @@ export function buildPlaybackTimeline(
         const gate = getGateMultiplier(curEntry.ev.articulations);
         const priorMappedDur = curEntry.startSec - hostStartSec;
         const terminalMappedDur = curEntry.durSec;
-        const durationSec = Math.max(
+        let durationSec = Math.max(
           MIN_NOTE_DURATION_SEC,
           priorMappedDur + terminalMappedDur * gate
         );
+        const breathMark = curEntry.ev.breathMark;
+        if (breathMark !== undefined) {
+          const cutSec =
+            breathMark === 'caesura'
+              ? Math.min(0.32, Math.max(0.14, terminalMappedDur * 0.4))
+              : Math.min(0.16, Math.max(0.06, terminalMappedDur * 0.22));
+          const breathCap =
+            priorMappedDur + Math.max(MIN_NOTE_DURATION_SEC, terminalMappedDur - cutSec);
+          durationSec = Math.min(durationSec, breathCap);
+        }
         const velocity = Math.min(1.0, entry.attackVel * attackBoost);
         const rollIdx = arpeggioRanks ? arpeggioRanks[pIdx]! : 0;
         const pitchStartSec =

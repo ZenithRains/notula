@@ -27,6 +27,7 @@ export type ArticulationKind = 'staccato' | 'tenuto' | 'accent' | 'marcato' | 'f
 export type OrnamentKind = 'trill' | 'prall' | 'mordent' | 'turn';
 export type PedalKind = 'on' | 'off';
 export type ArpeggioKind = 'normal' | 'up' | 'down';
+export type BreathMarkKind = 'comma' | 'caesura';
 export type OttavaShift = -1 | 0 | 1;
 export type MarkPlacement = 'auto' | 'above' | 'below';
 export type DynamicKind = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff' | 'sfz' | 'fp';
@@ -57,6 +58,11 @@ export interface PedalMarkAst {
 
 export interface ArpeggioAst {
   readonly kind: ArpeggioKind;
+  readonly span: Span;
+}
+
+export interface BreathMarkAst {
+  readonly kind: BreathMarkKind;
   readonly span: Span;
 }
 
@@ -149,6 +155,7 @@ export type AstStatement =
       readonly hairpins?: readonly HairpinMarkAst[];
       readonly pedals?: readonly PedalMarkAst[];
       readonly arpeggios?: readonly ArpeggioAst[];
+      readonly breathMarks?: readonly BreathMarkAst[];
       readonly span: Span;
     }
   | {
@@ -160,6 +167,7 @@ export type AstStatement =
       readonly dynamics?: readonly DynamicAst[];
       readonly hairpins?: readonly HairpinMarkAst[];
       readonly pedals?: readonly PedalMarkAst[];
+      readonly breathMarks?: readonly BreathMarkAst[];
       readonly span: Span;
     }
   | {
@@ -170,6 +178,7 @@ export type AstStatement =
       readonly dynamics?: readonly DynamicAst[];
       readonly hairpins?: readonly HairpinMarkAst[];
       readonly pedals?: readonly PedalMarkAst[];
+      readonly breathMarks?: readonly BreathMarkAst[];
       readonly span: Span;
     }
   | {
@@ -189,6 +198,7 @@ export type AstStatement =
       readonly hairpins?: readonly HairpinMarkAst[];
       readonly pedals?: readonly PedalMarkAst[];
       readonly arpeggios?: readonly ArpeggioAst[];
+      readonly breathMarks?: readonly BreathMarkAst[];
       readonly span: Span;
     }
   | {

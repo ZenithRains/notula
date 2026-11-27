@@ -1,6 +1,6 @@
 # Spec 14 — 奏法记号、装饰音、力度记号、延长音与渐变力度连线规范
 
-本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）、渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）、钢琴延音踏板记号（`PEDAL-01`–`PEDAL-02`）与和弦琶音记号（`ARP-01`–`ARP-02`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络、调性感知装饰音、物理踏板延音与琶音滚动发声实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`、`AUD-09`、`AUD-10`）。
+本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）、渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）、钢琴延音踏板记号（`PEDAL-01`–`PEDAL-02`）、和弦琶音记号（`ARP-01`–`ARP-02`）与呼吸记号/顿音（`PHR-01`–`PHR-02`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络、调性感知装饰音、物理踏板延音、琶音滚动发声与呼吸分句缩尾实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`、`AUD-09`、`AUD-10`、`AUD-11`）。
 
 ---
 
@@ -371,7 +371,53 @@
 
 ---
 
-## 7. 黄金测试乐句（Golden Test Snippets）
+## 7. 呼吸记号与顿音（Breath Marks & Caesura: `\breathe` / `\caesura`）
+
+### `PHR-01` DSL 后缀语法、宿主约束与 Music IR 归一 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法与单事件分句呼吸语义约束。
+- **定义**：
+  1. **支持种类（2 类 `BreathMarkKind`）**：
+     - `\breathe`（`kind: 'comma'`，换气逗号 `breathMarkComma`）；
+     - `\caesura`（`kind: 'caesura'`，双斜线顿音 `caesura`）。
+  2. **宿主约束与诊断码**：
+     - 允许作为后缀附着于音符（`note`）、和弦（`chord`）、普通休止符（`r<dur>`）与整小节休止符（`\measureRest`），可与 `~`、`(`、`)`、奏法、力度、渐变连线、踏板、装饰音、琶音、文本标注及 `@tag` 任意交错附着；
+     - 空白占位符（`s<dur>`）附着触发警告 `PARSE_INVALID_BREATH_PLACEMENT` 并忽略；
+     - 显式方向/连字符前缀（`^\breathe` / `_\breathe` / `-\breathe` / `^\caesura` / `_\caesura` / `-\caesura`）保留记号本身并触发警告 `PARSE_INVALID_BREATH_PLACEMENT`（按默认谱表顶沿分句记号处理）；
+     - 孤立命令报 `PARSE_ORPHAN_POSTFIX`；倚音块（`\grace` / `\acciaccatura`）内附着报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  3. **IR 归一（`normalizeBreathMark`）**：
+     - 同事件若附着多种呼吸记号，报警告 `IR_CONFLICTING_BREATH_MARK` 并保留首次出现的种类；
+     - 写入 `NoteOrChordEventIR.breathMark?: BreathMarkKind` 与 `RestEventIR.breathMark?: BreathMarkKind`。
+- **可测不变量（Invariants）**：
+  - `c'4\breathe`、`<c' e'>4\caesura`、`r4\breathe`、`\measureRest\caesura` 均合法且零诊断。
+  - `s4\breathe` 与 `c'4^\breathe` 触发 `PARSE_INVALID_BREATH_PLACEMENT`；`\grace { d'8\breathe } c'4` 触发 `IR_UNSUPPORTED_GRACE_MARK`；`c'4\breathe\caesura` 触发 `IR_CONFLICTING_BREATH_MARK` 并保留 `'comma'`。
+
+---
+
+### `PHR-02` Bravura 1.482 度量、纯 `sp` 排版与多声部去重 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 114`）与 Gould *Behind Bars* p. 166–168。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**：
+
+| `BreathMarkKind` | `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `'comma'` | `breathMarkComma` | `U+E4CE` | `[0.004, 0.008]` | `[0.608, 1.004]` | `0.604` | `0.996` |
+| `'caesura'` | `caesura` | `U+E4D1` | `[0, -0.004]` | `[1.536, 2.128]` | `1.536` | `2.132` |
+
+- **纯 `sp` 定位、水平空间预留与复调去重 `[VERIFY-BOOK]`**：
+  1. **`BREATH_CONSTANTS` 与垂直基准**：
+     - 全部坐标与净空以纯 `sp` 计算：`breathMarkComma` 置于第 5 线（`y = +2.0 sp`）上方外沿，`caesura` 跨第 4–5 线/谱表上沿标准位置放置；
+     - 在水平重叠范围内扫描符杠、符干、高加线、符头及同柱奏法等上方墨迹，必要时向上抬升以保持与高音符杠及高音加线的安全净空（`beam clearance`），垂直包络同步计入 `measureItemsVerticalEnvelope` / `GRAND-02` / `SYS-05`。
+  2. **右缘水平排布与小节线/后继列预留**：
+     - 锚定于宿主列右侧（避开本列符头、符尾、附点、右侧二度假移符头及奏法/弧线端头），通过列/小节水平右延伸预留（`rightExtent` / `barline` 净空）确保字形右缘不与紧邻小节线（含 `:|` / `|:` / `||` / `|.`）或下一拍音符及前导升降号发生碰撞。
+  3. **复调去重与中性 SVG 契约**：
+     - 当双声部 `<< v1 \\ v2 >>` 在同谱表、同小节、同拍位均标注同位置呼吸/顿音时，按拍位去重仅绘制一枚，避免 `v1`/`v2` 叠印重影；
+     - 产出的 `GlyphBox` 使用 `role: 'breathMark'`（`.notula-breath-mark`），不纳入 `PLAYBACK_OWNED_GLYPH_ROLES`（严禁输出 `data-event-id`），同时完整支持 Font `<text>`、Standalone `<path>` 及 `@hl` 着色渲染。
+- **可测不变量（Invariants）**：
+  - `breathMarkComma` 与 `caesura` 的 `bbox` 严格符合 `spec/smufl-mvp-metrics.json` 实测边界，且全部图形不撞击宿主符头/附点/符杠与后续小节线/音符。
+  - 双声部同拍位同时含 `\breathe` 时仅输出 1 枚 `breathMarkComma`；`.notula-breath-mark` 不携带 `data-event-id`。
+
+---
+
+## 8. 黄金测试乐句（Golden Test Snippets）
 
 ```lilypond
 % 1. 复合奏法、非豁免圆滑线与延长音同步时钟

@@ -9,6 +9,8 @@ import type {
   AstStatement,
   BarlineKind,
   BaseDurationDen,
+  BreathMarkAst,
+  BreathMarkKind,
   ClefName,
   Diagnostic,
   DynamicAst,
@@ -41,6 +43,7 @@ const ALL_DYNAMICS = new Set<DynamicKind>([...STEADY_DYNAMICS, 'sfz', 'fp']);
 const ALL_ORNAMENTS = new Set<OrnamentKind>(['trill', 'prall', 'mordent', 'turn']);
 const PEDAL_MAP: Readonly<Record<string, PedalKind>> = { sustainOn: 'on', sustainOff: 'off' };
 const ARPEGGIO_MAP: Readonly<Record<string, ArpeggioKind>> = { arpeggio: 'normal', arpeggioUp: 'up', arpeggioDown: 'down' };
+const BREATH_MAP: Readonly<Record<string, BreathMarkKind>> = { breathe: 'comma', caesura: 'caesura' };
 
 function mergeSpan(a: Span, b: Span): Span {
   return { start: a.start, end: b.end };
@@ -202,6 +205,7 @@ export function parse(source: string): AstDocument {
     hairpins: HairpinMarkAst[];
     pedals: PedalMarkAst[];
     arpeggios: ArpeggioAst[];
+    breathMarks: BreathMarkAst[];
     extraBeams: AstStatement[];
     endSpan: Span | null;
   } => {
@@ -218,6 +222,7 @@ export function parse(source: string): AstDocument {
     const hairpins: HairpinMarkAst[] = [];
     const pedals: PedalMarkAst[] = [];
     const arpeggios: ArpeggioAst[] = [];
+    const breathMarks: BreathMarkAst[] = [];
     const extraBeams: AstStatement[] = [];
     let endSpan: Span | null = null;
 
@@ -259,6 +264,15 @@ export function parse(source: string): AstDocument {
         return false;
       }
       arpeggios.push({ kind, span });
+      return true;
+    };
+
+    const pushBreath = (kind: BreathMarkKind, span: Span): boolean => {
+      if (hostKind === 'spacer') {
+        warn('PARSE_INVALID_BREATH_PLACEMENT', 'Breath mark invalid on spacer', span);
+        return false;
+      }
+      breathMarks.push({ kind, span });
       return true;
     };
 
@@ -338,7 +352,7 @@ export function parse(source: string): AstDocument {
           // handled above
         } else if (
           arg.type === 'command' &&
-          (arg.name === 'fermata' || ALL_DYNAMICS.has(arg.name as DynamicKind) || ALL_ORNAMENTS.has(arg.name as OrnamentKind) || arg.name in PEDAL_MAP || arg.name in ARPEGGIO_MAP)
+          (arg.name === 'fermata' || ALL_DYNAMICS.has(arg.name as DynamicKind) || ALL_ORNAMENTS.has(arg.name as OrnamentKind) || arg.name in PEDAL_MAP || arg.name in ARPEGGIO_MAP || arg.name in BREATH_MAP)
         ) {
           const cmdTok = next() as Extract<Token, { type: 'command' }>;
           endSpan = cmdTok.span;
@@ -351,6 +365,10 @@ export function parse(source: string): AstDocument {
           } else if (cmdTok.name in ARPEGGIO_MAP) {
             if (pushArpeggio(ARPEGGIO_MAP[cmdTok.name]!, sp)) {
               warn('PARSE_INVALID_ARPEGGIO_PLACEMENT', 'Placement ignored on arpeggio', sp);
+            }
+          } else if (cmdTok.name in BREATH_MAP) {
+            if (pushBreath(BREATH_MAP[cmdTok.name]!, sp)) {
+              warn('PARSE_INVALID_BREATH_PLACEMENT', 'Placement ignored on breath mark', sp);
             }
           } else pushDynamic(cmdTok.name as DynamicKind, placement, sp);
         } else if (arg.type === 'hairpin') {
@@ -379,6 +397,13 @@ export function parse(source: string): AstDocument {
           if (hostKind === 'rest' || hostKind === 'spacer') pushHostError(`Fingering invalid on ${hostKind}`, intTok.span);
           else if (intTok.value < 0 || intTok.value > 5) err('PARSE_INVALID_FINGERING', `Invalid fingering "-${intTok.raw}"`, intTok.span);
           else fingerings.push({ digit: intTok.value as FingeringDigit, placement: 'above', span: mergeSpan(opTok.span, intTok.span) });
+        } else if (arg.type === 'command' && arg.name in BREATH_MAP) {
+          const cmdTok = next() as Extract<Token, { type: 'command' }>;
+          endSpan = cmdTok.span;
+          const sp = mergeSpan(opTok.span, cmdTok.span);
+          if (pushBreath(BREATH_MAP[cmdTok.name]!, sp)) {
+            warn('PARSE_INVALID_BREATH_PLACEMENT', 'Placement ignored on breath mark', sp);
+          }
         } else {
           err('PARSE_INVALID_POSTFIX', 'Expected articulation or fingering after "-"', opTok.span);
         }
@@ -421,6 +446,12 @@ export function parse(source: string): AstDocument {
           pushArpeggio(ARPEGGIO_MAP[t.name]!, cmdTok.span);
           continue;
         }
+        if (t.name in BREATH_MAP) {
+          const cmdTok = next() as Extract<Token, { type: 'command' }>;
+          endSpan = cmdTok.span;
+          pushBreath(BREATH_MAP[t.name]!, cmdTok.span);
+          continue;
+        }
       }
       break;
     }
@@ -439,6 +470,7 @@ export function parse(source: string): AstDocument {
       hairpins,
       pedals,
       arpeggios,
+      breathMarks,
       extraBeams,
       endSpan,
     };
@@ -1062,7 +1094,7 @@ export function parse(source: string): AstDocument {
       }
 
       default: {
-        if (cmd.name === 'fermata' || ALL_DYNAMICS.has(cmd.name as DynamicKind) || ALL_ORNAMENTS.has(cmd.name as OrnamentKind) || cmd.name in PEDAL_MAP || cmd.name in ARPEGGIO_MAP) {
+        if (cmd.name === 'fermata' || ALL_DYNAMICS.has(cmd.name as DynamicKind) || ALL_ORNAMENTS.has(cmd.name as OrnamentKind) || cmd.name in PEDAL_MAP || cmd.name in ARPEGGIO_MAP || cmd.name in BREATH_MAP) {
           err('PARSE_ORPHAN_POSTFIX', `Orphan \\${cmd.name}`, cmd.span);
         } else {
           err('PARSE_UNKNOWN_COMMAND', `Unknown "\\${cmd.name}"`, cmd.span);
@@ -1135,6 +1167,7 @@ export function parse(source: string): AstDocument {
     dynamics: post.dynamics.length > 0 ? post.dynamics : undefined,
     hairpins: post.hairpins.length > 0 ? post.hairpins : undefined,
     pedals: post.pedals.length > 0 ? post.pedals : undefined,
+    breathMarks: post.breathMarks.length > 0 ? post.breathMarks : undefined,
   });
   const pickNoteMarks = (post: ParsedPost) => ({
     tie: post.tie || undefined,

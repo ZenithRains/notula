@@ -147,6 +147,9 @@ const MVP_GLYPHS = [
   'wiggleArpeggiatoDown',
   'wiggleArpeggiatoUpArrow',
   'wiggleArpeggiatoDownArrow',
+  // Cycle 14 Breath Marks & Caesura (2)
+  'breathMarkComma',
+  'caesura',
 ];
 
 async function fetchJson(url) {
@@ -301,8 +304,8 @@ export const BRAVURA_METRICS: SmuflMetrics = {
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 112) {
-    throw new Error(`Expected 112 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 114) {
+    throw new Error(`Expected 114 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

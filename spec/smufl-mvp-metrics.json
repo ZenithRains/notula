@@ -7,7 +7,7 @@
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 112,
+  "glyphCount": 114,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -2072,6 +2072,38 @@
           0
         ]
       }
+    },
+    "breathMarkComma": {
+      "codepoint": "U+E4CE",
+      "unicode": "",
+      "bBoxSW": [
+        0.004,
+        0.008
+      ],
+      "bBoxNE": [
+        0.608,
+        1.004
+      ],
+      "width": 0.604,
+      "height": 0.996,
+      "advanceWidth": 0.612,
+      "anchors": null
+    },
+    "caesura": {
+      "codepoint": "U+E4D1",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.004
+      ],
+      "bBoxNE": [
+        1.536,
+        2.128
+      ],
+      "width": 1.536,
+      "height": 2.132,
+      "advanceWidth": 1.54,
+      "anchors": null
     }
   }
 }

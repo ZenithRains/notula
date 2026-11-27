@@ -310,8 +310,9 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
     } else if (item.kind === 'glyph') {
       const gx = toSvgX(item.x);
       const gy = toSvgY(item.y);
+      const roleClass = item.role === 'breathMark' ? 'notula-breath-mark' : `notula-${item.role}`;
       const attrs: Record<string, string> = {
-        class: `notula-glyph notula-${item.role}`,
+        class: `notula-glyph ${roleClass}`,
         'data-glyph': item.glyphName,
       };
       let children: readonly string[] = [];

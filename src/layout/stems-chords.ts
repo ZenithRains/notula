@@ -1,4 +1,4 @@
-import type { BaseDurationDen, ClefName } from '../dsl/ast.js';
+import type { BaseDurationDen, BreathMarkKind, ClefName } from '../dsl/ast.js';
 import type { NoteOrChordEventIR, PitchIR, RestEventIR, VoiceStemRole } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { layoutChordAccidentals } from './accidentals.js';
@@ -17,6 +17,33 @@ export const ARPEGGIO_CONSTANTS = {
   toObstacleGap: 0.35,
   verticalOverhang: 0.45,
 } as const;
+
+export const BREATH_CONSTANTS = {
+  commaY: 2.1,
+  caesuraY: 0.9,
+  commaGap: 0.45,
+  caesuraGap: 0.5,
+  scale: 1.0,
+  beamClearGap: 0.35,
+} as const;
+
+/**
+ * PHR-02: Build a breath mark (`breathMarkComma` or `caesura`) right of `anchorRightX`
+ * with no `sourceId` so playback highlighting never toggles phrase marks.
+ */
+export function buildBreathGlyph(
+  kind: BreathMarkKind,
+  anchorRightX: number,
+  metrics: SmuflMetrics
+): GlyphBox {
+  const glyphName: SmuflGlyphName = kind === 'caesura' ? 'caesura' : 'breathMarkComma';
+  const gap = kind === 'caesura' ? BREATH_CONSTANTS.caesuraGap : BREATH_CONSTANTS.commaGap;
+  const y = kind === 'caesura' ? BREATH_CONSTANTS.caesuraY : BREATH_CONSTANTS.commaY;
+  const scale = BREATH_CONSTANTS.scale;
+  const m = metrics.glyphs[glyphName];
+  const x = anchorRightX + gap - m.bBoxSW[0] * scale;
+  return makeGlyphBox(glyphName, x, y, 'breathMark', metrics, scale);
+}
 
 export function chooseStemDirection(steps: readonly number[]): 'up' | 'down' {
   if (steps.length === 0) return 'down';
@@ -145,6 +172,13 @@ export function layoutRestColumn(
     rightExtent = Math.max(rightExtent, d.bbox.maxX);
   }
 
+  const breathGlyph = event.breathMark
+    ? buildBreathGlyph(event.breathMark, rightExtent, metrics)
+    : null;
+  if (breathGlyph) {
+    rightExtent = Math.max(rightExtent, breathGlyph.bbox.maxX);
+  }
+
   const restCenterX = (restGlyph.bbox.minX + restGlyph.bbox.maxX) / 2;
   const belowLabelLocal =
     event.annotations && event.annotations.below.length > 0
@@ -164,6 +198,7 @@ export function layoutRestColumn(
     arpeggios: [],
     dots,
     restGlyph,
+    breathGlyph,
     unBeamedStem: null,
     unBeamedFlag: null,
     graceItems: [],
@@ -461,6 +496,13 @@ export function layoutNoteColumn(
     ext(unBeamedStem.x1 - unBeamedStem.thickness / 2, unBeamedStem.x1 + unBeamedStem.thickness / 2);
   }
 
+  const breathGlyph = event.breathMark
+    ? buildBreathGlyph(event.breathMark, rightExtent, metrics)
+    : null;
+  if (breathGlyph) {
+    ext(breathGlyph.bbox.minX, breathGlyph.bbox.maxX);
+  }
+
   const headCenterX =
     heads.length > 0 ? (heads[0]!.glyph.bbox.minX + heads[0]!.glyph.bbox.maxX) / 2 : 0.59;
   const evColor = resolveHighlightColor(event.highlight, palette);
@@ -488,6 +530,7 @@ export function layoutNoteColumn(
     arpeggios,
     dots,
     restGlyph: null,
+    breathGlyph,
     unBeamedStem,
     unBeamedFlag,
     graceItems: [],

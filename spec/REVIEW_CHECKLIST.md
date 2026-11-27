@@ -28,7 +28,9 @@
 | `ACC-01` | `spec/04-accidentals.md` | `accidentalToNoteGap = 0.28 sp` | 单升号/双升号/重降号视觉中心不同，统一外框间距与传统光学微调差异 | Gould p. 79–80 / Ross p. 131 |
 | `ACC-02` | `spec/04-accidentals.md` | `accVerticalPad = 0.15 sp` + BBox 判定 | 升号或还原号垂直过紧时可能引发视觉错觉 | Gould p. 80–81 |
 | `ACC-03` | `spec/04-accidentals.md` | `accColumnGap = 0.18 sp`，外缘向内交替列分配 | 3 个以上复杂音程（如减七和弦、四音密集簇）列顺序的传统习惯特例 | Gould p. 80–82 / Read p. 135 |
-| `ACC-04` | `spec/04-accidentals.md` | Phase 2 Bravura `cutOut` 咬合优化 | 咬合后可能影响可读性，需限制最大缩进量 | SMuFL Anchors |
+| `ACC-04` | `spec/04-accidentals.md` | `cutOutMargin = 0.03 sp`，仅对无括号常规变音记号执行 Column 0 对齐与逐字形可用 `cutOut` 锚点禁区扫描微嵌合（`ACC-07` 括号单元豁免） | 嵌合过紧导致相邻升降号视觉粘连或特定字体缺少某象限 `cutOut` 锚点 | Gould p. 80–82 / SMuFL Anchors |
+| `PHR-02` | `spec/14-articulations-dynamics.md` | `BREATH_CONSTANTS`：第 5 线上方 `breathMarkComma` 与跨上沿 `caesura` 垂直定位、符杠/高加线净空、右缘与小节线/后继列预留、双声部拍位去重 | 密集符尾/小节线处呼吸逗号与小节线或下一小节首音升号视觉压迫 | Gould p. 166–168 |
+| `AUD-11` | `spec/13-standalone-audio-ecosystem.md` | `\breathe` 截断 `[0.06..0.16] s`（`0.22 * terminalDur`）、`\caesura` 截断 `[0.14..0.32] s`（`0.40 * terminalDur`），取 `min(gateDur, breathCap)` 不改变拍点与 `visualSpans` | 不同速度下长音/短音分句呼吸空隙感与 `\caesura` 实际可辨停顿感 | 试听主观与声学校验 |
 | `ACC-06` | `spec/04-accidentals.md` | 跨小节延音线经同小节任意延续抑制，首个同音名不同变音的独立音符自动赋予 `(♮)`/`(♯)`/`(♭)` 提示变音 | 跨乐句长延音后同小节内是否仅对首个独立音提示 | Gould p. 80–82 / Read p. 136–138 |
 | `ACC-07` | `spec/04-accidentals.md` | 括号提示单元 `parenGap = 0.04 sp`（倚音缩放 `0.65`），三字形原子右向左排布与跨声部整组平移 | 左右括号与重降/升号侧翼贴合松紧度 | Gould p. 82–83 |
 | `BEAM-01` | `spec/05-beaming.md` | `4/4` 拍连续 4 个 8 分音符合并成一组（不跨第 2–3 拍中线） | 古典声乐（分音节）vs 器乐（合并成半小节）流派差异 | Gould p. 153–157 |
@@ -362,3 +364,17 @@ Cycle 13 聚焦和弦琶音记号（`\arpeggio` / `\arpeggioUp` / `\arpeggioDown
    - 依 `ARPEGGIO_CONSTANTS`（`scale = 1.0`、`toObstacleGap = 0.35 sp`、`verticalOverhang = 0.45 sp`）沿垂直跨度居中拼贴，按箭头翼最大右探量反推 `originX` 并计入 `ColumnLayout.leftExtent`，在 `resolveCrossVoiceAccidentals` 中对双声部碰撞列二次左移保距；产出 `role: 'arpeggio'`（无 `data-event-id`、保留 `@hl` 着色与 `<path>` 矢量输出）。
 3. **有界错峰滚奏试听、装饰音/踏板联动与 `visualSpans` 不变性（`AUD-10`）**：
    - 对 `ev.notes.length >= 2` 的琶音和弦按 `midi`（同音高按 `diatonicPitch`）升序/降序滚奏，`stepSec = baseDurSec >= 0.08 ? min(0.045, 0.45 * baseDurSec / (n - 1)) : 0`，使错峰音高同止于 `hostStartSec + durationSec`（`< 0.08 s` 回退齐奏），顶音装饰音与 `gainContour` 跟随 `pitchStartSec`/`pitchDurSec`、`AUD-09` 踏板自然延留全组错峰音、而 `visualSpans` 严格保持拍点原始区间不变；`dist-lib/audio.js` 维持零排版/路径/集成静态闭包隔离与压缩体积上限。
+
+---
+
+## 21. Cycle 14 收敛不变量
+
+Cycle 14 聚焦 Bravura `cutOut` 密集变音咬合优化（`ACC-04`）、呼吸记号与顿音（`\breathe` / `\caesura`）的 DSL/IR 归一（`PHR-01`）、Bravura `114` 字形纯 `sp` 排版（`PHR-02`）与分句缩尾试听（`AUD-11`），核心闭环不变量如下：
+
+1. **Bravura `cutOut` 密集变音咬合与 `ACC-07` 括号豁免（`ACC-04`）**：
+   - 第 `0` 列保持 `accidentalToNoteGap = 0.28 sp` 对齐基准，左邻常规无括号变音记号按各字形实测可用的 `cutOutNE/NW/SE/SW` 锚点与 `cutOutMargin = 0.03 sp` 执行禁区水平扫描嵌合，缺乏对应象限锚点或 `ACC-07` 括号提示三字形单元自动豁免并保持完整矩形间距。
+2. **呼吸记号/顿音 DSL/IR、Bravura 114 字形与纯 `sp` 排版（`PHR-01`、`PHR-02`）**：
+   - 支持音符/和弦/休止符/`\measureRest` 附着 `\breathe`（`'comma'`）与 `\caesura`（`'caesura'`），拒绝 `s` 占位符、方向前缀及倚音内标注（`PARSE_INVALID_BREATH_PLACEMENT`、`IR_UNSUPPORTED_GRACE_MARK`、`IR_CONFLICTING_BREATH_MARK`）。
+   - `spec/smufl-mvp-metrics.json`（`glyphCount = 114`）锁定 `breathMarkComma`（`U+E4CE`）与 `caesura`（`U+E4D1`）；依据 `BREATH_CONSTANTS` 清障符杠/加线、预留右缘与小节线净空、在复调同拍位去重并产出 `role: 'breathMark'`（无 `data-event-id`、保留 `@hl` 与 `<path>` 导出）。
+3. **分句缩尾试听、延音链末段判断与节奏对齐不变性（`AUD-11`）**：
+   - `buildPlaybackTimeline` 仅在延音链终点 `curEntry.ev.breathMark` 处按 `cutSec`（`\breathe` `[0.06..0.16] s`、`\caesura` `[0.14..0.32] s`）计算 `breathCap` 并取 `Math.min(durationSec, breathCap)`，避免与 `\staccato` 双重削减且覆盖滚奏琶音与顶音装饰音，同时严格保持 `visualSpans` 与多谱表节拍时钟不变。

@@ -79,7 +79,7 @@ import {
   PREAMBLE_CONSTANTS,
   type SyncPreambleInput,
 } from './staff.js';
-import { chooseStemDirection, layoutNoteColumn, layoutRestColumn } from './stems-chords.js';
+import { BREATH_CONSTANTS, chooseStemDirection, layoutNoteColumn, layoutRestColumn } from './stems-chords.js';
 import {
   computeSlurDirection,
   computeTieGroupDirections,
@@ -914,7 +914,10 @@ function solveSystemMeasures(
         ? col.restGlyph.bbox.maxX - col.restGlyph.bbox.minX
         : metrics.glyphs.restWhole.width;
       const centerRel = restCenterRelX(col, metrics);
-      needSpan(restW + 2 * fullRestPad);
+      const spanW = col.breathGlyph
+        ? Math.max(restW, 2 * Math.max(centerRel - col.leftExtent, col.rightExtent - centerRel))
+        : restW;
+      needSpan(spanW + 2 * fullRestPad);
       for (const label of col.event.annotations?.above ?? []) {
         needSpan(estimateTextWidthSp(label, PEDAGOGY_CONSTANTS.aboveFontSizeSp) + 2 * fullRestPad);
       }
@@ -2281,6 +2284,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         for (const acc of col.accidentals) colItems.push(shiftItemX(acc, x));
         for (const d of col.dots) colItems.push(shiftItemX(d, x));
         if (col.restGlyph) colItems.push(shiftItemX(col.restGlyph, x));
+        if (col.breathGlyph) colItems.push(shiftItemX(col.breathGlyph, x));
         if (col.unBeamedStem) colItems.push(shiftItemX(col.unBeamedStem, x));
         if (col.unBeamedFlag) colItems.push(shiftItemX(col.unBeamedFlag, x));
 
@@ -2325,6 +2329,49 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
           const res = layoutBeamGroup(bg, columnsById, metrics, options.palette);
           beamedStems.push(...res.stems);
           beamPolygons.push(...res.polygons);
+        }
+      }
+
+      // PHR-02: Lift interior beamed breath marks above colliding beam polygons
+      if (beamPolygons.length > 0) {
+        for (let idx = 0; idx < colItems.length; idx++) {
+          const item = colItems[idx]!;
+          if (item.kind !== 'glyph' || item.role !== 'breathMark') continue;
+          let reqMinY = item.bbox.minY;
+          for (const poly of beamPolygons) {
+            if (poly.points.length === 0) continue;
+            let beamMinX = Infinity;
+            let beamMaxX = -Infinity;
+            let beamTopY = -Infinity;
+            for (const pt of poly.points) {
+              if (pt.x < beamMinX) beamMinX = pt.x;
+              if (pt.x > beamMaxX) beamMaxX = pt.x;
+              if (pt.y > beamTopY) beamTopY = pt.y;
+            }
+            if (beamMaxX >= item.bbox.minX - 0.1 && beamMinX <= item.bbox.maxX + 0.1) {
+              let localBeamTopY = beamTopY;
+              if (poly.points.length === 4) {
+                const xA = poly.points[0]!.x;
+                const xB = poly.points[1]!.x;
+                const topA = Math.max(poly.points[0]!.y, poly.points[3]!.y);
+                const topB = Math.max(poly.points[1]!.y, poly.points[2]!.y);
+                if (Math.abs(xB - xA) > 1e-6) {
+                  const ovMin = Math.max(Math.min(xA, xB), item.bbox.minX - 0.1);
+                  const ovMax = Math.min(Math.max(xA, xB), item.bbox.maxX + 0.1);
+                  const yAt = (qx: number) => topA + ((topB - topA) * (qx - xA)) / (xB - xA);
+                  localBeamTopY = Math.max(yAt(ovMin), yAt(ovMax));
+                } else {
+                  localBeamTopY = Math.max(topA, topB);
+                }
+              }
+              if (item.bbox.minY < localBeamTopY + BREATH_CONSTANTS.beamClearGap) {
+                reqMinY = Math.max(reqMinY, localBeamTopY + BREATH_CONSTANTS.beamClearGap);
+              }
+            }
+          }
+          if (reqMinY > item.bbox.minY + 1e-9) {
+            colItems[idx] = shiftItemY(item, reqMinY - item.bbox.minY);
+          }
         }
       }
 

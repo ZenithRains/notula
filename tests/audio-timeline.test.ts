@@ -2110,4 +2110,111 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
     ]);
   });
+
+  it('AUD-11: trims release tail for \\breathe and \\caesura on terminal tied notes without double-chopping staccato or altering visualSpans/sync', () => {
+    // 1. \breathe trims terminal beat by bounded [0.06..0.16] s (22% of terminalMappedDur)
+    const breatheQuarter = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\breathe d'4 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(breatheQuarter.events).toHaveLength(2);
+    // 120 BPM quarter = 0.5s -> cut = clamp(0.5 * 0.22, 0.06, 0.16) = 0.11s -> 0.39s
+    expect(breatheQuarter.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(breatheQuarter.events[0]!.durationSec).toBeCloseTo(0.39, 9);
+    expect(breatheQuarter.events[1]!.startSec).toBeCloseTo(0.5, 9);
+    expect(breatheQuarter.events[1]!.durationSec).toBeCloseTo(0.5, 9);
+
+    // Lower & upper bounds for \breathe (16th at 120 BPM = 0.125s -> cut 0.06s; whole at 60 BPM = 4.0s -> cut 0.16s)
+    const breatheMinCut = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'16\\breathe d'16 r8 r4 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(breatheMinCut.events[0]!.durationSec).toBeCloseTo(0.125 - 0.06, 9);
+
+    const breatheMaxCut = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'1\\breathe |.")),
+      { bpm: 60 }
+    );
+    expect(breatheMaxCut.events[0]!.durationSec).toBeCloseTo(4.0 - 0.16, 9);
+
+    // 2. \caesura trims wider [0.14..0.32] s (40% of terminalMappedDur)
+    const caesuraQuarter = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\caesura d'4 r2 |.")),
+      { bpm: 120 }
+    );
+    // 0.5s * 0.40 = 0.20s -> 0.30s; d'4 remains aligned at 0.5s
+    expect(caesuraQuarter.events[0]!.durationSec).toBeCloseTo(0.3, 9);
+    expect(caesuraQuarter.events[1]!.startSec).toBeCloseTo(0.5, 9);
+
+    const caesuraBounds = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'8\\caesura d'8 r4 r2 | c'1\\caesura |.")),
+      { bpm: 120 }
+    );
+    // 8th = 0.25s -> 0.25*0.40=0.10 -> clamped to 0.14s -> 0.11s; whole = 2.0s -> 2.0*0.40=0.80 -> clamped to 0.32s -> 1.68s
+    expect(caesuraBounds.events[0]!.durationSec).toBeCloseTo(0.25 - 0.14, 9);
+    expect(caesuraBounds.events[2]!.durationSec).toBeCloseTo(2.0 - 0.32, 9);
+
+    // 3. Ties: only terminal event's \breathe trims the terminal tail; non-terminal \breathe before tie target does NOT truncate
+    const tieTerminalBreath = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 2/4 c'2~ | c'4\\breathe d'4 |.")),
+      { bpm: 120 }
+    );
+    expect(tieTerminalBreath.events).toHaveLength(2);
+    // priorMappedDur = 1.0s, terminalMappedDur = 0.5s -> cut = 0.11s -> 1.39s
+    expect(tieTerminalBreath.events[0]!.durationSec).toBeCloseTo(1.39, 9);
+    expect(tieTerminalBreath.events[1]!.startSec).toBeCloseTo(1.5, 9);
+
+    const tieNonTerminalBreath = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 2/4 c'2\\breathe~ | c'4 d'4 |.")),
+      { bpm: 120 }
+    );
+    expect(tieNonTerminalBreath.events).toHaveLength(2);
+    expect(tieNonTerminalBreath.events[0]!.durationSec).toBeCloseTo(1.5, 9);
+
+    // 4. Combined with \staccato: no double-chopping when staccato already shortened more than breathCut
+    const staccatoBreath = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4-.\\breathe d'4-.\\caesura r2 |.")),
+      { bpm: 120 }
+    );
+    // Quarter = 0.5s -> staccato gate = 0.25s; breatheCap = 0.39s, caesuraCap = 0.30s -> min preserves 0.25s
+    expect(staccatoBreath.events[0]!.durationSec).toBeCloseTo(0.25, 9);
+    expect(staccatoBreath.events[1]!.durationSec).toBeCloseTo(0.25, 9);
+
+    // 5. Arpeggio & ornament composition share breath phrasing lift cleanly
+    const arpOrnaBreath = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key c \\major \\time 4/4 <c' e' g'>2\\arpeggio\\trill\\breathe r2 |.")),
+      { bpm: 120 }
+    );
+    // Half = 1.0s -> cut = min(0.16, max(0.06, 0.22)) = 0.16s -> durationSec = 0.84s
+    expect(arpOrnaBreath.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(arpOrnaBreath.events[0]!.durationSec).toBeCloseTo(0.84, 9);
+    expect(arpOrnaBreath.events[1]!.startSec).toBeCloseTo(0.045, 9);
+    expect(arpOrnaBreath.events[1]!.durationSec).toBeCloseTo(0.84 - 0.045, 9);
+    const lastTrillSlice = arpOrnaBreath.events[arpOrnaBreath.events.length - 1]!;
+    expect(lastTrillSlice.startSec + lastTrillSlice.durationSec).toBeCloseTo(0.84, 9);
+
+    // 6. Grand Staff polyphony metric alignment & visualSpans invariance (including rest \breathe/\caesura)
+    const gsBreath = buildPlaybackTimeline(
+      analyze(
+        parse(`
+          \\grandStaff {
+            \\staff { \\clef treble \\time 4/4 c'4\\breathe d'4 e'4\\caesura r4\\breathe | f'2 r2 |. }
+            \\staff { \\clef bass \\time 4/4 c4 g,4 c4 g,4 | f,2 r2 |. }
+          }
+        `)
+      ),
+      { bpm: 120 }
+    );
+    const rh = gsBreath.events.filter((e) => e.staffId === 's1');
+    const lh = gsBreath.events.filter((e) => e.staffId === 's2');
+    expect(rh.map((e) => e.startSec)).toEqual([0, 0.5, 1.0, 2.0]);
+    expect(lh.map((e) => e.startSec)).toEqual([0, 0.5, 1.0, 1.5, 2.0]);
+    expect(rh[0]!.durationSec).toBeCloseTo(0.39, 9);
+    expect(rh[2]!.durationSec).toBeCloseTo(0.3, 9);
+    expect(lh.slice(0, 4).every((e) => Math.abs(e.durationSec - 0.5) < 1e-9)).toBe(true);
+    // visualSpans remain full notated duration [0..0.5, 0.5..1.0, 1.0..1.5, 2.0..3.0]
+    const rhVis = gsBreath.visualSpans.filter((s) => s.staffId === 's1');
+    expect(rhVis.map((s) => s.endSec - s.startSec)).toEqual([0.5, 0.5, 0.5, 1.0]);
+    expect(gsBreath.totalDurationSec).toBeCloseTo(4.0, 9);
+  });
 });

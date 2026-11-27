@@ -23,6 +23,7 @@ import type {
   AstStatement,
   BarlineKind,
   BaseDurationDen,
+  BreathMarkKind,
   ClefName,
   Diagnostic,
   DynamicAst,
@@ -217,17 +218,29 @@ const normalizeOrnament = (
   d: Diagnostic[]
 ): OrnamentIR | undefined => normalizeSingleMark(raw, 'IR_CONFLICTING_ORNAMENT', '', d);
 
-const normalizeArpeggio = (
-  raw: readonly ArpeggioAst[] | undefined,
+const normalizeSimpleKind = <T extends string>(
+  raw: ReadonlyArray<{ readonly kind: T; readonly span: Span }> | undefined,
+  code: string,
+  msg: string,
   d: Diagnostic[]
-): ArpeggioKind | undefined => {
+): T | undefined => {
   if (!raw || raw.length === 0) return undefined;
   const kind = raw[0]!.kind;
   for (let i = 1; i < raw.length; i++) {
-    if (raw[i]!.kind !== kind) warnD(d, 'IR_CONFLICTING_ARPEGGIO', `Conflicting "\\arpeggio"`, raw[i]!.span);
+    if (raw[i]!.kind !== kind) warnD(d, code, msg, raw[i]!.span);
   }
   return kind;
 };
+
+const normalizeArpeggio = (
+  raw: readonly ArpeggioAst[] | undefined,
+  d: Diagnostic[]
+): ArpeggioKind | undefined => normalizeSimpleKind(raw, 'IR_CONFLICTING_ARPEGGIO', 'Conflicting "\\arpeggio"', d);
+
+const normalizeBreathMark = (
+  raw: ReadonlyArray<{ readonly kind: BreathMarkKind; readonly span: Span }> | undefined,
+  d: Diagnostic[]
+): BreathMarkKind | undefined => normalizeSimpleKind(raw, 'IR_CONFLICTING_BREATH_MARK', 'Conflicting breath mark', d);
 
 interface RawHairpinDraft {
   readonly eventId: string;
@@ -1696,7 +1709,8 @@ function analyzeVoiceStream(
           (st.dynamics && st.dynamics.length > 0) ||
           (st.hairpins && st.hairpins.length > 0) ||
           (st.pedals && st.pedals.length > 0) ||
-          (st.arpeggios && st.arpeggios.length > 0)
+          (st.arpeggios && st.arpeggios.length > 0) ||
+          (st.breathMarks && st.breathMarks.length > 0)
         ) {
           warn('IR_UNSUPPORTED_GRACE_MARK', `Marks on grace ${st.kind}s unsupported`, st.span);
         }
@@ -2682,6 +2696,7 @@ function analyzeVoiceStream(
             if (notes.length < 2) warn('IR_ARPEGGIO_SINGLE_NOTE', 'Arpeggio ignored on single note', stmt.arpeggios![0]!.span);
             else arpeggio = rawArp;
           }
+          const breathMark = normalizeBreathMark(stmt.breathMarks, diagnostics);
           const dynamic = normalizeDynamics(stmt.dynamics, diagnostics);
 
           const ev: NoteOrChordEventIR = {
@@ -2699,6 +2714,7 @@ function analyzeVoiceStream(
             articulations,
             ...(ornament ? { ornament } : {}),
             ...(arpeggio ? { arpeggio } : {}),
+            ...(breathMark ? { breathMark } : {}),
             dynamic,
             gracePrefix,
             tupletIds: tupIds,
@@ -2788,6 +2804,7 @@ function analyzeVoiceStream(
             staffId: cfg.staffId,
             span: stmt.span,
           };
+          const breathMark = isRest ? normalizeBreathMark(stmt.breathMarks, diagnostics) : undefined;
           events.push(
             isRest
               ? {
@@ -2795,6 +2812,7 @@ function analyzeVoiceStream(
                   ...shared,
                   annotations: buildRestAnnotations(stmt.aboveLabels, stmt.belowLabels),
                   articulations: normalizeArticulations(stmt.articulations, diagnostics),
+                  ...(breathMark ? { breathMark } : {}),
                   stemRole: currentStemRole !== 'neutral' ? currentStemRole : undefined,
                 }
               : {
@@ -2836,6 +2854,7 @@ function analyzeVoiceStream(
           minEventDuration = minEventDuration ? minR(minEventDuration, dur) : dur;
           const evId = `ev-${++cfg.counters.event}`;
 
+          const breathMark = normalizeBreathMark(stmt.breathMarks, diagnostics);
           events.push({
             kind: 'rest',
             id: evId,
@@ -2847,6 +2866,7 @@ function analyzeVoiceStream(
             beamCount: 0,
             annotations: buildRestAnnotations(stmt.aboveLabels, stmt.belowLabels),
             articulations: normalizeArticulations(stmt.articulations, diagnostics),
+            ...(breathMark ? { breathMark } : {}),
             dynamic: normalizeDynamics(stmt.dynamics, diagnostics),
             voiceId: cfg.voiceId,
             staffId: cfg.staffId,

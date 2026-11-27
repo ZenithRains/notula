@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音、踏板物理延音与和弦琶音滚动发声实现（`AUD-01`–`AUD-10`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音、踏板物理延音、和弦琶音滚动发声与呼吸/顿音分句缩尾实现（`AUD-01`–`AUD-11`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -274,6 +274,31 @@
 - **可测不变量（Invariants）**：
   - 120 BPM 下 `<c' e' g' c''>2\arpeggio` 与 `\arpeggioUp` 按 `[60, 64, 67, 72]` 于 `[0, 0.045, 0.09, 0.135] s` 起音并同止于 `1.0 s`；`<c' e' g' c''>8\arpeggio` 按比例步长 `0.0375 s` 错峰；`\arpeggioDown` 按 `[72, 67, 64, 60]` 自高向低滚奏。
   - `<c' e' g'>32\arpeggio`（`0.0625 s < 0.08 s`）安全回退为 `stepSec = 0` 齐奏；`<ees' g' bes' ees''>2\arpeggio\sustainOn r4 r4\sustainOff` 中 4 个错峰音全部延留至 `1.5 s`，而 `visualSpans` 保持 `[0, 1.0)` 不变。
+
+---
+
+## AUD-11：呼吸记号与顿音分句缩尾（Breath Mark & Caesura Phrasing）
+- **置信度**：`[STANDARD]` / `[VERIFY-BOOK]`
+- **规则出处**：`PHR-01`（`NoteOrChordEventIR.breathMark` / `RestEventIR.breathMark`）、`AUD-03` 末段门控与延音链映射、`AUD-08` 装饰音、`AUD-10` 琶音滚奏及 `AUD-04` `visualSpans` 不变性。
+- **数学定义**：
+  1. **末段分句缩尾上限（`breathCap`）**：
+     - 在每个发声音符或和弦（含跨小节/同小节延音线链，终止于 `curEntry`）计算完标准门控时长：
+       $$\text{durationSec} = \max(\text{MIN\_NOTE\_DURATION\_SEC},\; \text{priorMappedDur} + \text{terminalMappedDur} \cdot \text{gate})$$
+       之后，检查延音链**终点事件** `curEntry.ev.breathMark`（非终点延音段上的 `breathMark` 不截断整条延音链）：
+     - 若 `curEntry.ev.breathMark === 'comma'`（`\breathe`）：
+       $$\text{cutSec} = \min(0.16,\; \max(0.06,\; \text{terminalMappedDur} \cdot 0.22))$$
+     - 若 `curEntry.ev.breathMark === 'caesura'`（`\caesura`）：
+       $$\text{cutSec} = \min(0.32,\; \max(0.14,\; \text{terminalMappedDur} \cdot 0.40))$$
+     - 计算分句截断上限并与当前门控时长取较小值（避免与 `\staccato` 发生双重削减）：
+       $$\text{breathCap} = \text{priorMappedDur} + \max(\text{MIN\_NOTE\_DURATION\_SEC},\; \text{terminalMappedDur} - \text{cutSec})$$
+       $$\text{durationSec} = \min(\text{durationSec},\; \text{breathCap})$$
+  2. **装饰音、琶音同步继承与时钟/`visualSpans` 不变性**：
+     - 缩尾后的 `durationSec` 直接用于计算 `pitchDurSec`（同时作用于常规和弦音、滚奏琶音音高及顶音装饰音 `buildOrnamentSlices`），使装饰音与琶音在句尾整齐共享同一呼吸离键空隙；
+     - 严禁改变任何小节、声部、大谱表或后续音符的 `startSec` 节拍时钟（休止符上的 `\breathe`/`\caesura` 仅作视觉记号而不漂移节拍对齐），且 `visualSpans` 严格维持完整记谱/奏法跨度不变。
+- **可测不变量（Invariants）**：
+  - 120 BPM 下 `c'4\breathe`（`0.5 s`）产出 `durationSec = 0.39 s`（`cut = 0.11 s`），`c'4\caesura` 产出 `durationSec = 0.30 s`（`cut = 0.20 s`），后继 `d'4` 仍精确于 `0.50 s` 起音；极端短长音符下 `cutSec` 分别稳定夹紧于 `[0.06, 0.16] s` 与 `[0.14, 0.32] s`。
+  - `c'2~ | c'4\breathe` 仅于末段切去 `0.11 s`（总长 `1.39 s`），而 `c'2\breathe~ | c'4` 保持 `1.50 s` 不截断；`c'4-.\breathe` 保留 `\staccato` 的 `0.25 s`（绝不二次减去 `0.11 s`）。
+  - 大谱表多声部在 `\breathe` / `\caesura`（含休止符标记）后所有 `startSec` 严格齐拍，`visualSpans` 保持原始 `[0, 0.5)` 不变。
 
 ---
 

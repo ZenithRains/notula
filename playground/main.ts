@@ -328,6 +328,29 @@ d''4\\f e''4 a'4\\turn g'4 |.
 }
 `,
   },
+  {
+    label: '23. Breath Marks, Caesura & CutOut Accidentals',
+    wrapWidth: 52,
+    code: `% F-minor / Eb-major chromatic chorale-nocturne: \\breathe, \\caesura & ACC-04 cutout accidental interlocking
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    \\tempo "Lento espressivo" 4 = 68
+    <f' aes' c''>2\\p\\< <beses fes'>4 <f' aes' c''>4\\mf\\breathe |
+    <ces' ees' ges' bes'>4\\mp <ees' bes' g''>4 <e' b' g''>4 r4\\breathe |
+    <ees' bes' g''>4\\mf <beses fes'>4 <e' b' g''>4\\f\\caesura r8 c''8\\pp( |
+    des''4\\p <bes' g''>4 <aes' f''>2) |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    <f, c f>2\\sustainOn_"i" <ges, des fes>4 <f, c f>4\\sustainOff\\breathe |
+    <aes, ees aes>4\\sustainOn_"III" <ces ges ces'>4 <g, d b>4\\sustainOff r4\\breathe |
+    <ees, bes, ees>4\\sustainOn_"bVII" <ges, des ges>4 <g, d g>4\\sustainOff\\caesura r4 |
+    <f, c f>2\\sustainOn_"i" <c g c'>4 <f, c f>4\\sustainOff |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
