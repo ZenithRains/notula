@@ -9,7 +9,7 @@ import type {
   OrnamentKind,
   PedalMarkIR,
 } from '../ir/types.js';
-import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+import type { GlyphMetric, SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { getItemBBox, resolveHighlightColor } from './annotations.js';
 import {
   makeGlyphBox,
@@ -378,6 +378,29 @@ function clearObstaclesOutward(
   return boundY;
 }
 
+function placeGlyphOutward(
+  side: 'above' | 'below',
+  initialBound: number,
+  gm: GlyphMetric,
+  gap: number,
+  xObstacles: readonly BBox[],
+  avoidStaffLines: boolean,
+  staffLineClearance: number,
+  halfStaff: number
+): number {
+  const target = clearObstaclesOutward(
+    side,
+    initialBound,
+    gm.bBoxNE[1] - gm.bBoxSW[1],
+    gap,
+    xObstacles,
+    avoidStaffLines,
+    staffLineClearance,
+    halfStaff
+  );
+  return side === 'above' ? target - gm.bBoxSW[1] : target - gm.bBoxNE[1];
+}
+
 export function layoutInnerArticulations(
   staffCols: ReadonlyArray<{ col: ColumnLayout; x: number }>,
   preInnerItems: readonly LayoutItem[],
@@ -415,7 +438,6 @@ export function layoutInnerArticulations(
       const gx = anchorX - (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
       const gMinX = gx + gm.bBoxSW[0];
       const gMaxX = gx + gm.bBoxNE[0];
-      const gH = gm.bBoxNE[1] - gm.bBoxSW[1];
 
       const ownStemEnv = getOwnSameSideStemEnvelope(col, colX, side, preInnerItems);
       let startBoundY = headBoundY;
@@ -489,45 +511,32 @@ export function layoutInnerArticulations(
       }
 
       if (chosenGy === null) {
-        if (side === 'above') {
-          let targetMinY = Math.max(
-            2.0 + halfStaff + ARTICULATION_CONSTANTS.staffLineClearance,
-            startBoundY + gap
-          );
-          if (priorOnSide) {
-            targetMinY = Math.max(targetMinY, priorOnSide.maxY + ARTICULATION_CONSTANTS.stackGap);
-          }
-          targetMinY = clearObstaclesOutward(
-            'above',
-            targetMinY,
-            gH,
-            gap,
-            xObstacles,
-            true,
-            ARTICULATION_CONSTANTS.staffLineClearance,
-            halfStaff
-          );
-          chosenGy = targetMinY - gm.bBoxSW[1];
-        } else {
-          let targetMaxY = Math.min(
-            -2.0 - halfStaff - ARTICULATION_CONSTANTS.staffLineClearance,
-            startBoundY - gap
-          );
-          if (priorOnSide) {
-            targetMaxY = Math.min(targetMaxY, priorOnSide.minY - ARTICULATION_CONSTANTS.stackGap);
-          }
-          targetMaxY = clearObstaclesOutward(
-            'below',
-            targetMaxY,
-            gH,
-            gap,
-            xObstacles,
-            true,
-            ARTICULATION_CONSTANTS.staffLineClearance,
-            halfStaff
-          );
-          chosenGy = targetMaxY - gm.bBoxNE[1];
+        let initialBound =
+          side === 'above'
+            ? Math.max(
+                2.0 + halfStaff + ARTICULATION_CONSTANTS.staffLineClearance,
+                startBoundY + gap
+              )
+            : Math.min(
+                -2.0 - halfStaff - ARTICULATION_CONSTANTS.staffLineClearance,
+                startBoundY - gap
+              );
+        if (priorOnSide) {
+          initialBound =
+            side === 'above'
+              ? Math.max(initialBound, priorOnSide.maxY + ARTICULATION_CONSTANTS.stackGap)
+              : Math.min(initialBound, priorOnSide.minY - ARTICULATION_CONSTANTS.stackGap);
         }
+        chosenGy = placeGlyphOutward(
+          side,
+          initialBound,
+          gm,
+          gap,
+          xObstacles,
+          true,
+          ARTICULATION_CONSTANTS.staffLineClearance,
+          halfStaff
+        );
       }
 
       const gb = makeGlyphBox(
@@ -622,7 +631,6 @@ export function layoutOuterArticulations(
     const gx = anchorX - (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
     const gMinX = gx + gm.bBoxSW[0];
     const gMaxX = gx + gm.bBoxNE[0];
-    const gH = gm.bBoxNE[1] - gm.bBoxSW[1];
 
     const evHl = col.event.kind === 'notes' ? col.event.highlight : undefined;
     const color = resolveHighlightColor(evHl, palette);
@@ -649,63 +657,24 @@ export function layoutOuterArticulations(
           ? ARTICULATION_CONSTANTS.marcatoGap
           : ARTICULATION_CONSTANTS.fermataGap;
 
-    let gy: number;
-    if (!isOrnament && spec.art.kind === 'accent') {
-      if (side === 'above') {
-        const targetMinY = clearObstaclesOutward(
-          'above',
-          startBoundY + gap,
-          gH,
-          gap,
-          xObstacles,
-          true,
-          ARTICULATION_CONSTANTS.staffLineClearance,
-          halfStaff
-        );
-        gy = targetMinY - gm.bBoxSW[1];
-      } else {
-        const targetMaxY = clearObstaclesOutward(
-          'below',
-          startBoundY - gap,
-          gH,
-          gap,
-          xObstacles,
-          true,
-          ARTICULATION_CONSTANTS.staffLineClearance,
-          halfStaff
-        );
-        gy = targetMaxY - gm.bBoxNE[1];
-      }
-    } else {
-      // marcato, ornament, & fermata: strictly outside staff lines and overlapping ink
-      if (side === 'above') {
-        const floorMinY = 2.0 + halfStaff + gap;
-        const targetMinY = clearObstaclesOutward(
-          'above',
-          Math.max(floorMinY, startBoundY + gap),
-          gH,
-          gap,
-          xObstacles,
-          false,
-          ARTICULATION_CONSTANTS.staffLineClearance,
-          halfStaff
-        );
-        gy = targetMinY - gm.bBoxSW[1];
-      } else {
-        const ceilMaxY = -2.0 - halfStaff - gap;
-        const targetMaxY = clearObstaclesOutward(
-          'below',
-          Math.min(ceilMaxY, startBoundY - gap),
-          gH,
-          gap,
-          xObstacles,
-          false,
-          ARTICULATION_CONSTANTS.staffLineClearance,
-          halfStaff
-        );
-        gy = targetMaxY - gm.bBoxNE[1];
-      }
-    }
+    const isAccent = !isOrnament && spec.art.kind === 'accent';
+    const baseBound = side === 'above' ? startBoundY + gap : startBoundY - gap;
+    // marcato, ornament, & fermata: strictly outside staff lines and overlapping ink
+    const initialBound = isAccent
+      ? baseBound
+      : side === 'above'
+        ? Math.max(2.0 + halfStaff + gap, baseBound)
+        : Math.min(-2.0 - halfStaff - gap, baseBound);
+    const gy = placeGlyphOutward(
+      side,
+      initialBound,
+      gm,
+      gap,
+      xObstacles,
+      isAccent,
+      ARTICULATION_CONSTANTS.staffLineClearance,
+      halfStaff
+    );
 
     const gb = makeGlyphBox(
       gName,
@@ -1033,23 +1002,17 @@ export function layoutSystemPedals(
           topRel: gmPed.bBoxNE[1] * scale,
         }
       );
-    } else if (grp.on) {
-      const gx = grp.on.anchorX - ((gmPed.bBoxSW[0] + gmPed.bBoxNE[0]) / 2) * scale;
+    } else if (grp.on || grp.off) {
+      const glyphName = grp.on ? 'keyboardPedalPed' : 'keyboardPedalUp';
+      const gm = grp.on ? gmPed : gmUp;
+      const anchorX = (grp.on ?? grp.off)!.anchorX;
+      const gx = anchorX - ((gm.bBoxSW[0] + gm.bBoxNE[0]) / 2) * scale;
       groupGlyphs.push({
-        glyphName: 'keyboardPedalPed',
+        glyphName,
         x: gx,
-        minX: gx + gmPed.bBoxSW[0] * scale,
-        maxX: gx + gmPed.bBoxNE[0] * scale,
-        topRel: gmPed.bBoxNE[1] * scale,
-      });
-    } else if (grp.off) {
-      const gx = grp.off.anchorX - ((gmUp.bBoxSW[0] + gmUp.bBoxNE[0]) / 2) * scale;
-      groupGlyphs.push({
-        glyphName: 'keyboardPedalUp',
-        x: gx,
-        minX: gx + gmUp.bBoxSW[0] * scale,
-        maxX: gx + gmUp.bBoxNE[0] * scale,
-        topRel: gmUp.bBoxNE[1] * scale,
+        minX: gx + gm.bBoxSW[0] * scale,
+        maxX: gx + gm.bBoxNE[0] * scale,
+        topRel: gm.bBoxNE[1] * scale,
       });
     }
 

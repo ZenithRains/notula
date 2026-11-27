@@ -373,6 +373,29 @@ d''4\\f e''4 a'4\\turn g'4 |.
 }
 `,
   },
+  {
+    label: '25. Partial-Chord Ties & Suspensions (4-3 / 7-6)',
+    wrapWidth: 52,
+    code: `% Palestrina/Bach-style Grand Staff suspension & partial-chord tie showcase (TIE-05)
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    \\tempo "Andante sostenuto" 4 = 72
+    <c'~ e' g'>2 <c' f' a'>4 <d' f' g'>4 |
+    <c' e' g'~>4 <d' f' g'>4 <b d' g'>4 <d' f'~ g'>4 |
+    <c' e' f'>4 <c' e'~ g'>4 <b e' gis'>2 |
+    <a c'~ e'>4 <g c' d'~>4 <g b d'>4 <c' e' g'>4 |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    c2~_"I" c4_"IV^6_4" b,4_"V^6_5" |
+    c4_"I" a,4_"ii^6" g,2~_"V^7" |
+    g,4_"V^7-6" c4_"I" e2_"V/vi" |
+    f4_"IV^6" g,4_"V^4-3" g,4_"V" c4_"I" |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

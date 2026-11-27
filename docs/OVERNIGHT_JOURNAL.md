@@ -385,3 +385,28 @@
 - **全门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**30 文件 / 256 tests passing**，`spec/` `100` 条主章节 Rule ID 0 重复）；`dist-lib` 闭包实测：`Audio` **`98,051 B`（`34,485 B` gz `<= 35,840 B`，较 Cycle 15 净收回 `220 B` gz / `3,139 B` raw 冗余）**、`Integrations` `276,222 B`（`96,820 B` gz）、`Main (index)` `302,119 B`（`106,751 B` gz）、`All JS` `302,337 B`（`106,936 B` gz），零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，`e938fe34`）**：核验 `Bravura 1.482 (117 glyphs)`、Preset 1（`0 issues`）、`Inline Prose Showcase`（11 枚 `<svg class="notula-micro">` 高度 `1.261–1.433 em`、Font 与 Standalone 17 枚 `<path>` 双模及 0 `<text class="notula-glyph">`）、以及 `Micro-Inline` 交互渲染 `In \time 6/8 \clef alto F#m7 Bbmaj7/D \mf \fermata \caesura`（`1.374 em`，`0` 吞词与 `0` 重叠），截图存档于 `browser_evidence/e938fe34-baca-4f6f-8b15-15b853f2d5e2/final_step_13.png`，Vite 守护进程已关闭。
 - **双轮冷却调度**：Cycles 15 + 16 双轮已原子提交至本地 `nightly/sprint-2`，遵循每 2 轮预防性休眠 **10 分钟（`600 s`）** 策略，唤醒后进入 Cycle 17。
+
+---
+
+## Cycle 17
+
+- **时间**：`2026-11-27 17:40 – 17:51 CST`
+- **分支 / 基线**：`nightly/sprint-2` @ `4158df1`（Cycle 16 本地提交）
+
+### 1. 本轮核心交付（`TIE-05` 和弦内部单音延音、二度音程簇几何净空 & 奏法布局 DRY 收敛）
+- **DSL / AST / IR 选择性单音延音解析（`TIE-05`）**：
+  - 在 [ast.ts](file:///Users/catoarcus/Scores/src/dsl/ast.ts) 为 `AstPitch` 新增 `tie?: boolean`，在 [parser.ts](file:///Users/catoarcus/Scores/src/dsl/parser.ts) 扩展 `parsePitchFromToken(..., allowChordTie)` 以支持 `<c'~ e' g'>`、`<c'~@hl e' g'>` / `<c'@hl~ e' g'>` 等和弦内单音 `~` 标注（同时支持 `!`/`?` 组合）；
+  - 在 [analyze.ts](file:///Users/catoarcus/Scores/src/ir/analyze.ts) 为 `dedupChordPitches` 合并同音延音标志、拦截倚音和弦内 `~`（`IR_UNSUPPORTED_GRACE_MARK`）、并以 `PendingTie.explicitPerPitch` 精确校验未命中靶音时发出 `IR_UNMATCHED_TIE`，零增量保持既有全和弦 `~` 语义。
+- **Gould 音弧朝向、二度错位净空与跨行兼容（[ties-slurs.ts](file:///Users/catoarcus/Scores/src/layout/ties-slurs.ts)）**：
+  - 在 `computeTieGroupDirections` 中修复和弦单音延音弧向规则（当 `k === 1` 且 `fromCol.heads.length >= 2` 且无复调 `stemRole` 时：最高音固定向上 `+1`、最低音向下 `-1`、中间音按上下半区取向，杜绝顶音延音线向下穿过和弦内部音符）；
+  - 提取共享 `resolveTieHeadEdgeX` 统一 `layoutTies` 与 `layoutCrossSystemTieHalf` 的左右端界计算，将同小二度错位音头（`|Δstep| <= 1`）一并纳入净空包络，避免延音线起止点侵入相邻移位符头。
+- **奏法外扩 DRY 收敛（[articulations.ts](file:///Users/catoarcus/Scores/src/layout/articulations.ts)）**：
+  - 提取 `placeGlyphOutward` 折叠 `layoutInnerArticulations` 与 `layoutOuterArticulations` 中重复的四路 `above`/`below` 推离分支及踏板对称组装，源码净缩减 `-189/+150` 行区域（[index](file:///Users/catoarcus/Scores/src/index.ts)/[integrations](file:///Users/catoarcus/Scores/src/integrations/index.ts) 在功能扩展下维持全绿天花板内）。
+- **挂留音频验证、Preset 25 与规范闭环（[audio-timeline.test.ts](file:///Users/catoarcus/Scores/tests/audio-timeline.test.ts), [main.ts](file:///Users/catoarcus/Scores/playground/main.ts)）**：
+  - 新增 [dsl-ir.test.ts](file:///Users/catoarcus/Scores/tests/dsl-ir.test.ts)（7 tests）、[ties-slurs.test.ts](file:///Users/catoarcus/Scores/tests/ties-slurs.test.ts)（7 tests）与 [audio-timeline.test.ts](file:///Users/catoarcus/Scores/tests/audio-timeline.test.ts)（33 tests，验证 `<c'~ e' g'>2 <c' f' a'>2` 仅合并延音内声部 `c'` 且保留 `visualSpans` 精度）；
+  - 新增 Playground Preset `25. Partial-Chord Ties & Suspensions (4-3 / 7-6)`，并同步更新 [01-dsl-and-music-ir.md](file:///Users/catoarcus/Scores/spec/01-dsl-and-music-ir.md)、[07-ties-slurs.md](file:///Users/catoarcus/Scores/spec/07-ties-slurs.md)、[REVIEW_CHECKLIST.md](file:///Users/catoarcus/Scores/spec/REVIEW_CHECKLIST.md) 与 [ROADMAP.md](file:///Users/catoarcus/Scores/ROADMAP.md)。
+
+### 2. 对抗审查、全门禁与真机实拍闭环
+- **全量核验与差异审查**：完成 `4158df1..HEAD` 全量差异人工审阅（0 缺陷）。
+- **全门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**30 文件 / 259 tests passing**，`spec/` `101` 条主章节 Rule ID 0 重复）；`dist-lib` 闭包实测：`Audio` `98,492 B`（`34,680 B` gz `<= 35,840 B`）、`Integrations` `276,602 B`（`97,028 B` gz `<= 97,280 B`）、`Main (index)` `302,499 B`（`106,959 B` gz `<= 107,520 B`）、`All JS` `302,717 B`（`107,146 B` gz `<= 112,640 B`），零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，`30b09528`）**：核验 `Bravura 1.482 (117 glyphs)`、Preset 25 在 `Wrap 52 sp` 两系统（`0 issues`，10 条 `.notula-tie` 与 55 枚 `.notula-notehead` 零碰撞、顶音向上延音与小二度外扩、跨行挂留及 `▶ Play` / `■ Stop` `.notula-playing` 联动高亮、Standalone `<path>` 10 条延音曲线全齐），截图存档于 `browser_evidence/30b09528-dc8f-4223-adf6-8d9a9cb6d8da/final_step_18.png`，Vite 守护进程已关闭。

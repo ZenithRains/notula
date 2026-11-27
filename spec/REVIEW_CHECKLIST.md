@@ -46,6 +46,7 @@
 | `SPC-03` | `spec/06-horizontal-spacing.md` | 光学补偿：上干接下干 `+0.20 sp`，下干接上干 `-0.15 sp` | 仅限相近音高或全局生效？对带符杠组内相邻音符是否施加减半系数 | Gould p. 40–41 / Ross p. 62–64 |
 | `SPC-04` | `spec/06-horizontal-spacing.md` | `preBarlineGap = 0.90 sp`, `postBarlineGap = 1.00 sp` | 小节首音带升号时 `postBarlineGap` 与 `accidental` 左缘叠加的视觉留白校验 | Gould p. 42 |
 | `TIE-03` | `spec/07-ties-slurs.md` | `tieHorizontalGap = 0.25 sp`，垂直起点 `±0.35 sp`，弧高 `0.55..1.35 sp` | 跨小节极短延音线及谱线中峰避让 `+0.22 sp` 的视觉微调 | Gould p. 65–67 |
+| `TIE-05` | `spec/07-ties-slurs.md` | 和弦单音延音极性（顶音 `+1`、底音 `-1`、内音 `fromRank >= hc / 2 ? +1 : -1`）；`resolveTieHeadEdgeX` 扫掠 `|ΔstaffStep| <= 1` 邻音符头外缘避让 | 密集四音内声部单音延音拱向与二度簇紧邻短跨度端点留白 | Gould p. 64–67 |
 | `SLUR-03` | `spec/07-ties-slurs.md` | 端点偏置 `0.45 / 0.70 sp`，基础拱高 `0.85..2.8 sp`，碰撞裕量 `0.28 sp` | 大跨度跳进（跨 2 八度）连线端头抬升与防“蘑菇头”曲线权重 | Gould p. 112–118 |
 | `TUP-02` | `spec/08-tuplets-cadenza-grace-repeats.md` | `tupletNumToBeamGap = 0.45 sp`，`tupletClearance = 0.55 sp`，钩长 `0.65 sp` | 连音括号何时省略（如含断杠或跨越休止符）及多位数字缺口宽度 | Gould p. 196–200 |
 | `REP-03` | `spec/08-tuplets-cadenza-grace-repeats.md` | 顶谱表一二房括号线宽 `0.16 sp`（SMuFL），清障 `>= 1.0 sp`，折钩高 `~1.5 sp`，跨系统续行重复标签 | 极窄多系统折行下二房跨行括号标签重复位置与高加线/标签避让 | Gould p. 235–240 |
@@ -409,3 +410,18 @@ Cycle 16 聚焦 `Micro-Inline` 乐理符号与和弦扩展（`MICRO-02` / `EMB-0
    - 严格区分有效和弦/斜线低音（`F#m7`、`Bbmaj7/D`、`Abm7b5`、`C#dim7`、`G7#11`、`Eb7/G`）与英文散文单词（`And`、`Be`、`For`、`Go`、`Flat` 等绝不产生误拆字形）；变化延伸音标记 `/(##|x|#|bb|b)(?=\d)/g` 统一渲染为上标 SMuFL 变音字形。
 3. **行内谱号、不重叠拍号、表达式记号与 `.notula-breath-mark` 对齐（`EMB-04`）**：
    - 行内 `\clef`、`\time C|C|N/M`（`scale = 0.55`, `y_num = 1.66 sp`, `y_den = 0.34 sp` 保证全数字组合 `numBottom - denTop > 0.08 sp`）、力度、装饰音、延长音与呼吸/顿音均通过 `Object.hasOwn` 映射并同时支持 Font 与 Standalone `<path>` 导出，输出 CSS 类名（含 `.notula-breath-mark`）与 `src/svg/emitter.ts` 完全一致且默认 `heightEm ∈ [1.2, 1.45]`。
+
+---
+
+## 24. Cycle 17 收敛不变量
+
+Cycle 17 聚焦和弦内部单音延音（`TIE-05`）从 DSL/IR 选择性匹配、Gould 单音弧向与二度簇符头避让、试听分音合并到四小节大谱表留音教学示例及 `articulations.ts` DRY 重构收敛，核心闭环不变量如下：
+
+1. **和弦内单音延音 DSL/IR 选择性匹配（`DSL-02`、`IR-04`、`TIE-05`）**：
+   - `<...>` 内各音支持在可选 `!`/`?` 后以任意顺序组合 `@highlight` 与局部延音 `~`（`AstPitch.tie = true`）；当 `!stmt.tie` 时 `analyze.ts` 以 `explicitPerPitch = true` 构建 `pendingTie` 并仅对选中音高生成 `TieLinkIR`，若 `matchedTargets < pendingTie.pitches.length` 则保留已匹配音同时发出 `IR_UNMATCHED_TIE`。
+2. **Gould 单音弧向规则与二度簇符头外缘避让（`TIE-05`、`SYS-04`）**：
+   - `computeTieGroupDirections` 在 `k === 1` 且起始和弦 `fromCol.heads.length >= 2`（无复调 `stemRole` 覆盖）时严格执行顶音 `+1`、底音 `-1`、内声部 `fromRank >= hc / 2 ? +1 : -1`；
+   - `layoutTies` 与跨系统半弧 `layoutCrossSystemTieHalf` 共用 `resolveTieHeadEdgeX(entry, head, side)`，按 `Math.abs(h.staffStep - head.staffStep) <= 1` 扫掠邻近二度簇错位符头外缘及同高度行附点，彻底杜绝局部延音线穿过相邻错位符头。
+3. **试听分音合并、DRY 收敛与大谱表教学示例（`AUD-01`、`TIE-05`）**：
+   - `buildPlaybackTimeline` 仅合并具备 `TieLinkIR` 的和弦内音高，同和弦未延音各音保留独立起音与时值，且 `visualSpans` 严格保持各拍高亮区间不变；
+   - `src/layout/articulations.ts` 通过模块内共享辅助函数 `placeGlyphOutward` 统一 `layoutInnerArticulations` 与 `layoutOuterArticulations` 上/下方清障放置（零数值漂移），`playground/main.ts` 新增 Preset 25（4 小节大谱表 `4-3` / `7-6` 留音与跨系统局部延音，52 sp 下折为 2 行且 `0` 诊断）。

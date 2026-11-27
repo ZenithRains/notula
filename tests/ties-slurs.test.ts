@@ -263,4 +263,51 @@ describe('Ties and Variable-Width Slurs (TIE-01..04, SLUR-01..03)', () => {
       expect(slurClearsBox(v2Slur, polygonBBox(b), 0.05)).toBe(true);
     }
   });
+
+  it('orients single-note chord ties by chord rank, clears 2nd clusters, and splits across systems (TIE-05)', () => {
+    // 1. Top note of stem-up chord curves upward away from chord interior
+    const topRes = compile("\\clef treble \\time 4/4 <c' e' g'~>2 <d' f' g'>2 |.", {});
+    expect(topRes.diagnostics).toHaveLength(0);
+    const topTies = topRes.layout.items.filter(
+      (i): i is BezierCurveShape => i.kind === 'bezierPath' && i.role === 'tie'
+    );
+    expect(topTies).toHaveLength(1);
+    expect(topTies[0]!.outer[1].y).toBeGreaterThan(topTies[0]!.outer[0].y);
+
+    // 2. Bottom note of chord curves downward
+    const botRes = compile("\\clef treble \\time 4/4 <c'~ e' g'>2 <c' f' a'>2 |.", {});
+    expect(botRes.diagnostics).toHaveLength(0);
+    const botTies = botRes.layout.items.filter(
+      (i): i is BezierCurveShape => i.kind === 'bezierPath' && i.role === 'tie'
+    );
+    expect(botTies).toHaveLength(1);
+    expect(botTies[0]!.outer[1].y).toBeLessThan(botTies[0]!.outer[0].y);
+
+    // 3. 2nd-cluster chord clears displaced adjacent notehead on the right
+    const secRes = compile("\\clef treble \\time 4/4 <b~ c'>2 <b d'>2 |.", {});
+    expect(secRes.diagnostics).toHaveLength(0);
+    const secHeads = secRes.layout.items.filter(
+      (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'notehead'
+    );
+    const secTies = secRes.layout.items.filter(
+      (i): i is BezierCurveShape => i.kind === 'bezierPath' && i.role === 'tie'
+    );
+    expect(secHeads).toHaveLength(4);
+    expect(secTies).toHaveLength(1);
+    const cPrimeHead = secHeads[1]!;
+    expect(cPrimeHead.bbox.maxX).toBeGreaterThan(secHeads[0]!.bbox.maxX);
+    expect(secTies[0]!.outer[0].x).toBeGreaterThanOrEqual(cPrimeHead.bbox.maxX + 0.25 - 1e-3);
+
+    // 4. Cross-system partial chord tie preserves upward arch on both outgoing and incoming halves
+    const crossRes = compile("\\clef treble \\time 2/4 <c' e' g'~>2 | \\break <d' f' g'>2 |.", {});
+    expect(crossRes.diagnostics).toHaveLength(0);
+    expect(crossRes.layout.systems).toHaveLength(2);
+    const crossTies = crossRes.layout.items.filter(
+      (i): i is BezierCurveShape => i.kind === 'bezierPath' && i.role === 'tie'
+    );
+    expect(crossTies).toHaveLength(2);
+    for (const half of crossTies) {
+      expect(half.outer[1].y).toBeGreaterThan(half.outer[0].y);
+    }
+  });
 });

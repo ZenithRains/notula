@@ -125,10 +125,12 @@ export function parse(source: string): AstDocument {
   const parsePitchFromToken = (
     pt: Extract<Token, { type: 'pitch' }>,
     allowForced = true,
-    allowPitchHighlight = false
+    allowPitchHighlight = false,
+    allowChordTie = false
   ): AstPitch => {
     let forcedAccidental: '!' | '?' | undefined;
     let highlight: string | undefined;
+    let tie: boolean | undefined;
     let endSpan = pt.span;
 
     if (allowForced && (peek().type === 'bang' || peek().type === 'question')) {
@@ -142,12 +144,21 @@ export function parse(source: string): AstDocument {
       }
     }
 
-    if (allowPitchHighlight && peek().type === 'at') {
-      const atTok = next();
-      const role = parseRoleOrColor(atTok.span);
-      if (role) {
-        highlight = role.value;
-        endSpan = role.span;
+    while (
+      (allowPitchHighlight && peek().type === 'at') ||
+      (allowChordTie && peek().type === 'tilde')
+    ) {
+      if (peek().type === 'at') {
+        const atTok = next();
+        const role = parseRoleOrColor(atTok.span);
+        if (role) {
+          highlight = role.value;
+          endSpan = role.span;
+        }
+      } else {
+        const tildeTok = next();
+        tie = true;
+        endSpan = tildeTok.span;
       }
     }
 
@@ -164,6 +175,7 @@ export function parse(source: string): AstDocument {
       octave,
       forcedAccidental,
       highlight,
+      ...(tie ? { tie } : {}),
       span: mergeSpan(pt.span, endSpan),
     };
   };
@@ -1137,7 +1149,7 @@ export function parse(source: string): AstDocument {
       }
       if (t.type === 'pitch') {
         const pt = next() as Extract<Token, { type: 'pitch' }>;
-        pitches.push(parsePitchFromToken(pt, true, true));
+        pitches.push(parsePitchFromToken(pt, true, true, true));
         continue;
       }
       if (

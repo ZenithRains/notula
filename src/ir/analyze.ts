@@ -1356,6 +1356,7 @@ function analyzeVoiceStream(
     readonly fromEventId: string;
     readonly fromMeasureIndex: number;
     readonly pitches: readonly PitchIR[];
+    readonly explicitPerPitch?: boolean;
     readonly span: Span;
   }
   let pendingTie: PendingTie | null = null;
@@ -1649,19 +1650,21 @@ function analyzeVoiceStream(
     }
 
     const deduped: AstPitch[] = [];
-    const seenDiatonic = new Map<number, Alteration>();
+    const seenDiatonic = new Map<number, number>();
     for (const p of resolvedList) {
       const dp = p.octave * 7 + LETTER_INDEX[p.letter];
-      const existingAlter = seenDiatonic.get(dp);
-      if (existingAlter !== undefined) {
-        if (existingAlter === p.alter) {
+      const existingIdx = seenDiatonic.get(dp);
+      if (existingIdx !== undefined) {
+        const prev = deduped[existingIdx]!;
+        if (prev.alter === p.alter) {
+          if (p.tie && !prev.tie) deduped[existingIdx] = { ...prev, tie: true };
           warn('IR_DUPLICATE_CHORD_NOTE', 'Duplicate chord pitch collapsed', p.span);
         } else {
           err('IR_CONFLICTING_CHORD_ALTER', 'Conflicting chord pitch alterations', p.span);
         }
         continue;
       }
-      seenDiatonic.set(dp, p.alter);
+      seenDiatonic.set(dp, deduped.length);
       deduped.push(p);
     }
     return deduped;
@@ -1728,7 +1731,8 @@ function analyzeVoiceStream(
           (st.pedals && st.pedals.length > 0) ||
           (st.arpeggios && st.arpeggios.length > 0) ||
           (st.breathMarks && st.breathMarks.length > 0) ||
-          (st.tremolos && st.tremolos.length > 0)
+          (st.tremolos && st.tremolos.length > 0) ||
+          (st.kind === 'chord' && st.pitches.some((p) => p.tie))
         ) {
           warn('IR_UNSUPPORTED_GRACE_MARK', `Marks on grace ${st.kind}s unsupported`, st.span);
         }
@@ -2640,8 +2644,9 @@ function analyzeVoiceStream(
           let isCrossBarTie = false;
           if (pendingTie) {
             isCrossBarTie = pendingTie.fromMeasureIndex < currentMeasureGlobalIndex();
-            let matchedAny = false;
+            let matchedTargets = 0;
             for (const tp of pendingTie.pitches) {
+              let tpMatched = false;
               for (const hp of rawPitches) {
                 const hpDp = hp.octave * 7 + LETTER_INDEX[hp.letter];
                 if (tp.diatonicPitch === hpDp && tp.alter === hp.alter) {
@@ -2652,11 +2657,16 @@ function analyzeVoiceStream(
                     alter: hp.alter,
                   });
                   matchedTieKeys.add(`${hpDp}:${hp.alter}`);
-                  matchedAny = true;
+                  tpMatched = true;
                 }
               }
+              if (tpMatched) matchedTargets += 1;
             }
-            if (!matchedAny) {
+            if (
+              pendingTie.explicitPerPitch
+                ? matchedTargets < pendingTie.pitches.length
+                : matchedTargets === 0
+            ) {
               warn('IR_UNMATCHED_TIE', 'Tie "~" target pitch mismatch', pendingTie.span);
             }
             pendingTie = null;
@@ -2761,11 +2771,16 @@ function analyzeVoiceStream(
             }
           }
 
-          if (stmt.tie) {
+          const tiedChordPitches =
+            stmt.kind === 'chord' && !stmt.tie
+              ? notes.filter((_, idx) => Boolean(rawPitches[idx]?.tie))
+              : [];
+          if (stmt.tie || tiedChordPitches.length > 0) {
             pendingTie = {
               fromEventId: evId,
               fromMeasureIndex: currentMeasureGlobalIndex(),
-              pitches: notes,
+              pitches: stmt.tie ? notes : tiedChordPitches,
+              explicitPerPitch: !stmt.tie && tiedChordPitches.length > 0,
               span: stmt.span,
             };
           }

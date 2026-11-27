@@ -2297,4 +2297,77 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(tieEndTrem.events).toHaveLength(12);
     expect(tieEndTrem.events[0]!.eventId).toBe('ev-1');
   });
+
+  it('TIE-05: merges only per-pitch tied notes inside chords while keeping untied chord tones distinct and preserving visualSpans', () => {
+    // 1. Single bottom-voice partial chord tie: <c'~ e' g'>2 <c' f' a'>2 |. at 120 BPM
+    const singlePitchTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c'~ e' g'>2 <c' f' a'>2 |.")),
+      { bpm: 120 }
+    );
+    expect(singlePitchTl.events).toHaveLength(5);
+    const cNotes = singlePitchTl.events.filter((e) => e.midi === 60);
+    expect(cNotes).toHaveLength(1);
+    expect(cNotes[0]!.startSec).toBeCloseTo(0, 9);
+    expect(cNotes[0]!.durationSec).toBeCloseTo(2.0, 9);
+
+    const eNote = singlePitchTl.events.find((e) => e.midi === 64);
+    const gNote = singlePitchTl.events.find((e) => e.midi === 67);
+    const fNote = singlePitchTl.events.find((e) => e.midi === 65);
+    const aNote = singlePitchTl.events.find((e) => e.midi === 69);
+    expect(eNote?.startSec).toBeCloseTo(0, 9);
+    expect(eNote?.durationSec).toBeCloseTo(1.0, 9);
+    expect(gNote?.startSec).toBeCloseTo(0, 9);
+    expect(gNote?.durationSec).toBeCloseTo(1.0, 9);
+    expect(fNote?.startSec).toBeCloseTo(1.0, 9);
+    expect(fNote?.durationSec).toBeCloseTo(1.0, 9);
+    expect(aNote?.startSec).toBeCloseTo(1.0, 9);
+    expect(aNote?.durationSec).toBeCloseTo(1.0, 9);
+
+    expect(singlePitchTl.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+      { eventId: 'ev-2', startSec: 1.0, endSec: 2.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+
+    // 2. Two per-pitch chord ties: <c'~ e'~ g'>2 <c' e' a'>2 |. -> 4 audio events total
+    const dualPitchTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c'~ e'~ g'>2 <c' e' a'>2 |.")),
+      { bpm: 120 }
+    );
+    expect(dualPitchTl.events).toHaveLength(4);
+    expect(dualPitchTl.events.filter((e) => e.midi === 60)).toHaveLength(1);
+    expect(dualPitchTl.events.filter((e) => e.midi === 64)).toHaveLength(1);
+    expect(dualPitchTl.events.find((e) => e.midi === 60)?.durationSec).toBeCloseTo(2.0, 9);
+    expect(dualPitchTl.events.find((e) => e.midi === 64)?.durationSec).toBeCloseTo(2.0, 9);
+    const gDual = dualPitchTl.events.find((e) => e.midi === 67);
+    const aDual = dualPitchTl.events.find((e) => e.midi === 69);
+    expect(gDual?.startSec).toBeCloseTo(0, 9);
+    expect(gDual?.durationSec).toBeCloseTo(1.0, 9);
+    expect(aDual?.startSec).toBeCloseTo(1.0, 9);
+    expect(aDual?.durationSec).toBeCloseTo(1.0, 9);
+    expect(dualPitchTl.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+      { eventId: 'ev-2', startSec: 1.0, endSec: 2.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+
+    // 3. Cross-barline partial chord tie: \clef treble <f' a' c''>2 <f'~ a' c''>2 | <f' bes' d''>1 |.
+    const crossBarTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble <f' a' c''>2 <f'~ a' c''>2 | <f' bes' d''>1 |.")),
+      { bpm: 120 }
+    );
+    expect(crossBarTl.events).toHaveLength(8);
+    const tiedF = crossBarTl.events.filter((e) => e.midi === 65 && Math.abs(e.startSec - 1.0) < 1e-6);
+    expect(tiedF).toHaveLength(1);
+    expect(tiedF[0]!.durationSec).toBeCloseTo(3.0, 9);
+    const bes = crossBarTl.events.find((e) => e.midi === 70);
+    const d2 = crossBarTl.events.find((e) => e.midi === 74);
+    expect(bes?.startSec).toBeCloseTo(2.0, 9);
+    expect(bes?.durationSec).toBeCloseTo(2.0, 9);
+    expect(d2?.startSec).toBeCloseTo(2.0, 9);
+    expect(d2?.durationSec).toBeCloseTo(2.0, 9);
+    expect(crossBarTl.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+      { eventId: 'ev-2', startSec: 1.0, endSec: 2.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+      { eventId: 'ev-3', startSec: 2.0, endSec: 4.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+  });
 });

@@ -76,6 +76,32 @@ export interface BezierCurveShape {
   - 构造外弧与内弧控制点（沿**同一常值单位法向量 `N`** 双向对称偏移 `±e/2` 与 `±c/2`）。
   - SVG Emitter 输出为单条闭合 `<path d="M P0_out C P1_out P2_out P3_out L P3_in C P2_in P1_in P0_in Z" />`。
 
+### `TIE-05` 和弦内部单音延音（Per-Pitch Partial Chord Ties）与二度错位/内外弧向规则 `[STANDARD]` / `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 64–67（Single tie in a chord & seconds cluster tie clearance）；`TIE-01`–`TIE-03`、`AUD-01`。
+- **DSL 与 IR 选择性匹配语义（`[STANDARD]`）**：
+  - 和弦记号 `<...>` 内的单音允许在 `!`/`?` 后以任意顺序附着 `@highlight` 与局部延音后缀 `~`（如 `<c'~ e' g'>2 <c' f' a'>2`、`<c'~@hl e' g'>2`、`<c'@hl~ e' g'>2`），写入 `AstPitch.tie = true`。
+  - 当 `stmt.kind === 'chord' && !stmt.tie` 且部分音高携带 `AstPitch.tie` 时，`analyze.ts` 生成 `explicitPerPitch = true` 的 `pendingTie`（仅包含带 `~` 的音高）；结算下一主音/和弦时，仅与 `pendingTie.pitches` 同 `(diatonicPitch, alter)` 的音生成 `TieLinkIR` 并获得 `tieKind`（`'sameBar' | 'crossBar'`）。
+  - 若 `explicitPerPitch === true` 且 `matchedTargets < pendingTie.pitches.length`（例如 `<c'~ e'~ g'>2 <c' f' a'>2` 中 `e'` 未命中），已匹配音保留延音同时发出 `IR_UNMATCHED_TIE` 告警；若和弦同时带有和弦级后缀 `~`（`stmt.tie === true`），整和弦匹配语义优先（`explicitPerPitch = false`）。
+- **和弦单音延音弧向规则（`computeTieGroupDirections`，`[VERIFY-BOOK]`）**：
+  - 当两柱间存在多条延音线（`k >= 2`）时沿用 `TIE-02`（上方 `ceil(k / 2)` 条朝上、下方 `floor(k / 2)` 条朝下）。
+  - 当两柱间仅有 `k === 1` 条延音线且起始列为多音和弦（`fromCol.heads.length >= 2`）时：
+    - 若存在复调 `stemRole === 'up' | 'down'`，优先保持 `POLY-02` 极性（`+1` / `-1`）；
+    - 否则记 `hc = fromCol.heads.length`（按 `diatonicPitch` 从低到高排名 `fromRank ∈ [0, hc - 1]`）：
+      - 最高音（`fromRank === hc - 1`）弧朝上（`dir = +1`）；
+      - 最低音（`fromRank === 0`）弧朝下（`dir = -1`）；
+      - 内声部中间音（`0 < fromRank < hc - 1`）按上下半区规则 `dir = fromRank >= hc / 2 ? +1 : -1`。
+  - 单音符（`heads.length === 1`）保留 `TIE-02` 原符干反向及全音符中线规则不变。
+- **二度簇错位符头外缘清障（`resolveTieHeadEdgeX`，`[VERIFY-BOOK]`）**：
+  - 为避免局部延音线穿过同和弦二度错位邻音符头（`CHORD-01`），`layoutTies` 与跨系统半弧 `layoutCrossSystemTieHalf` 共用 `resolveTieHeadEdgeX(entry, head, side)`：
+    - `side === 'left'`：从 `entry.x + head.glyph.bbox.maxX` 起，扫掠同柱所有 `Math.abs(h.staffStep - head.staffStep) <= 1` 的邻音符头取 `max(..., entry.x + h.glyph.bbox.maxX)`，并越过同高度行附点（`Math.abs(d.y - head.y) <= 0.6`）取 `max(..., entry.x + d.bbox.maxX)`；
+    - `side === 'right'`：从 `entry.x + head.glyph.bbox.minX` 起，扫掠同柱所有 `Math.abs(h.staffStep - head.staffStep) <= 1` 的邻音符头取 `min(..., entry.x + h.glyph.bbox.minX)`。
+- **试听分离（`AUD-01`）**：
+  - `buildPlaybackTimeline` 仅合并存在 `TieLinkIR` 的音高时值，同和弦其余未延音音高各自独立起音且 `visualSpans` 保持原各拍事件高亮区间不变。
+- **可测不变量（Invariants）**：
+  - `<c'~ e' g'>2 <c' f' a'>2 |.`：`0` 诊断、仅 1 条 `TieLinkIR`（`c'`）、`dir = -1`、音频输出 `5` 个事件（`c'` 持续 `2.0 s`）。
+  - `<c' d'~ f'>2 <c' d' g'>2 |.`：`x0 >= displacedNeighborHeadMaxX + 0.25 - 1e-3`。
+  - 跨系统断行 `<c' e' g'~>2 | <d' f' g'>2`：传出与传入半弧均朝上（`outer[1].y > outer[0].y`）。
+
 ---
 
 ## 3. 圆滑线（Slur）语法、弧向与防碰撞算法
@@ -134,5 +160,6 @@ export interface BezierCurveShape {
 ```lilypond
 % 黄金测试乐句
 \clef treble \time 4/4
-cis'1 ~ | cis'2 cis'2 | c'4( e'8 g'8 c''4 e'4) | <c' e' g'>2 ~ <c' e' g'>4 r4 |.
+cis'1 ~ | cis'2 cis'2 | c'4( e'8 g'8 c''4 e'4) | <c' e' g'>2 ~ <c' e' g'>4 r4 |
+<c'~ e' g'>2 <c' f' a'>2 | <c' d'~ f'>2 <c' d' g'>2 |.
 ```

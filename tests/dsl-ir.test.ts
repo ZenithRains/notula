@@ -100,4 +100,59 @@ describe('DSL Lexer, Parser, and Music IR (DSL-01..03, IR-01..05)', () => {
     expect(irPartial.measures[0]!.capacityOverride).toEqual({ num: 1, den: 4 });
     expect(irPartial.measures[1]!.isPartial).toBeUndefined();
   });
+
+  it('analyzes per-pitch partial chord ties, highlights, cross-bar exemptions, and grace warnings (TIE-05)', () => {
+    // 1. Lowest pitch tied in chord
+    const lowIr = analyze(parse("\\clef treble <c'~ e' g'>2 <c' f' a'>2 |."));
+    expect(lowIr.diagnostics).toHaveLength(0);
+    expect(lowIr.ties).toHaveLength(1);
+    const c4Diatonic = 4 * 7 + 0;
+    const e4Diatonic = 4 * 7 + 2;
+    const f4SharpDiatonic = 4 * 7 + 3;
+    expect(lowIr.ties[0]!.diatonicPitch).toBe(c4Diatonic);
+
+    // 2. Inner pitch tied in chord
+    const midIr = analyze(parse("\\clef treble <c' e'~ g'>2 <d' e' a'>2 |."));
+    expect(midIr.diagnostics).toHaveLength(0);
+    expect(midIr.ties).toHaveLength(1);
+    expect(midIr.ties[0]!.diatonicPitch).toBe(e4Diatonic);
+
+    // 3. Per-pitch highlight + tie in either postfix order (~@tag and @tag~)
+    for (const dsl of [
+      "\\clef treble <c'~@lead e' g'>2 <c'@lead f' a'>2 |.",
+      "\\clef treble <c'@lead~ e' g'>2 <c'@lead f' a'>2 |.",
+    ]) {
+      const hlIr = analyze(parse(dsl));
+      expect(hlIr.diagnostics).toHaveLength(0);
+      expect(hlIr.ties).toHaveLength(1);
+      expect(hlIr.ties[0]!.diatonicPitch).toBe(c4Diatonic);
+      const ev0 = hlIr.measures[0]!.events[0]!;
+      const ev1 = hlIr.measures[0]!.events[1]!;
+      if (ev0.kind !== 'notes' || ev1.kind !== 'notes') throw new Error('Expected chord events');
+      expect(ev0.notes.map((n) => n.highlight)).toEqual(['lead', undefined, undefined]);
+      expect(ev1.notes.map((n) => n.highlight)).toEqual(['lead', undefined, undefined]);
+    }
+
+    // 4. Partial match emits IR_UNMATCHED_TIE while preserving matched c' tie
+    const partialIr = analyze(parse("\\clef treble <c'~ e'~ g'>2 <c' f' a'>2 |."));
+    expect(partialIr.ties).toHaveLength(1);
+    expect(partialIr.ties[0]!.diatonicPitch).toBe(c4Diatonic);
+    expect(partialIr.diagnostics.some((d) => d.code === 'IR_UNMATCHED_TIE')).toBe(true);
+
+    // 5. Cross-barline partial chord tie suppresses accidental only on the tied pitch
+    const crossBarIr = analyze(
+      parse("\\clef treble \\time 4/4 r2 <fis'~ ais' c''>2 | <fis' ais' d''>2 r2 |.")
+    );
+    expect(crossBarIr.diagnostics).toHaveLength(0);
+    expect(crossBarIr.ties).toHaveLength(1);
+    expect(crossBarIr.ties[0]!.diatonicPitch).toBe(f4SharpDiatonic);
+    const bar1Chord = crossBarIr.measures[1]!.events[0]!;
+    if (bar1Chord.kind !== 'notes') throw new Error('Expected chord event');
+    expect(bar1Chord.notes[0]!.displayedAccidental).toBeNull();
+    expect(bar1Chord.notes[1]!.displayedAccidental).toBe(1);
+
+    // 6. Per-pitch tie on grace chord warns IR_UNSUPPORTED_GRACE_MARK
+    const graceIr = analyze(parse("\\grace { <c'~ e'>8 } d'4 |."));
+    expect(graceIr.diagnostics.some((d) => d.code === 'IR_UNSUPPORTED_GRACE_MARK')).toBe(true);
+  });
 });

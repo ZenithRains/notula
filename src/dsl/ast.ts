@@ -90,6 +90,7 @@ export interface AstPitch {
   readonly octave: number; // c = 3, c' = 4, c, = 2
   readonly forcedAccidental?: '!' | '?';
   readonly highlight?: string;
+  readonly tie?: boolean;
   readonly span: Span;
 }
 

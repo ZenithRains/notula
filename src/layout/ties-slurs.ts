@@ -5,6 +5,7 @@ import type {
   BezierCurveShape,
   BBox,
   ColumnLayout,
+  GlyphBox,
   LineShape,
   Point,
   PolygonShape,
@@ -86,6 +87,35 @@ export function buildVariableBezier(
   };
 }
 
+function resolveTieHeadEdgeX(
+  entry: { col: ColumnLayout; x: number },
+  head: { readonly glyph: GlyphBox; readonly y: number; readonly staffStep: number },
+  side: 'left' | 'right'
+): number {
+  if (side === 'left') {
+    let edgeX = entry.x + head.glyph.bbox.maxX;
+    for (const h of entry.col.heads) {
+      if (Math.abs(h.staffStep - head.staffStep) <= 1) {
+        edgeX = Math.max(edgeX, entry.x + h.glyph.bbox.maxX);
+      }
+    }
+    for (const d of entry.col.dots) {
+      if (Math.abs(d.y - head.y) <= 0.6) {
+        edgeX = Math.max(edgeX, entry.x + d.bbox.maxX);
+      }
+    }
+    return edgeX;
+  }
+
+  let edgeX = entry.x + head.glyph.bbox.minX;
+  for (const h of entry.col.heads) {
+    if (Math.abs(h.staffStep - head.staffStep) <= 1) {
+      edgeX = Math.min(edgeX, entry.x + h.glyph.bbox.minX);
+    }
+  }
+  return edgeX;
+}
+
 export function computeTieGroupDirections(
   ties: readonly TieLinkIR[],
   columnsById: ReadonlyMap<string, { col: ColumnLayout; x: number }>
@@ -98,6 +128,7 @@ export function computeTieGroupDirections(
     readonly fromCol: ColumnLayout;
     readonly toCol: ColumnLayout;
     readonly leftHeadStep: number;
+    readonly fromRank: number;
   }
 
   const grouped = new Map<string, MatchedTie[]>();
@@ -129,6 +160,7 @@ export function computeTieGroupDirections(
       fromCol: fromEntry.col,
       toCol: toEntry.col,
       leftHeadStep: leftHead.staffStep,
+      fromRank,
     });
     grouped.set(key, arr);
   }
@@ -145,12 +177,21 @@ export function computeTieGroupDirections(
       }
     } else {
       const item = sorted[0]!;
-      const { fromCol, toCol, leftHeadStep, link } = item;
+      const { fromCol, toCol, leftHeadStep, fromRank, link } = item;
       let dir: 1 | -1;
       if (fromCol.stemRole === 'up') {
         dir = 1;
       } else if (fromCol.stemRole === 'down') {
         dir = -1;
+      } else if (fromCol.heads.length >= 2) {
+        const hc = fromCol.heads.length;
+        if (fromRank === hc - 1) {
+          dir = 1;
+        } else if (fromRank === 0) {
+          dir = -1;
+        } else {
+          dir = fromRank >= hc / 2 ? 1 : -1;
+        }
       } else if (fromCol.stemDir !== null && toCol.stemDir !== null) {
         dir = fromCol.stemDir === toCol.stemDir ? (fromCol.stemDir === 'up' ? -1 : 1) : 1;
       } else if (fromCol.stemDir !== null) {
@@ -203,13 +244,8 @@ export function layoutTies(
     const rightHead = toEntry.col.heads[toRank];
     if (!leftHead || !rightHead) continue;
 
-    let leftEdgeX = fromEntry.x + leftHead.glyph.bbox.maxX;
-    for (const d of fromEntry.col.dots) {
-      if (Math.abs(d.y - leftHead.y) <= 0.6) {
-        leftEdgeX = Math.max(leftEdgeX, fromEntry.x + d.bbox.maxX);
-      }
-    }
-    const rightEdgeX = toEntry.x + rightHead.glyph.bbox.minX;
+    const leftEdgeX = resolveTieHeadEdgeX(fromEntry, leftHead, 'left');
+    const rightEdgeX = resolveTieHeadEdgeX(toEntry, rightHead, 'right');
 
     let x0 = leftEdgeX + TIE_SLUR_CONSTANTS.tieHorizontalGap;
     let x3 = rightEdgeX - TIE_SLUR_CONSTANTS.tieHorizontalGap;
@@ -677,17 +713,13 @@ export function layoutCrossSystemTieHalf(
   let x0: number;
   let x3: number;
   if (kind === 'outgoing') {
-    let leftEdgeX = entry.x + head.glyph.bbox.maxX;
-    for (const d of entry.col.dots) {
-      if (Math.abs(d.y - head.y) <= 0.6) {
-        leftEdgeX = Math.max(leftEdgeX, entry.x + d.bbox.maxX);
-      }
-    }
+    const leftEdgeX = resolveTieHeadEdgeX(entry, head, 'left');
     x0 = leftEdgeX + TIE_SLUR_CONSTANTS.tieHorizontalGap;
     x3 = boundaryInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
   } else {
+    const rightEdgeX = resolveTieHeadEdgeX(entry, head, 'right');
     x0 = boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
-    x3 = entry.x + head.glyph.bbox.minX - TIE_SLUR_CONSTANTS.tieHorizontalGap;
+    x3 = rightEdgeX - TIE_SLUR_CONSTANTS.tieHorizontalGap;
   }
 
   const spanX = x3 - x0;
