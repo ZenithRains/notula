@@ -19,6 +19,10 @@
   - 对连音符内部每个音符/和弦/休止符事件：`effectiveDuration = baseEventDuration * tupletRatio`，`baseDen` 保持不变以决定符头/符杠层数（如 `\tuplet 3/2 { c'8 d' e' }` 三音均因 `baseDen === 8` 成杠，而 `\tuplet 3/2 { c'4 d'8 }` 仅一音可成杠），**`effectiveDuration` 用于累加 `barPos` 与 Gourlay 水平间距计算**！
   - **连音符符杠边界隔离**：自动符杠绝不跨越 `\tuplet` 进出边界合并相邻普通音符；单一 `\tuplet` 内部的连续可成杠音符（包含五连音/七连音等华彩连音群）在未跨拍/自由拍下保持为一个完整符杠组。
   - 组尾 `}` 恰好满拍时保留 `pendingAutoClose = true`，交由紧随的小节线消费或下一事件触发隐式闭合；若连音符跨小节，保留同一连音组 ID 并在小节线处断杠且强制显示括号。
+  - **上下文与多声部/多谱表拍号校验**：
+    - 连音符 `\tuplet { ... }` 内部禁止嵌套同谱表复调块 `<< ... >>`：遇到时发出警告 `IR_POLYPHONY_IN_TUPLET`；
+    - 同谱表复调 `<< ... >>` 内若 Voice 1 与 Voice 2 显式或当前生效拍号不一致（包括仅含指令的 `<< { \time 3/4 } \\ { \time 3/4 } >>` 与分歧情况），发出警告 `IR_POLYPHONY_TIME_MISMATCH` 并保留 Voice 1 拍号，同时纯指令复调块将 Voice 1（或唯一权威分支）的 `\time` 状态向后传播；
+    - 多谱表（如 `\grandStaff`）同索引小节的拍号若与第 1 谱表不一致，发出警告 `IR_STAFF_TIME_MISMATCH`。
   - **可测不变量**：`\tuplet 3/2 { c'8 d' e' }` 三音总时值精确等于 `1/4`（分母 `4`，分子 `1`，零浮点误差）；`\tuplet 5/4 { c'16 d' e' f' g' }` 五音总时值精确等于 `1/4`；深层嵌套连音符导致分母超出 `Number.MAX_SAFE_INTEGER` 时稳定发出 `IR_RATIONAL_OVERFLOW` 且零未捕获异常。
 
 ### `TUP-02` 连音符括号与 SMuFL 数字几何 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
@@ -115,7 +119,7 @@
 - **定义**：
   - 词法/语法扩展：`Pitch` 后允许紧跟可选单一后缀 `!` 或 `?`（如 `fis'!4`、`f'?4`，置于八度号之后、时值之前）。
   - `!`（Forced Accidental）：无论 `barState` 或 `keyMap` 当前期望变音是否已等于 `alter`，强制令 `displayedAccidental = alter`（并刷新 `barState`）。
-  - `?`（Cautionary Accidental）：强制令 `displayedAccidental = alter` 且标记 `cautionary: true`（Phase 1C 可直接绘制常规记号或两侧加小圆括号，在 Spec 中标注括号字体为后续微件增强）。
+  - `?`（Cautionary Accidental）：强制令 `displayedAccidental = alter` 且标记 `cautionary: true`，按 `spec/04-accidentals.md` `ACC-07` 渲染为带括号原子单元 `(♭)` / `(♯)` / `(♮)`（详见 `spec/04-accidentals.md` `ACC-06` 与 `ACC-07`）。
 
 ---
 

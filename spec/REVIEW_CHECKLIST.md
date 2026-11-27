@@ -19,10 +19,13 @@
 | `CHORD-01` | `spec/03-stems-chords-dots.md` | 全音符二度错位间距 `noteheadWhole.width - 0.12` | 全音符无符干，错位贴紧程度对椭圆形边弧视觉敏感 | Gould p. 48–49 |
 | `DOT-01` | `spec/03-stems-chords-dots.md` | `dotStartX = rightEdge + 0.45 sp`；双附点步进 `+0.35 sp` 间隙 | 独立朝上 8 分符尾是否让附点避开符尾或收进符尾下方 | Gould p. 33–35 |
 | `REST-01` | `spec/03-stems-chords-dots.md` | 休止符附点固定 `y = +0.5 sp`，水平 `+0.4 sp` | 四分/八分/十六分休止符右轮廓不同，固定 `+0.4 sp` 是否会碰 32 分休止符顶部 | Gould p. 160 |
+| `REST-02` | `spec/03-stems-chords-dots.md` | `\measureRest` 居中 `restWhole`（`y = +1.0`），DP 预留最小小节内跨度并按最终边界中点对齐（含 `:|` 圆点与 `Compact` 虚拟右界） | 极窄小节带长标注或渐强线时最小撑宽余量 | Gould p. 160–163 |
 | `ACC-01` | `spec/04-accidentals.md` | `accidentalToNoteGap = 0.28 sp` | 单升号/双升号/重降号视觉中心不同，统一外框间距与传统光学微调差异 | Gould p. 79–80 / Ross p. 131 |
 | `ACC-02` | `spec/04-accidentals.md` | `accVerticalPad = 0.15 sp` + BBox 判定 | 升号或还原号垂直过紧时可能引发视觉错觉 | Gould p. 80–81 |
 | `ACC-03` | `spec/04-accidentals.md` | `accColumnGap = 0.18 sp`，外缘向内交替列分配 | 3 个以上复杂音程（如减七和弦、四音密集簇）列顺序的传统习惯特例 | Gould p. 80–82 / Read p. 135 |
 | `ACC-04` | `spec/04-accidentals.md` | Phase 2 Bravura `cutOut` 咬合优化 | 咬合后可能影响可读性，需限制最大缩进量 | SMuFL Anchors |
+| `ACC-06` | `spec/04-accidentals.md` | 跨小节延音线经同小节任意延续抑制，首个同音名不同变音的独立音符自动赋予 `(♮)`/`(♯)`/`(♭)` 提示变音 | 跨乐句长延音后同小节内是否仅对首个独立音提示 | Gould p. 80–82 / Read p. 136–138 |
+| `ACC-07` | `spec/04-accidentals.md` | 括号提示单元 `parenGap = 0.04 sp`（倚音缩放 `0.65`），三字形原子右向左排布与跨声部整组平移 | 左右括号与重降/升号侧翼贴合松紧度 | Gould p. 82–83 |
 | `BEAM-01` | `spec/05-beaming.md` | `4/4` 拍连续 4 个 8 分音符合并成一组（不跨第 2–3 拍中线） | 古典声乐（分音节）vs 器乐（合并成半小节）流派差异 | Gould p. 153–157 |
 | `BEAM-02` | `spec/05-beaming.md` | `beamletLength = 1.1 sp` 与中间音断杠朝向法则 | 复杂切分节奏（如 `16-8-16`）断杠应指内侧还是固定左/右 | Gould p. 155–159 |
 | `BEAM-04` | `spec/05-beaming.md` | `maxSlope = 0.40`，短组 `maxDeltaY = min(1.5, 0.40 * xSpan)`，压缩系数 `damp = 0.65` | 2 音八度大跳或 4 音折返音型的精确斜率梯度表（Ross 音程斜率表） | Ross p. 95–102 / Gould p. 26–29 |
@@ -249,3 +252,24 @@ Cycle 6 聚焦倚音群精确排版（`GRC-02`/`GRC-03`）、速度与节拍器�
 3. **分段常值速度试听时钟与自动速度默认（`AUD-06`）**：
    - 无显式 `options.bpm` 覆盖时，由 `ScoreIR.tempos` 驱动每播放出现 `occIdx` 的分段常值 `TempoSegment[]`（反复前先 `restoreOnEntry`/`saveOnEntry` 再应用拍位 `0` 记号，纯文字记号保持原速，`fermata` 时长按所在速度段积分）；`PlaybackTimeline.bpm` 报告 `overrideBpm ?? initialOcc0Beat0QuarterBpm ?? 100`。
    - Playground 与 Obsidian 插件默认走谱面自动速度（`bpm: undefined`），同时保持 `dist-lib/audio.js` 零排版/路径/集成静态闭包隔离与压缩体积上限（`<= 120 KiB` / `<= 35 KiB gz`）。
+
+---
+
+## 14. Codex Audit Pass #10 (Cycle 7 Debate) 已收敛设计不变量
+
+Cycle 7 针对高危 P0 缺陷修复（同度合并几何归属、复调/连音/多谱表拍号诊断）、P2 XML/HAST 健壮性加固、居中整小节休止符（`\measureRest` / `REST-02`）与跨小节延音线提示变音及括号原子排版（`ACC-06` / `ACC-07`）完成收敛，核心闭环不变量如下：
+
+1. **同度合并几何保留、独有变音转交与 `v1`/`v2` `!` vs `?` 合并边界（`POLY-03`）**：
+   - 同度合并（`canMerge`）时将 `v2` 标记 `unisonMergedIntoV1: true` 并仅清空 `v2.accidentals`/`ledgerLines`/`dots`，完整保留 `v2.heads` 与 `v2.anchors` 供 `beaming.ts`、`ties-slurs.ts`、`articulations.ts` 正常工作（仅在 `systems.ts` 汇总图元时跳过 `unisonMergedIntoV1` 的 `heads`），同时在 `resolveCrossVoiceDots` 中检视 `v2.unBeamedFlag`；
+   - 若仅 `v2` 存在变音记号，将其连同 `sourceIds: [v1.id, v2.id]` 转交 `v1` 并左移 `v1.graceItems` 保证 `>= GRACE_CONSTANTS.toHostGap = 0.45 sp` 净空；若两声部均有显示变音记号且 `Boolean(p1.cautionary) !== Boolean(p2.cautionary)`（如 `!` 对 `?`），拒绝合并而并置错位。
+2. **复调/连音/多谱表校验与纯指令透传（`TUP-01`、`IR-05`）**：
+   - `\tuplet { ... }` 内嵌 `<< ... >>` 发出 `IR_POLYPHONY_IN_TUPLET`；双声部拍号冲突发出 `IR_POLYPHONY_TIME_MISMATCH`；多谱表小节拍号不一致发出 `IR_STAFF_TIME_MISMATCH`；纯指令块 `<< { \time 3/4 } \\ { \time 3/4 } >>` 正确将权威分支拍号向后传播。
+3. **XML 控制字符过滤与迭代式 HAST 插件遍历（`ECO-01`、`PATH-02`）**：
+   - `sanitizeXmlChars` 在 SVG 文本/属性与 `svgNodeToHast` 中同步剥离非法 XML 控制字符（`\u0000`、`\u0001`、孤立代理项 `\uD800`、`0xFFFE`/`0xFFFF`）而完整保留合法代理对与 `\t`/`\n`/`\r`；
+   - Markdown Rehype 插件中的 `getTextContent` 与 `transformHastNode` 改为显式栈迭代实现，在 10,000 层深嵌套 HAST 树上零栈溢出。
+4. **居中整小节休止符（`REST-02`）**：
+   - 新增 `\measureRest`（禁止显式时值/附点 -> `PARSE_INVALID_MEASUREREST`，非法上下文 -> `IR_MEASUREREST_INVALID_CONTEXT`，双声部非 `spacer` 冲突 -> `IR_MEASUREREST_VOICE_CONFLICT`），不扰动后续时值继承且保持试听时值与 `fermata` 同步；
+   - `restWhole` 居中对齐于最终前导区/小节线墨迹边界（含 `:|` 圆点与 `Compact` 模式 `targetWidth` 虚拟右界）中点（精度 `<= 0.001 sp`），同步更新 `placedColumns`、`placedDynamics`、`sliceXByEventId` 与 `anchorXByEventId`。
+5. **跨小节延音线抑制与 Bravura 98 字形括号提示单元（`ACC-06`、`ACC-07`）**：
+   - SMuFL 资产扩展至 `glyphCount = 98`（新增 Bravura `accidentalParensLeft` `U+E26A` 与 `accidentalParensRight` `U+E26B`），并支持缺省自定义度量回退 `BRAVURA_METRICS`；
+   - `suppressedTieChainAlters` / `pendingCourtesyAfterTie` 沿同小节任意 `~` 延续抑制重复升降号，并对首个不同变音的独立音符自动赋予 `(♮)`/`(♯)`/`(♭)`（倚音按先导独立音符规则有序消费）；`ACC-07` 以 `parenGap = 0.04 sp`（倚音缩放 `0.65`）构建三字形原子单元，并在 `POLY-04` 跨声部碰撞中整组同移。

@@ -208,6 +208,7 @@ export interface ColumnLayout {
   readonly accidentals: readonly GlyphBox[];
   readonly dots: readonly GlyphBox[];
   readonly restGlyph: GlyphBox | null;
+  readonly unisonMergedIntoV1?: boolean;
   readonly unBeamedStem: LineShape | null;
   readonly unBeamedFlag: GlyphBox | null;
   readonly graceItems: readonly LayoutItem[];

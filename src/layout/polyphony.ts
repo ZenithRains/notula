@@ -1,14 +1,16 @@
 import type { BaseDurationDen } from '../dsl/ast.js';
-import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { ACCIDENTAL_CONSTANTS } from './accidentals.js';
+import { getItemBBox } from './annotations.js';
+import { GRACE_CONSTANTS } from './grace.js';
 import {
-  makeGlyphBox,
   shiftItemX,
   shiftItemY,
   type BBox,
   type BraceShape,
   type ColumnLayout,
   type GlyphBox,
+  type LayoutItem,
   type LineShape,
   type Point,
   type PositionedHead,
@@ -54,50 +56,23 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
 export function recomputeColumnExtents(col: ColumnLayout): ColumnLayout {
   let leftExtent = Infinity;
   let rightExtent = -Infinity;
+  const spanX = (a: number, b: number): void => {
+    leftExtent = Math.min(leftExtent, a, b);
+    rightExtent = Math.max(rightExtent, a, b);
+  };
+  const spanB = (b: BBox): void => spanX(b.minX, b.maxX);
 
-  for (const h of col.heads) {
-    leftExtent = Math.min(leftExtent, h.glyph.bbox.minX);
-    rightExtent = Math.max(rightExtent, h.glyph.bbox.maxX);
-  }
-  for (const ll of col.ledgerLines) {
-    leftExtent = Math.min(leftExtent, ll.x1, ll.x2);
-    rightExtent = Math.max(rightExtent, ll.x1, ll.x2);
-  }
-  for (const acc of col.accidentals) {
-    leftExtent = Math.min(leftExtent, acc.bbox.minX);
-    rightExtent = Math.max(rightExtent, acc.bbox.maxX);
-  }
-  for (const d of col.dots) {
-    leftExtent = Math.min(leftExtent, d.bbox.minX);
-    rightExtent = Math.max(rightExtent, d.bbox.maxX);
-  }
-  if (col.restGlyph) {
-    leftExtent = Math.min(leftExtent, col.restGlyph.bbox.minX);
-    rightExtent = Math.max(rightExtent, col.restGlyph.bbox.maxX);
-  }
-  if (col.unBeamedFlag) {
-    leftExtent = Math.min(leftExtent, col.unBeamedFlag.bbox.minX);
-    rightExtent = Math.max(rightExtent, col.unBeamedFlag.bbox.maxX);
-  }
+  for (const h of col.heads) spanB(h.glyph.bbox);
+  for (const ll of col.ledgerLines) spanX(ll.x1, ll.x2);
+  for (const acc of col.accidentals) spanB(acc.bbox);
+  for (const d of col.dots) spanB(d.bbox);
+  if (col.restGlyph) spanB(col.restGlyph.bbox);
+  if (col.unBeamedFlag) spanB(col.unBeamedFlag.bbox);
   if (col.unBeamedStem) {
     const ht = col.unBeamedStem.thickness / 2;
-    leftExtent = Math.min(leftExtent, col.unBeamedStem.x1 - ht);
-    rightExtent = Math.max(rightExtent, col.unBeamedStem.x1 + ht);
+    spanX(col.unBeamedStem.x1 - ht, col.unBeamedStem.x1 + ht);
   }
-  for (const gi of col.graceItems) {
-    if (gi.kind === 'glyph' || gi.kind === 'text') {
-      leftExtent = Math.min(leftExtent, gi.bbox.minX);
-      rightExtent = Math.max(rightExtent, gi.bbox.maxX);
-    } else if (gi.kind === 'line') {
-      leftExtent = Math.min(leftExtent, gi.x1, gi.x2);
-      rightExtent = Math.max(rightExtent, gi.x1, gi.x2);
-    } else if (gi.kind === 'polygon') {
-      for (const pt of gi.points) {
-        leftExtent = Math.min(leftExtent, pt.x);
-        rightExtent = Math.max(rightExtent, pt.x);
-      }
-    }
-  }
+  for (const gi of col.graceItems) spanB(getItemBBox(gi));
 
   if (!Number.isFinite(leftExtent)) leftExtent = 0;
   if (!Number.isFinite(rightExtent)) rightExtent = 0;
@@ -130,6 +105,82 @@ function boxesOverlap2D(a: BBox, b: BBox, padX = 0, padY = 0): boolean {
   );
 }
 
+interface AccidentalUnit {
+  glyphs: GlyphBox[];
+  bbox: BBox;
+}
+
+function groupAccidentalUnits(accs: readonly GlyphBox[]): AccidentalUnit[] {
+  const units: AccidentalUnit[] = [];
+  for (let i = 0; i < accs.length; ) {
+    if (
+      i + 2 < accs.length &&
+      accs[i]!.glyphName === 'accidentalParensLeft' &&
+      accs[i + 2]!.glyphName === 'accidentalParensRight'
+    ) {
+      const g0 = accs[i]!;
+      const g1 = accs[i + 1]!;
+      const g2 = accs[i + 2]!;
+      units.push({
+        glyphs: [g0, g1, g2],
+        bbox: {
+          minX: Math.min(g0.bbox.minX, g1.bbox.minX, g2.bbox.minX),
+          minY: Math.min(g0.bbox.minY, g1.bbox.minY, g2.bbox.minY),
+          maxX: Math.max(g0.bbox.maxX, g1.bbox.maxX, g2.bbox.maxX),
+          maxY: Math.max(g0.bbox.maxY, g1.bbox.maxY, g2.bbox.maxY),
+        },
+      });
+      i += 3;
+    } else {
+      const g = accs[i]!;
+      units.push({ glyphs: [g], bbox: g.bbox });
+      i += 1;
+    }
+  }
+  return units;
+}
+
+function shiftAccidentalUnitLeft(
+  unit: AccidentalUnit,
+  staticObstacles: readonly BBox[],
+  otherBoxes: readonly BBox[],
+  skipIdx = -1
+): AccidentalUnit {
+  let { glyphs, bbox } = unit;
+  for (let iter = 0; iter < 12; iter++) {
+    let pushLeft = 0;
+    const check = (obs: BBox, gap: number): void => {
+      if (
+        boxesOverlapY(bbox, obs, ACCIDENTAL_CONSTANTS.verticalPad) &&
+        bbox.maxX > obs.minX - gap &&
+        bbox.minX < obs.maxX + gap
+      ) {
+        pushLeft = Math.max(pushLeft, bbox.maxX - (obs.minX - gap));
+      }
+    };
+    for (const obs of staticObstacles) check(obs, ACCIDENTAL_CONSTANTS.toNoteGap);
+    for (let j = 0; j < otherBoxes.length; j++) {
+      if (j !== skipIdx) check(otherBoxes[j]!, ACCIDENTAL_CONSTANTS.columnGap);
+    }
+    if (pushLeft <= 1e-4) break;
+    glyphs = glyphs.map((g) => shiftItemX(g, -pushLeft));
+    bbox = { ...bbox, minX: bbox.minX - pushLeft, maxX: bbox.maxX - pushLeft };
+  }
+  return { glyphs, bbox };
+}
+
+function itemsBBox(items: readonly LayoutItem[]): BBox {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const it of items) {
+    const b = getItemBBox(it);
+    minX = Math.min(minX, b.minX);
+    minY = Math.min(minY, b.minY);
+    maxX = Math.max(maxX, b.maxX);
+    maxY = Math.max(maxY, b.maxY);
+  }
+  return { minX, minY, maxX, maxY };
+}
+
 function resolveCrossVoiceAccidentals(
   v1: ColumnLayout,
   v2: ColumnLayout
@@ -152,64 +203,24 @@ function resolveCrossVoiceAccidentals(
     }
   }
 
-  const placedAccs: BBox[] = [...v1.accidentals.map((a) => a.bbox)];
+  const v1Units = groupAccidentalUnits(v1.accidentals);
+  const v2Units = groupAccidentalUnits(v2.accidentals);
+  const placedUnits: BBox[] = v1Units.map((u) => u.bbox);
 
-  // Push any v1 accidentals if they intersect v2 heads/ledgers (possible when v2 < v1 crossed)
-  const fixedV1Accs = v1.accidentals.map((acc, i) => {
-    let cur = acc;
-    const otherAccs = placedAccs.filter((_, j) => j !== i);
-    for (let iter = 0; iter < 12; iter++) {
-      let pushLeft = 0;
-      for (const obs of staticObstacles) {
-        if (boxesOverlapY(cur.bbox, obs, ACCIDENTAL_CONSTANTS.verticalPad)) {
-          const minNeededRight = obs.minX - ACCIDENTAL_CONSTANTS.toNoteGap;
-          if (cur.bbox.maxX > minNeededRight && cur.bbox.minX < obs.maxX + ACCIDENTAL_CONSTANTS.toNoteGap) {
-            pushLeft = Math.max(pushLeft, cur.bbox.maxX - minNeededRight);
-          }
-        }
-      }
-      for (const oa of otherAccs) {
-        if (boxesOverlapY(cur.bbox, oa, ACCIDENTAL_CONSTANTS.verticalPad)) {
-          const minNeededRight = oa.minX - ACCIDENTAL_CONSTANTS.columnGap;
-          if (cur.bbox.maxX > minNeededRight && cur.bbox.minX < oa.maxX + ACCIDENTAL_CONSTANTS.columnGap) {
-            pushLeft = Math.max(pushLeft, cur.bbox.maxX - minNeededRight);
-          }
-        }
-      }
-      if (pushLeft <= 1e-4) break;
-      cur = shiftItemX(cur, -pushLeft);
-    }
-    placedAccs[i] = cur.bbox;
-    return cur;
-  });
+  // Push any v1 accidental units if they intersect v2 heads/ledgers (possible when v2 < v1 crossed)
+  const fixedV1Accs: GlyphBox[] = [];
+  for (let i = 0; i < v1Units.length; i++) {
+    const resolved = shiftAccidentalUnitLeft(v1Units[i]!, staticObstacles, placedUnits, i);
+    placedUnits[i] = resolved.bbox;
+    fixedV1Accs.push(...resolved.glyphs);
+  }
 
-  // Push v2 accidentals clear of v1 accidentals, v1 heads/ledgers, and earlier v2 accidentals
+  // Push v2 accidental units clear of v1 accidentals, heads/ledgers, and earlier v2 accidental units
   const fixedV2Accs: GlyphBox[] = [];
-  for (let i = 0; i < v2.accidentals.length; i++) {
-    let cur = v2.accidentals[i]!;
-    for (let iter = 0; iter < 12; iter++) {
-      let pushLeft = 0;
-      for (const obs of staticObstacles) {
-        if (boxesOverlapY(cur.bbox, obs, ACCIDENTAL_CONSTANTS.verticalPad)) {
-          const minNeededRight = obs.minX - ACCIDENTAL_CONSTANTS.toNoteGap;
-          if (cur.bbox.maxX > minNeededRight && cur.bbox.minX < obs.maxX + ACCIDENTAL_CONSTANTS.toNoteGap) {
-            pushLeft = Math.max(pushLeft, cur.bbox.maxX - minNeededRight);
-          }
-        }
-      }
-      for (const oa of placedAccs) {
-        if (boxesOverlapY(cur.bbox, oa, ACCIDENTAL_CONSTANTS.verticalPad)) {
-          const minNeededRight = oa.minX - ACCIDENTAL_CONSTANTS.columnGap;
-          if (cur.bbox.maxX > minNeededRight && cur.bbox.minX < oa.maxX + ACCIDENTAL_CONSTANTS.columnGap) {
-            pushLeft = Math.max(pushLeft, cur.bbox.maxX - minNeededRight);
-          }
-        }
-      }
-      if (pushLeft <= 1e-4) break;
-      cur = shiftItemX(cur, -pushLeft);
-    }
-    fixedV2Accs.push(cur);
-    placedAccs.push(cur.bbox);
+  for (let i = 0; i < v2Units.length; i++) {
+    const resolved = shiftAccidentalUnitLeft(v2Units[i]!, staticObstacles, placedUnits);
+    placedUnits.push(resolved.bbox);
+    fixedV2Accs.push(...resolved.glyphs);
   }
 
   return {
@@ -310,46 +321,26 @@ function resolveRestCollision(
     return boxes;
   };
 
-  let curV1 = v1;
-  let curV2 = v2;
-
-  if (curV1.event.kind === 'rest' && curV1.restGlyph) {
-    const oppBoxes = collectBoxes(curV2);
-    let r = curV1.restGlyph;
-    for (let iter = 0; iter < 5; iter++) {
-      if (!oppBoxes.some((ob) => boxesOverlap2D(r.bbox, ob, 0.15, 0.3))) break;
-      r = shiftItemY(r, 1.0);
+  const shiftRestVoice = (col: ColumnLayout, opp: ColumnLayout, dir: 1 | -1): ColumnLayout => {
+    if (col.event.kind !== 'rest' || !col.restGlyph) return col;
+    const oppBoxes = collectBoxes(opp);
+    let r = col.restGlyph;
+    for (let iter = 0; iter < 5 && oppBoxes.some((ob) => boxesOverlap2D(r.bbox, ob, 0.15, 0.3)); iter++) {
+      r = shiftItemY(r, dir);
     }
-    const needLedger =
-      (curV1.event.baseDen === 1 && r.y >= 3.0) || (curV1.event.baseDen === 2 && r.y >= 3.0);
-    const rLedgers = needLedger ? [buildRestLedgerLine(r, metrics)] : [];
-    const shiftDotDy = r.y - curV1.restGlyph.y;
-    curV1 = recomputeColumnExtents({
-      ...curV1,
+    const rLedgers =
+      col.event.baseDen <= 2 && dir * r.y >= 3.0 ? [buildRestLedgerLine(r, metrics)] : [];
+    const dy = r.y - col.restGlyph.y;
+    return recomputeColumnExtents({
+      ...col,
       restGlyph: r,
-      dots: curV1.dots.map((d) => shiftItemY(d, shiftDotDy)),
+      dots: col.dots.map((d) => shiftItemY(d, dy)),
       ledgerLines: rLedgers,
     });
-  }
+  };
 
-  if (curV2.event.kind === 'rest' && curV2.restGlyph) {
-    const oppBoxes = collectBoxes(curV1);
-    let r = curV2.restGlyph;
-    for (let iter = 0; iter < 5; iter++) {
-      if (!oppBoxes.some((ob) => boxesOverlap2D(r.bbox, ob, 0.15, 0.3))) break;
-      r = shiftItemY(r, -1.0);
-    }
-    const needLedger =
-      (curV2.event.baseDen === 1 && r.y <= -3.0) || (curV2.event.baseDen === 2 && r.y <= -3.0);
-    const rLedgers = needLedger ? [buildRestLedgerLine(r, metrics)] : [];
-    const shiftDotDy = r.y - curV2.restGlyph.y;
-    curV2 = recomputeColumnExtents({
-      ...curV2,
-      restGlyph: r,
-      dots: curV2.dots.map((d) => shiftItemY(d, shiftDotDy)),
-      ledgerLines: rLedgers,
-    });
-  }
+  const curV1 = shiftRestVoice(v1, v2, 1);
+  const curV2 = shiftRestVoice(v2, curV1, -1);
 
   return resolveCrossVoiceDots(curV1, curV2, metrics);
 }
@@ -383,31 +374,67 @@ export function resolveVoicePairCollision(
     // Unison check (POLY-03)
     const p1 = v1.event.notes[0]!;
     const p2 = v2.event.notes[0]!;
+    const bothDisplayed =
+      p1.displayedAccidental !== null && p2.displayedAccidental !== null;
+    const cautionaryMismatch =
+      bothDisplayed && Boolean(p1.cautionary) !== Boolean(p2.cautionary);
     const canMerge =
       headShapeCategory(v1.event.baseDen) === headShapeCategory(v2.event.baseDen) &&
       p1.alter === p2.alter &&
       (p1.highlight ?? '') === (p2.highlight ?? '') &&
-      v1.event.dots === v2.event.dots;
+      v1.event.dots === v2.event.dots &&
+      !cautionaryMismatch;
 
     if (canMerge) {
-      // Share single head from v1 with dual provenance; keep v2 stem, flag, dots/anchors separate
+      // Share single head from v1 with dual provenance; keep v2 heads/anchors/stem/flag intact
       const mergedIds = [v1.event.id, v2.event.id] as const;
-      v1 = {
+      const v1Accidentals =
+        v1.accidentals.length === 0 && v2.accidentals.length > 0
+          ? v2.accidentals.map((a) => ({ ...a, sourceIds: mergedIds }))
+          : v1.accidentals.map((a) => ({ ...a, sourceIds: mergedIds }));
+
+      const shiftGraceClear = (items: readonly LayoutItem[], avoidBox?: BBox): LayoutItem[] => {
+        if (items.length === 0) return [];
+        let box = itemsBBox(items);
+        let dx = 0;
+        if (v1Accidentals.length > 0 && Number.isFinite(box.maxX)) {
+          let minAccLeft = Infinity;
+          for (const a of v1Accidentals) minAccLeft = Math.min(minAccLeft, a.bbox.minX);
+          const reqMax = minAccLeft - GRACE_CONSTANTS.toHostGap;
+          if (Number.isFinite(reqMax) && box.maxX > reqMax) dx = reqMax - box.maxX;
+        }
+        if (avoidBox && Number.isFinite(avoidBox.minX)) {
+          const shifted = { minX: box.minX + dx, minY: box.minY, maxX: box.maxX + dx, maxY: box.maxY };
+          if (boxesOverlap2D(shifted, avoidBox, GRACE_CONSTANTS.colGap, 0.25)) {
+            dx += avoidBox.minX - GRACE_CONSTANTS.colGap - shifted.maxX;
+          }
+        }
+        return dx === 0 ? [...items] : items.map((gi) => shiftItemX(gi, dx));
+      };
+      const v1GraceItems = shiftGraceClear(v1.graceItems);
+      const v2GraceItems = shiftGraceClear(
+        v2.graceItems,
+        v1GraceItems.length > 0 ? itemsBBox(v1GraceItems) : undefined
+      );
+
+      v1 = recomputeColumnExtents({
         ...v1,
         heads: v1.heads.map((h) => ({
           ...h,
           glyph: { ...h.glyph, sourceIds: mergedIds },
         })),
-        accidentals: v1.accidentals.map((a) => ({ ...a, sourceIds: mergedIds })),
+        accidentals: v1Accidentals,
         ledgerLines: v1.ledgerLines.map((l) => ({ ...l, sourceIds: mergedIds })),
         dots: v1.dots.map((d) => ({ ...d, sourceIds: mergedIds })),
-      };
+        graceItems: v1GraceItems,
+      });
       v2 = recomputeColumnExtents({
         ...v2,
-        heads: [],
         accidentals: [],
         ledgerLines: [],
         dots: [],
+        graceItems: v2GraceItems,
+        unisonMergedIntoV1: true,
       });
     } else {
       const r1 = headsXRange(v1.heads);

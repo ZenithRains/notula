@@ -73,8 +73,29 @@ export function sanitizeFinite(val: number | undefined, fallback: number, min: n
   return Math.max(min, Math.min(max, val));
 }
 
+export function sanitizeXmlChars(str: string): string {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str[i]! + str[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) continue;
+    if ((c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) || c === 0xfffe || c === 0xffff) {
+      continue;
+    }
+    out += str[i]!;
+  }
+  return out;
+}
+
 export function escapeXml(str: string): string {
-  return str
+  return sanitizeXmlChars(str)
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -114,7 +135,8 @@ const SVG_SPACE_SEPARATED_PROPS = new Set(['stroke-dasharray']);
 
 export function svgNodeToHast(node: SvgElementNode): HastElementNode {
   const properties: Record<string, HastPropertyValue> = {};
-  for (const [k, v] of Object.entries(node.attrs)) {
+  for (const [k, rawV] of Object.entries(node.attrs)) {
+    const v = sanitizeXmlChars(rawV);
     if (k === 'class') {
       properties.className = v.trim().split(/\s+/).filter(Boolean);
     } else if (SVG_SPACE_SEPARATED_PROPS.has(k)) {
@@ -126,7 +148,7 @@ export function svgNodeToHast(node: SvgElementNode): HastElementNode {
     }
   }
   const children: (HastElementNode | HastTextNode)[] = node.children.map((child) =>
-    typeof child === 'string' ? { type: 'text', value: child } : svgNodeToHast(child)
+    typeof child === 'string' ? { type: 'text', value: sanitizeXmlChars(child) } : svgNodeToHast(child)
   );
   return {
     type: 'element',
@@ -205,112 +227,6 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
     rootAttrs.style = `${stylePieces.join(';')};`;
   }
 
-  // Layer 1: Lines
-  const lineNodes: SvgElementNode[] = [];
-  for (const item of tree.items) {
-    if (item.kind !== 'line') continue;
-    const x1 = toSvgX(item.x1);
-    const y1 = toSvgY(item.y1);
-    const x2 = toSvgX(item.x2);
-    const y2 = toSvgY(item.y2);
-    const tPx = item.thickness * pxPerSp;
-
-    if (item.role !== 'hairpin' && Math.abs(y1 - y2) < 1e-6) {
-      const attrs: Record<string, string> = {
-        class: `notula-${item.role}`,
-        x: fmtSvgNumber(Math.min(x1, x2)),
-        y: fmtSvgNumber(y1 - tPx / 2),
-        width: fmtSvgNumber(Math.abs(x2 - x1)),
-        height: fmtSvgNumber(tPx),
-      };
-      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-      applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
-      lineNodes.push({ tagName: 'rect', attrs, children: [] });
-    } else if (item.role !== 'hairpin' && Math.abs(x1 - x2) < 1e-6) {
-      const attrs: Record<string, string> = {
-        class: `notula-${item.role}`,
-        x: fmtSvgNumber(x1 - tPx / 2),
-        y: fmtSvgNumber(Math.min(y1, y2)),
-        width: fmtSvgNumber(tPx),
-        height: fmtSvgNumber(Math.abs(y2 - y1)),
-      };
-      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-      applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
-      lineNodes.push({ tagName: 'rect', attrs, children: [] });
-    } else {
-      const attrs: Record<string, string> = {
-        class: `notula-${item.role}`,
-        x1: fmtSvgNumber(x1),
-        y1: fmtSvgNumber(y1),
-        x2: fmtSvgNumber(x2),
-        y2: fmtSvgNumber(y2),
-        stroke: item.color ?? color,
-        'stroke-width': fmtSvgNumber(tPx),
-        'stroke-linecap': item.role === 'hairpin' ? 'round' : 'butt',
-      };
-      if (item.highlightTag) {
-        attrs['data-hl'] = item.highlightTag;
-      }
-      if (item.role !== 'hairpin') {
-        applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
-      }
-      lineNodes.push({ tagName: 'line', attrs, children: [] });
-    }
-  }
-
-  // Layer 2: Beams
-  const beamNodes: SvgElementNode[] = [];
-  for (const item of tree.items) {
-    if (item.kind !== 'polygon') continue;
-    const attrs: Record<string, string> = {
-      class: `notula-${item.role}`,
-      points: item.points.map(ptStr).join(' '),
-    };
-    applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-    beamNodes.push({ tagName: 'polygon', attrs, children: [] });
-  }
-
-  // Layer 3: Variable-width Ties & Slurs
-  const curveNodes: SvgElementNode[] = [];
-  for (const item of tree.items) {
-    if (item.kind !== 'bezierPath') continue;
-    const [o0, o1, o2, o3] = item.outer;
-    const [i0, i1, i2, i3] = item.inner;
-    const d = `M ${ptStr(o0)} C ${ptStr(o1)} ${ptStr(o2)} ${ptStr(o3)} L ${ptStr(i3)} C ${ptStr(i2)} ${ptStr(i1)} ${ptStr(i0)} Z`;
-    const attrs: Record<string, string> = {
-      class: `notula-${item.role}`,
-      d,
-    };
-    applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-    curveNodes.push({ tagName: 'path', attrs, children: [] });
-  }
-
-  // Layer 3b: Grand Staff Braces
-  const braceNodes: SvgElementNode[] = [];
-  for (const item of tree.items) {
-    if (item.kind !== 'brace') continue;
-    const [to0, to1, to2, to3] = item.topOuter;
-    const [, bo1, bo2, bo3] = item.botOuter;
-    const [, bi1, bi2, bi3] = item.botInner;
-    const [, ti1, ti2, ti3] = item.topInner;
-    const d = [
-      `M ${ptStr(to0)}`,
-      `C ${ptStr(to1)} ${ptStr(to2)} ${ptStr(to3)}`,
-      `C ${ptStr(bo1)} ${ptStr(bo2)} ${ptStr(bo3)}`,
-      `C ${ptStr(bi1)} ${ptStr(bi2)} ${ptStr(bi3)}`,
-      `C ${ptStr(ti1)} ${ptStr(ti2)} ${ptStr(ti3)} Z`,
-    ].join(' ');
-    const attrs: Record<string, string> = {
-      class: 'notula-brace',
-      d,
-    };
-    if (item.color) {
-      attrs.fill = item.color;
-    }
-    braceNodes.push({ tagName: 'path', attrs, children: [] });
-  }
-
-  // Layer 4: SMuFL Glyphs (font <text> or zero-font standalone <path>)
   const PLAYBACK_OWNED_GLYPH_ROLES = new Set(['notehead', 'flag', 'dot', 'accidental']);
   const standalone = options.standalone ?? false;
   const pathMap = options.glyphPaths ?? BRAVURA_GLYPH_PATHS;
@@ -318,76 +234,127 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
     ? "Georgia, 'Times New Roman', serif"
     : "Academico, 'Century Schoolbook', Georgia, serif";
 
+  const lineNodes: SvgElementNode[] = [];
+  const beamNodes: SvgElementNode[] = [];
+  const curveNodes: SvgElementNode[] = [];
+  const braceNodes: SvgElementNode[] = [];
   const glyphNodes: SvgElementNode[] = [];
+  const textNodes: SvgElementNode[] = [];
+
   for (const item of tree.items) {
-    if (item.kind !== 'glyph') continue;
-    const gx = toSvgX(item.x);
-    const gy = toSvgY(item.y);
-    const ownsPlaybackId = PLAYBACK_OWNED_GLYPH_ROLES.has(item.role);
-    if (standalone) {
-      const dRaw = Object.hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
-      const d = typeof dRaw === 'string' ? dRaw : '';
-      const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
+    if (item.kind === 'line') {
+      const x1 = toSvgX(item.x1);
+      const y1 = toSvgY(item.y1);
+      const x2 = toSvgX(item.x2);
+      const y2 = toSvgY(item.y2);
+      const tPx = item.thickness * pxPerSp;
+      const isHoriz = item.role !== 'hairpin' && Math.abs(y1 - y2) < 1e-6;
+      const isVert = !isHoriz && item.role !== 'hairpin' && Math.abs(x1 - x2) < 1e-6;
+      if (isHoriz || isVert) {
+        const attrs: Record<string, string> = {
+          class: `notula-${item.role}`,
+          x: fmtSvgNumber(isHoriz ? Math.min(x1, x2) : x1 - tPx / 2),
+          y: fmtSvgNumber(isHoriz ? y1 - tPx / 2 : Math.min(y1, y2)),
+          width: fmtSvgNumber(isHoriz ? Math.abs(x2 - x1) : tPx),
+          height: fmtSvgNumber(isHoriz ? tPx : Math.abs(y2 - y1)),
+        };
+        applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+        applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+        lineNodes.push({ tagName: 'rect', attrs, children: [] });
+      } else {
+        const attrs: Record<string, string> = {
+          class: `notula-${item.role}`,
+          x1: fmtSvgNumber(x1),
+          y1: fmtSvgNumber(y1),
+          x2: fmtSvgNumber(x2),
+          y2: fmtSvgNumber(y2),
+          stroke: item.color ?? color,
+          'stroke-width': fmtSvgNumber(tPx),
+          'stroke-linecap': item.role === 'hairpin' ? 'round' : 'butt',
+        };
+        if (item.highlightTag) attrs['data-hl'] = item.highlightTag;
+        if (item.role !== 'hairpin') applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+        lineNodes.push({ tagName: 'line', attrs, children: [] });
+      }
+    } else if (item.kind === 'polygon') {
+      const attrs: Record<string, string> = {
+        class: `notula-${item.role}`,
+        points: item.points.map(ptStr).join(' '),
+      };
+      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      beamNodes.push({ tagName: 'polygon', attrs, children: [] });
+    } else if (item.kind === 'bezierPath') {
+      const [o0, o1, o2, o3] = item.outer;
+      const [i0, i1, i2, i3] = item.inner;
+      const attrs: Record<string, string> = {
+        class: `notula-${item.role}`,
+        d: `M ${ptStr(o0)} C ${ptStr(o1)} ${ptStr(o2)} ${ptStr(o3)} L ${ptStr(i3)} C ${ptStr(i2)} ${ptStr(i1)} ${ptStr(i0)} Z`,
+      };
+      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      curveNodes.push({ tagName: 'path', attrs, children: [] });
+    } else if (item.kind === 'brace') {
+      const [to0, to1, to2, to3] = item.topOuter;
+      const [, bo1, bo2, bo3] = item.botOuter;
+      const [, bi1, bi2, bi3] = item.botInner;
+      const [, ti1, ti2, ti3] = item.topInner;
+      const attrs: Record<string, string> = {
+        class: 'notula-brace',
+        d: `M ${ptStr(to0)} C ${ptStr(to1)} ${ptStr(to2)} ${ptStr(to3)} C ${ptStr(bo1)} ${ptStr(bo2)} ${ptStr(bo3)} C ${ptStr(bi1)} ${ptStr(bi2)} ${ptStr(bi3)} C ${ptStr(ti1)} ${ptStr(ti2)} ${ptStr(ti3)} Z`,
+      };
+      if (item.color) attrs.fill = item.color;
+      braceNodes.push({ tagName: 'path', attrs, children: [] });
+    } else if (item.kind === 'glyph') {
+      const gx = toSvgX(item.x);
+      const gy = toSvgY(item.y);
       const attrs: Record<string, string> = {
         class: `notula-glyph notula-${item.role}`,
         'data-glyph': item.glyphName,
-        transform: `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`,
-        d,
       };
-      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-      if (ownsPlaybackId) {
-        applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+      let children: readonly string[] = [];
+      if (standalone) {
+        const dRaw = Object.hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
+        const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
+        attrs.transform = `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`;
+        attrs.d = typeof dRaw === 'string' ? dRaw : '';
+      } else {
+        attrs.x = fmtSvgNumber(gx);
+        attrs.y = fmtSvgNumber(gy);
+        attrs['font-family'] = 'Bravura, serif';
+        attrs['font-size'] = fmtSvgNumber(4 * item.scale * pxPerSp);
+        const glyphMetric = Object.hasOwn(metrics.glyphs, item.glyphName)
+          ? metrics.glyphs[item.glyphName]
+          : BRAVURA_METRICS.glyphs[item.glyphName];
+        children = [glyphMetric.unicode];
       }
-      glyphNodes.push({ tagName: 'path', attrs, children: [] });
-    } else {
-      const gm = metrics.glyphs[item.glyphName];
-      const fontSize = 4 * item.scale * pxPerSp;
+      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      if (PLAYBACK_OWNED_GLYPH_ROLES.has(item.role)) applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+      glyphNodes.push({ tagName: standalone ? 'path' : 'text', attrs, children });
+    } else if (item.kind === 'text') {
       const attrs: Record<string, string> = {
-        class: `notula-glyph notula-${item.role}`,
-        'data-glyph': item.glyphName,
-        x: fmtSvgNumber(gx),
-        y: fmtSvgNumber(gy),
-        'font-family': 'Bravura, serif',
-        'font-size': fmtSvgNumber(fontSize),
+        class: `notula-text notula-${item.role}`,
+        x: fmtSvgNumber(toSvgX(item.x)),
+        y: fmtSvgNumber(toSvgY(item.y)),
+        'text-anchor': item.align === 'center' ? 'middle' : item.align === 'end' ? 'end' : 'start',
+        'font-family': textFontFamily,
+        'font-size': fmtSvgNumber(item.fontSizeSp * pxPerSp),
       };
+      if (item.italic) attrs['font-style'] = 'italic';
+      if (item.bold) attrs['font-weight'] = '700';
       applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-      if (ownsPlaybackId) {
-        applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
-      }
-      glyphNodes.push({ tagName: 'text', attrs, children: [gm.unicode] });
+      textNodes.push({ tagName: 'text', attrs, children: [item.text] });
     }
   }
 
-  // Layer 5: Analytical & Harmonic Text Boxes
-  const textNodes: SvgElementNode[] = [];
-  for (const item of tree.items) {
-    if (item.kind !== 'text') continue;
-    const tx = toSvgX(item.x);
-    const ty = toSvgY(item.y);
-    const fs = item.fontSizeSp * pxPerSp;
-    const anchor = item.align === 'center' ? 'middle' : item.align === 'end' ? 'end' : 'start';
-    const attrs: Record<string, string> = {
-      class: `notula-text notula-${item.role}`,
-      x: fmtSvgNumber(tx),
-      y: fmtSvgNumber(ty),
-      'text-anchor': anchor,
-      'font-family': textFontFamily,
-      'font-size': fmtSvgNumber(fs),
-    };
-    if (item.italic) attrs['font-style'] = 'italic';
-    if (item.bold) attrs['font-weight'] = '700';
-    applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-    textNodes.push({ tagName: 'text', attrs, children: [item.text] });
-  }
-
-  const rootChildren: SvgElementNode[] = [
-    { tagName: 'g', attrs: { class: 'notula-lines', fill: color }, children: lineNodes },
-    { tagName: 'g', attrs: { class: 'notula-beams', fill: color }, children: beamNodes },
-    { tagName: 'g', attrs: { class: 'notula-curves', fill: color }, children: curveNodes },
-    { tagName: 'g', attrs: { class: 'notula-braces', fill: color }, children: braceNodes },
-    { tagName: 'g', attrs: { class: 'notula-glyphs', fill: color }, children: glyphNodes },
-    { tagName: 'g', attrs: { class: 'notula-annotations', fill: color }, children: textNodes },
-  ];
+  const rootChildren: SvgElementNode[] = (
+    [
+      ['notula-lines', lineNodes],
+      ['notula-beams', beamNodes],
+      ['notula-curves', curveNodes],
+      ['notula-braces', braceNodes],
+      ['notula-glyphs', glyphNodes],
+      ['notula-annotations', textNodes],
+    ] as const
+  ).map(([cls, children]) => ({ tagName: 'g', attrs: { class: cls, fill: color }, children }));
 
   // Optional Debug Overlay
   if (options.debug) {

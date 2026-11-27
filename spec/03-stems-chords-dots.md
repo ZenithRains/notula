@@ -132,6 +132,25 @@
 
 - **休止符附点**：附点放置于固定高度 `y = +0.5 sp`（第 3 间，`staffStep = +1`），双附点复用同一行，水平起点为该休止符实际字形 `BBox.maxX + 0.4 sp` `[VERIFY-BOOK]`。
 
+### `REST-02` 居中整小节休止符（`\measureRest`） `[STANDARD]` / `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* pp. 160–163；SMuFL `restWhole` (`U+E4E3`, `bBoxSW: [0, -0.54]`, `bBoxNE: [1.128, 0.036]`, `width: 1.128`)。
+- **DSL 与 IR 规则（上下文隔离与复调冲突）**：
+  - 语法：`\measureRest` 不接受显式时值或附点（若后跟整数或附点，解析器报 `PARSE_INVALID_MEASUREREST` 并跳过非法后缀）；支持合法休止符后置修饰（`^"..."`、`_"..."`、`\fermata`、稳态力度 `\ppp`–`\fff`（与常规休止符一致，拒绝起音力度 `\sfz` / `\fp`）与渐强渐弱 `\<` / `\>` / `\!`），拒绝音符专用后缀（跳音、指法、圆滑线、延音线）。
+  - **上下文合法性**：`\measureRest` 仅允许出现于**有拍号、非弱起（`pendingPartial === null && activePartialCap === null`）、非自由拍（`!cadenzaActive`）、非连音符（`activeTuplets.length === 0`）的空小节第 0 拍**（`cmp(barPos, ZERO) === 0 && events.length === 0`）；否则发出警告 `IR_MEASUREREST_INVALID_CONTEXT` 并忽略。若有未配对延音线 `~` 连入 `\measureRest`，发出 `IR_UNMATCHED_TIE` 并清除 `pendingTie`。
+  - **时值继承隔离**：`\measureRest` 仅填充本小节 `duration = measureTime.measureCapacity`（`RestEventIR.fullMeasure = true`、`baseDen = 1`、`dots = 0`、`beatStart = ZERO`、`pendingAutoClose = true`），**不修改**声部当前的持久默认时值 `currentDurationDen`。
+  - **双声部冲突（`IR_MEASUREREST_VOICE_CONFLICT`）**：在同谱表双声部 `<< ... \\ ... >>` 的同一小节内，若某声部含 `\measureRest` 且对向声部含任何非 `spacer` 事件（`ev.kind !== 'spacer'`），发出警告 `IR_MEASUREREST_VOICE_CONFLICT` 并省略冲突的 `\measureRest`（同时清除其上挂接的 hairpin）；允许与纯 `spacer`（如 `s4\mf`）共存。
+- **几何居中与宽度规划（`LayoutTree`）**：
+  - **字形与垂直基线**：无论单声部或双声部（覆写 `POLY-06` `stemRole` 偏移），`fullMeasure` 休止符恒使用 `restWhole` 悬挂于第 4 线 `y = +1.0 sp` `[VERIFIED-SMUFL]`。
+  - **水平刚性杆与宽度预留**：`fullMeasure` 休止符不参与第 0 拍常规音柱 `slice 0` 的左/右 Rod 挤压（仅保留 `beatStart = 0` 于 `measureSlicesX` 供速度记号对齐）；在 `solveSystemMeasures`（同时服务 DP 断行与最终排版）中，为含 `\measureRest` 的小节预留最小内跨度，覆盖居中 `restWhole` 墨迹宽度、附加 `belowLabelLocal` 宽度、`dynamicLocal` 宽度以及 `1.5 sp` hairpin 最小跨度（含两端净空），即使该小节 `slices.length === 0` 或大谱表另一声部正在演奏密集音符亦然 `[VERIFY-BOOK]`。
+  - **精确中点对齐（误差 `< 0.001 sp`）**：当小节对齐拉伸（`targetWidth`）、自动/显式断行与小节线位置最终确定后，计算该小节有效净空边界 `[leftBoundX, rightBoundX]`：
+    - `leftBoundX` = 该系统小节前导区墨迹右界（含谱号/调号/拍号）或前置反复小节线 `|:` 右界或上一小节闭合小节线右界 / `staffStartX`；
+    - `rightBoundX` = 闭合小节线最左墨迹 X（**计入 `:|` / `:|:` 反复圆点**），若末小节闭合线被抑制（如 `Compact` 模式配合 `targetWidth`）则取虚拟右界 `Math.max(closeBar.leftX, staffRightX)`。
+    - 调整 `fullMeasure` 休止符列横坐标，使其 `restWhole.bbox` 水平中点 `(minX + maxX) / 2` 严格等于 `(leftBoundX + rightBoundX) / 2`，并同步更新 `placedColumns`、`placedDynamics`、`sliceXByEventId` 与 `anchorXByEventId`，使 `\fermata`、分析标注、力度与 hairpin 均以居中后的休止符为基准。
+- **试听时钟（`AUD-01` / `AUD-03`）**：`\measureRest` 按 `measureTime.measureCapacity` 推进共用试听时钟（如 `3/4` 拍 120 BPM 下占 `1.5 s`，附加 `\fermata` 后按 `+0.5x` 占 `2.25 s`），保持视觉中性而不生成 `visualSpans`。
+- **可测不变量（Invariants）**：
+  - 在 `3/4`、`6/8`、`C|`、`targetWidth` 拉伸、显式/自动断行、`|:` / `:|` 反复小节线及大谱表静默低音声部下，`|(restWhole.bbox.minX + restWhole.bbox.maxX) / 2 - (leftBoundX + rightBoundX) / 2| <= 0.001 sp`。
+  - `\measureRest` 后的音符/休止符仍沿用 `\measureRest` 之前的持久时值（如 `c'4` 接下小节 `\measureRest` 再接 `d'`，则 `d'` 仍为四分音符）。
+
 ### 黄金测试乐句（Golden Test Snippets）
 ```lilypond
 % 1. 二度错位、四音簇与和弦附点
@@ -140,4 +159,7 @@
 
 % 2. 极端低音/高音拉伸至中线与全休止
 \clef treble a4 c''''4 r2 r8. r16 |
+
+% 3. 居中整小节休止符（REST-02：含延长记号、分析标注与反复/换行兼容）
+\clef treble \time 3/4 \measureRest\fermata | \measureRest_"Tacet" | \measureRest :|
 ```

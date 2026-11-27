@@ -6,7 +6,7 @@ import type {
   MarkPlacement,
 } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
-import { resolveHighlightColor } from './annotations.js';
+import { getItemBBox, resolveHighlightColor } from './annotations.js';
 import {
   makeGlyphBox,
   type BBox,
@@ -207,40 +207,12 @@ function bezierSegmentBoxes(curve: BezierCurveShape, steps = 32): BBox[] {
   return boxes;
 }
 
-function polygonBBox(poly: PolygonShape): BBox {
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const pt of poly.points) {
-    minX = Math.min(minX, pt.x);
-    maxX = Math.max(maxX, pt.x);
-    minY = Math.min(minY, pt.y);
-    maxY = Math.max(maxY, pt.y);
-  }
-  return { minX, maxX, minY, maxY };
-}
-
 function itemToObstacleBoxes(items: readonly LayoutItem[]): BBox[] {
   const boxes: BBox[] = [];
   for (const item of items) {
     if (item.kind === 'line' && item.role === 'staffLine') continue;
-    if (item.kind === 'glyph' || item.kind === 'text' || item.kind === 'brace') {
-      boxes.push(item.bbox);
-    } else if (item.kind === 'line') {
-      const ht = item.thickness / 2;
-      const capPad = item.role === 'hairpin' ? ht : 0;
-      boxes.push({
-        minX: Math.min(item.x1, item.x2) - capPad,
-        maxX: Math.max(item.x1, item.x2) + capPad,
-        minY: Math.min(item.y1, item.y2) - ht,
-        maxY: Math.max(item.y1, item.y2) + ht,
-      });
-    } else if (item.kind === 'polygon') {
-      boxes.push(polygonBBox(item));
-    } else if (item.kind === 'bezierPath') {
-      boxes.push(...bezierSegmentBoxes(item));
-    }
+    if (item.kind === 'bezierPath') boxes.push(...bezierSegmentBoxes(item));
+    else boxes.push(getItemBBox(item));
   }
   return boxes;
 }
@@ -316,7 +288,7 @@ function getOwnSameSideStemEnvelope(
           includeY(it.y1, it.y2);
         }
       } else if (it.kind === 'polygon' && it.role === 'beam') {
-        const pb = polygonBBox(it);
+        const pb = getItemBBox(it);
         if (stemX >= pb.minX - 0.1 && stemX <= pb.maxX + 0.1) {
           // Include only beams on this stem's vertical side
           if ((side === 'above' && pb.maxY >= 0) || (side === 'below' && pb.minY <= 0) || Number.isFinite(minY)) {

@@ -51,6 +51,33 @@
 - **出处**：SMuFL Specification (`cutOutNE` / `cutOutSW` anchors) + `Bravura.json`。
 - **定义**：MVP 默认采用严谨的矩形 BBox 错列（`ACC-02` / `ACC-03`），零碰撞风险。Phase 2 可利用 Bravura 已提取的 `cutOut` 锚点将相邻列适度水平嵌合，但必须按字形逐个校验存在哪些锚点（例如 `accidentalNatural` 仅含 `cutOutNE`/`cutOutSW` 而缺失 `cutOutSE`）。
 
+### `ACC-06` 跨小节延音线变音抑制与后续独立提示记号策略 `[STANDARD]` / `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* pp. 80–82、Gardner Read *Music Notation* pp. 136–138。
+- **定义**：在 Music IR 声部流（`analyzeVoiceStream`）中按小节维护两个以 `diatonicPitch` 为键的状态表：`suppressedTieChainAlters`（跨小节延音线延续抑制中的变音）与 `pendingCourtesyAfterTie`（跨小节延音线离开后待消费的提示变音），每次小节提交复位时清空：
+  1. **跨小节传入延音（`tieKind === 'crossBar'`）**：
+     - 若音符带有显式强制/提示后缀 `!` 或 `?`，按显式规则绘制 `displayedAccidental = p.alter`（`?` 标记 `cautionary: true`）、写回 `barState` 并清除该音高在 `suppressedTieChainAlters` 与 `pendingCourtesyAfterTie` 的记录；
+     - 否则抑制 `displayedAccidental = null`、**不写回 `barState`**（保留本小节调号/默认期待变音），并在 `suppressedTieChainAlters` 与 `pendingCourtesyAfterTie` 中同时记录 `diatonicPitch -> p.alter`。
+  2. **同小节延音延续（`tieKind === 'sameBar'`）**：
+     - 只要 `suppressedTieChainAlters.has(diatonicPitch)`（且无显式 `!`/`?`），无论同小节内后续再经多少次 `~` 延续（如 `fis'2~ | fis'8~ fis'8 f'4` 中的第二个 `fis'8`），均继续抑制 `displayedAccidental = null`。
+  3. **首个独立（未受延音传入的）同音名音符（`tieKind === 'none'`）**：
+     - 清除 `suppressedTieChainAlters` 中的该 `diatonicPitch`，并消费 `carriedAlter = pendingCourtesyAfterTie.get(diatonicPitch)`（同时从 `pendingCourtesyAfterTie` 删除）。
+     - 若带显式 `!` 或 `?`：按显式语义渲染并更新 `barState`；
+     - 否则若 `p.alter !== expectedAlter`：绘制常规临时记号（`cautionary: undefined`）并更新 `barState`（如 C 大调 `fis'2~ | fis'8 fis'4` 中独立 `fis'4` 仍显示常规升号 `#`）；
+     - 否则若 `carriedAlter !== undefined && p.alter !== carriedAlter`：自动赋予括号提示变音（`displayedAccidental = p.alter`, `cautionary = true`）并更新 `barState`（如 C 大调 `fis'2~ | fis'8~ fis'8 f'4` 中 `f'4` 自动显示 `(♮)`；G 大调 `f'2~ | f'8 fis'4.` 中 `fis'4.` 自动显示 `(♯)`）。
+  4. **局部和弦延音、倚音顺序与音频不变性**：
+     - 多音和弦按各自 `diatonicPitch` 独立判定，未连延音线的和弦音照常受 `barState`/调号约束；
+     - 倚音（`GRC-01`）在宿主音符之前分析且始终以 `tieKind = 'none'` 处理：跨小节传入延音宿主之前的同音名倚音不消费宿主的跨小节抑制，而后续独立音符之前的倚音可正常消费 `pendingCourtesyAfterTie`；
+     - 调号取消/延迟 `\key` 与反复遍历均遵循小节边界复位；试听音高 `midi`/`alter` 与时间轴不受提示记号策略影响。
+
+### `ACC-07` 括号提示临时记号原子单元（Parenthesized Cautionary Unit）`[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：`spec/smufl-mvp-metrics.json`（`accidentalParensLeft` `U+E26A` `[0, -0.992]..[0.564, 0.988]`、`accidentalParensRight` `U+E26B` `[0, -0.992]..[0.564, 0.988]`）、Gould *Behind Bars* pp. 82–83。
+- **定义**：
+  - **参数与回退**：`ACCIDENTAL_CONSTANTS.parenGap = 0.04 sp` `[VERIFY-BOOK]`；倚音中沿用 `scale = 0.65`。读取 `metrics.glyphs.accidentalParensLeft` / `accidentalParensRight` 时，若自定义部分度量表缺省则回退至 `BRAVURA_METRICS.glyphs`。
+  - **三字形原子打包（Right-to-Left Atomic Packing）**：当 `pitch.cautionary === true && pitch.displayedAccidental !== null` 时，将 `[accidentalParensLeft, signGlyph, accidentalParensRight]` 作为单个不可拆分变音单元排版：
+    - 垂直碰撞与障碍相交探测（`ACC-01`、`ACC-02`）统一取三枚字形的**合并垂直包络** `[minY, maxY]`；
+    - 在列右缘 `colRightX` 内自右向左按实际缩放墨迹区间（`bBoxSW[0] * scale .. bBoxNE[0] * scale`）紧凑排布：`rightParen` 右墨迹对齐 `colRightX`，`sign` 右墨迹位于 `rightParen` 左墨迹左侧 `parenGap * scale`，`leftParen` 右墨迹位于 `sign` 左墨迹左侧 `parenGap * scale`；
+    - 依次输出三枚 `GlyphBox`（顺序 `[leftParen, sign, rightParen]`），共享相同 `role: 'accidental'`、`scale`、`sourceId`、`color` 与 `highlightTag`；跨声部退让（`POLY-04`）以三元组整体移动同一水平位移 `dx`。
+
 ---
 
 ## 2. 可测不变量（Invariants）与黄金测试乐句
@@ -60,6 +87,8 @@
   2. 所有临时记号的 `maxX <= item.localTargetLeftX - accidentalToNoteGap`。
   3. 对高音谱号 `<c' e' g' b'>` 全升号（`<cis' eis' gis' bis'>4`，跨度 6 步 = 七度音程）：`bis'`（最高）和 `cis'`（最低）处于**同一最右列**（`maxX` 相同），`eis'` 和 `gis'` 向左错开。
   4. 对 `<ais' b'>4`（朝下符干，`ais'` 向左错位 `dx = -1.06`）：两个临时记号都必须位于 `ais'` 左缘之外（`maxX <= ais'.minX - 0.28`）。
+  5. **跨小节同音高延音链（`ACC-06`）**：跨小节延音目标及其同小节延续链的 `displayedAccidental === null`（除非带显式 `!`/`?`），首个未连延音还原恢复音满足 `displayedAccidental !== null && cautionary === true`；各事件 `midi` 与试听音高严格保持不变。
+  6. **括号提示变音单元（`ACC-07`）**：`accidentalParensLeft` + 变音符 + `accidentalParensRight` 以 `0.04 sp * scale` 间距自右向左打包，垂直碰撞与跨声部避让均作用于三字形整体。
 
 ### 黄金测试乐句（Golden Test Snippets）
 ```lilypond
@@ -68,5 +97,9 @@
 <cis' dis'>4 <cis' eis' gis' bis'>4 <des' f' aes' ces''>4 <ais' b'>4 |
 
 % 2. 含重升/重降与还原号混合和弦
-\clef treble <cisis' ees' feses' g'>4 |
+\clef treble <cisis' ees' feses' g'>4 r2. |
+
+% 3. 跨小节延音抑制与恢复括号提示记号（ACC-06 / ACC-07）
+\clef treble \time 4/4 r2 fis'2~ | fis'8~ fis'8 f'4 r2 |
+\clef treble \key g \major \time 3/4 \grace { bes'?8 } fis'?4 r2 |.
 ```

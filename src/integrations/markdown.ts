@@ -19,23 +19,17 @@ interface ParsedFenceConfig {
   readonly standalone?: boolean;
 }
 
-function sanitizeFinite(val: number | undefined, fallback: number, min: number, max: number): number {
-  if (val === undefined || !Number.isFinite(val)) return fallback;
-  return Math.max(min, Math.min(max, val));
-}
-
 function sanitizeOptionalFinite(val: number | undefined, min: number, max: number): number | undefined {
-  if (val === undefined || !Number.isFinite(val)) return undefined;
-  return Math.max(min, Math.min(max, val));
+  return val === undefined || !Number.isFinite(val) ? undefined : Math.max(min, Math.min(max, val));
 }
 
+function sanitizeFinite(val: number | undefined, fallback: number, min: number, max: number): number {
+  return sanitizeOptionalFinite(val, min, max) ?? fallback;
+}
+
+const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 function escapeHtml(str: string): string {
-  return str
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
+  return str.replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]!);
 }
 
 export function parseFenceParams(info: string): ParsedFenceConfig {
@@ -46,20 +40,15 @@ export function parseFenceParams(info: string): ParsedFenceConfig {
   let standalone: boolean | undefined;
 
   for (const tok of tokens.slice(1)) {
-    if (tok === 'compact') mode = 'compact';
-    else if (tok === 'micro') mode = 'micro';
-    else if (tok === 'display') mode = 'display';
+    if (tok === 'compact' || tok === 'micro' || tok === 'display') mode = tok;
     else if (tok.startsWith('maxWidth=')) {
-      const n = Number(tok.slice('maxWidth='.length));
+      const n = Number(tok.slice(9));
       if (Number.isFinite(n) && n > 0) maxWidth = sanitizeOptionalFinite(n, 12, 500);
     } else if (tok.startsWith('pxPerSp=')) {
-      const n = Number(tok.slice('pxPerSp='.length));
-      if (Number.isFinite(n) && n > 0) pxPerSp = sanitizeFinite(n, 12, 4, 64);
-    } else if (tok === 'standalone=false') {
-      standalone = false;
-    } else if (tok === 'standalone=true') {
-      standalone = true;
-    }
+      const n = Number(tok.slice(8));
+      if (Number.isFinite(n) && n > 0) pxPerSp = sanitizeOptionalFinite(n, 4, 64);
+    } else if (tok === 'standalone=false') standalone = false;
+    else if (tok === 'standalone=true') standalone = true;
   }
 
   return { mode, maxWidth, pxPerSp, standalone };
@@ -154,19 +143,50 @@ export function notulaMarkdownItPlugin(
   };
 }
 
-function getTextContent(node: HastNode): string {
-  if (node.type === 'text') return node.value ?? '';
-  if (!node.children) return '';
-  return node.children.map(getTextContent).join('');
+function getTextContent(root: HastNode): string {
+  const parts: string[] = [];
+  const stack: HastNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.type === 'text') {
+      if (node.value) parts.push(node.value);
+    } else if (node.children) {
+      for (let i = node.children.length - 1; i >= 0; i -= 1) {
+        stack.push(node.children[i]!);
+      }
+    }
+  }
+  return parts.join('');
 }
 
-function transformHastNode(node: HastNode, pluginOpts: NotulaPluginOptions): HastNode {
-  if (!node.children) return node;
+function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): HastNode {
+  if (!root.children) return root;
   const standalone = pluginOpts.standalone ?? true;
   const emPerSp = sanitizeFinite(pluginOpts.emPerSp, 0.25, 0.05, 2);
-  const nextChildren: HastNode[] = [];
 
-  for (const child of node.children) {
+  interface Frame {
+    readonly source: HastNode;
+    readonly outChildren: HastNode[];
+    cursor: number;
+  }
+
+  const rootOutChildren: HastNode[] = [];
+  const stack: Frame[] = [{ source: root, outChildren: rootOutChildren, cursor: 0 }];
+
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1]!;
+    const srcChildren = top.source.children ?? [];
+    if (top.cursor >= srcChildren.length) {
+      stack.pop();
+      const finished: HastNode = { ...top.source, children: top.outChildren };
+      if (stack.length === 0) return finished;
+      stack[stack.length - 1]!.outChildren.push(finished);
+      continue;
+    }
+
+    const child = srcChildren[top.cursor]!;
+    top.cursor += 1;
+
     if (child.type === 'element' && child.tagName === 'pre' && child.children?.length === 1) {
       const code = child.children[0]!;
       const classes = Array.isArray(code.properties?.className)
@@ -181,7 +201,7 @@ function transformHastNode(node: HastNode, pluginOpts: NotulaPluginOptions): Has
             standalone: cfg.standalone ?? standalone,
             palette: pluginOpts.palette,
           });
-          nextChildren.push({
+          top.outChildren.push({
             type: 'element',
             tagName: 'span',
             properties: { className: ['notula-inline', 'notula-micro-wrap'] },
@@ -190,7 +210,7 @@ function transformHastNode(node: HastNode, pluginOpts: NotulaPluginOptions): Has
           continue;
         }
         const svgHast = renderToHast(text, buildRenderOptions(cfg, pluginOpts));
-        nextChildren.push({
+        top.outChildren.push({
           type: 'element',
           tagName: 'div',
           properties: { className: ['notula-block'] },
@@ -207,7 +227,7 @@ function transformHastNode(node: HastNode, pluginOpts: NotulaPluginOptions): Has
           standalone,
           palette: pluginOpts.palette,
         });
-        nextChildren.push({
+        top.outChildren.push({
           type: 'element',
           tagName: 'span',
           properties: { className: ['notula-inline', 'notula-micro-wrap'] },
@@ -223,7 +243,7 @@ function transformHastNode(node: HastNode, pluginOpts: NotulaPluginOptions): Has
           standalone,
           palette: pluginOpts.palette,
         });
-        nextChildren.push({
+        top.outChildren.push({
           type: 'element',
           tagName: 'span',
           properties: { className: ['notula-inline', 'notula-compact-wrap'] },
@@ -233,10 +253,14 @@ function transformHastNode(node: HastNode, pluginOpts: NotulaPluginOptions): Has
       }
     }
 
-    nextChildren.push(transformHastNode(child, pluginOpts));
+    if (!child.children) {
+      top.outChildren.push(child);
+    } else {
+      stack.push({ source: child, outChildren: [], cursor: 0 });
+    }
   }
 
-  return { ...node, children: nextChildren };
+  return root;
 }
 
 export function createRehypeNotulaPlugin(pluginOpts: NotulaPluginOptions = {}) {

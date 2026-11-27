@@ -36,6 +36,17 @@ export const BRAVURA_GLYPH_PATHS: GlyphPathMap = ${JSON.stringify(payload, null,
 `;
 }
 
+function compactSvgPathData(d) {
+  let prev = '';
+  return d.replace(/([MLCQZ])([^MLCQZ]*)/g, (_, cmd, args) => {
+    if (cmd === prev && (cmd === 'C' || cmd === 'L')) {
+      return (args.startsWith('-') ? '' : ' ') + args;
+    }
+    prev = cmd;
+    return cmd + args;
+  });
+}
+
 async function main() {
   const metricsPath = resolve(ROOT, 'spec/smufl-mvp-metrics.json');
   const metrics = JSON.parse(await readFile(metricsPath, 'utf8'));
@@ -81,7 +92,7 @@ async function main() {
       );
     }
 
-    paths[name] = d;
+    paths[name] = compactSvgPathData(d);
   }
 
   const outPath = resolve(ROOT, 'src/metrics/bravura-glyph-paths.ts');

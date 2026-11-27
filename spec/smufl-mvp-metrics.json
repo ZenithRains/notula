@@ -7,7 +7,7 @@
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 96,
+  "glyphCount": 98,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -577,6 +577,38 @@
       "width": 0.988,
       "height": 1.008,
       "advanceWidth": 1,
+      "anchors": null
+    },
+    "accidentalParensLeft": {
+      "codepoint": "U+E26A",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.992
+      ],
+      "bBoxNE": [
+        0.564,
+        0.988
+      ],
+      "width": 0.564,
+      "height": 1.98,
+      "advanceWidth": 0.564,
+      "anchors": null
+    },
+    "accidentalParensRight": {
+      "codepoint": "U+E26B",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.992
+      ],
+      "bBoxNE": [
+        0.564,
+        0.988
+      ],
+      "width": 0.564,
+      "height": 1.98,
+      "advanceWidth": 0.564,
       "anchors": null
     },
     "augmentationDot": {

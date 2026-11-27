@@ -46,9 +46,11 @@
 - **规则出处**：Elaine Gould *Behind Bars* pp. 46–52
 - **决策表**（设 `v1` 最低音谱级为 `v1Min`，`v2` 最高音谱级为 `v2Max`，黑音符头宽 `headW`，符干厚 `stemThickness = 0.12 sp`）：
   1. **三度及以上且无交叉（`v1Min - v2Max >= 2`）**：零水平位移，两声部音柱中心完全垂直对齐（`v1Dx = 0`, `v2Dx = 0`）。
-  2. **同度合并（Unison Merge）**：当 `v1` 与 `v2` 均为单音且 `v1Step === v2Step`、同音符头字形（均为实心音符 `>=4` 分或均为二分音符 `2` 分或均为全音符 `1` 分）、同变音记号、同高亮色标签（或均无高亮），且满足同附点数量（或实心音符同符干不同附点兼容时不重叠）：
-     - 共享单一垂直基准的符头字形，`v1` 绘制朝上符干，`v2` 绘制朝下符干（全音符不绘符干），附点统一置于符头右侧。
-  3. **不可合并同度（`v1Step === v2Step` 但形状不同如二分音符对四分音符，或变音/高亮冲突）**：
+  2. **同度合并（Unison Merge）**：当 `v1` 与 `v2` 均为单音且 `v1Step === v2Step`、同音符头字形（均为实心音符 `>=4` 分或均为二分音符 `2` 分或均为全音符 `1` 分）、同变音记号、同高亮色标签（或均无高亮）、同附点数量，且若两声部均存在显示变音记号时其 `Boolean(cautionary)` 状态一致（若仅一方为 `?` 而另一方为 `!` 须拒绝合并、退回并置错位）：
+     - **几何归属与符头保留（`unisonMergedIntoV1`）**：共享单一垂直基准的符头字形归属 `v1`（`heads`、`ledgerLines`、`dots` 及转交后的 `accidentals` 均附加双溯源 `sourceIds: [v1.id, v2.id]`），将 `v2` 标记 `unisonMergedIntoV1: true` 并仅清空 `v2.accidentals` / `v2.ledgerLines` / `v2.dots`——**严禁清空 `v2.heads` 与 `v2.anchors`**（确保下游 `beaming.ts`、`ties-slurs.ts`、`articulations.ts` 完整绘制 Voice 2 的符杠、延音线与奏法），仅在最终组装图元列表（`systems.ts`）时跳过输出 `unisonMergedIntoV1 === true` 列的 `heads`；
+     - **独有 `v2` 变音转交与倚音净空**：若 `v1.accidentals.length === 0 && v2.accidentals.length > 0`，将 `v2.accidentals` 附带 `sourceIds: [v1.id, v2.id]` 转移至 `v1`；若 `v1.graceItems.length > 0`，立即向左平移 `v1.graceItems` 以保证最右倚音墨迹与转交变音左缘之间保持 `>= GRACE_CONSTANTS.toHostGap`（`0.45 sp`）净空；
+     - **跨声部附点避让对 `v2` 独立符尾**：`resolveCrossVoiceDots` 在计算 `maxRightHeadOrFlag` 时仍检视 `unisonMergedIntoV1` 列的 `v2.unBeamedFlag`，避免共用附点撞击 `v2` 朝下独立符尾。
+  3. **不可合并同度（`v1Step === v2Step` 但形状不同如二分音符对四分音符，或变音/`!` vs `?`/高亮冲突）**：
      - 保留两枚音头，将 `v2` 整体右移 `dx = v1HeadMaxX + 0.10 sp`（全音符或二分/四分清晰并置无重叠）。
   4. **标准二度相撞（`v1Min - v2Max === 1`）**：
      - 保持 `v1` 基准 X 不动，将 `v2`（朝下声部）右移 `dx = headW - stemThickness`（对 `noteheadBlack` 为 `1.18 - 0.12 = 1.06 sp`），使朝上声部左侧附干与朝下声部右侧附干沿同一垂直线（Collinear Stems）完美衔接，两音头斜贴不相交。
@@ -71,7 +73,7 @@
 - **规则出处**：Elaine Gould *Behind Bars* pp. 80–82
 - **数学定义**：
   1. 在水平位移 `POLY-03` 确定之后，汇总 `v1` 与 `v2` 所有已定位音头与加线作为共同障碍集合，执行跨声部变音记号列防撞。
-  2. 先排布最靠外/较高声部的变音记号（或按全局外缘向内排布），后排布 `v2` 变音记号；若 `v2` 变音记号 BBox 与 `v1` 变音记号/音头/加线水平距离 `< accColumnGap (0.18 sp)` 或 `< accidentalToNoteGap (0.28 sp)` 且垂直重叠（加 `accVerticalPad = 0.15 sp`），则将该变音记号向左推移至清零碰撞为止，并更新对应列的 `leftExtent`。
+  2. 先排布最靠外/较高声部的变音记号（或按全局外缘向内排布），后排布 `v2` 变音记号；对于由 `accidentalParensLeft` + 记号 + `accidentalParensRight` 组成的括号提示单元（`ACC-07`），在 `resolveCrossVoiceAccidentals` 中归组为统一合并包围盒的**原子移动单元**；若与先置变音记号/音头/加线水平距离 `< accColumnGap (0.18 sp)` 或 `< accidentalToNoteGap (0.28 sp)` 且垂直重叠（加 `accVerticalPad = 0.15 sp`），则将整组原子单元同步向左推移同一 `dx` 至清零碰撞为止，并更新对应列的 `leftExtent`。
 - **可测不变量**：
   - `<< { fis'4 } \\ { dis'4 } >>` 两枚升号在 `LayoutTree` 中的二维 BBox 严格不相交，水平间距 $\ge 0.18\text{ sp}$。
 

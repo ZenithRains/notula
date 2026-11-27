@@ -107,6 +107,7 @@ export interface NoteOrChordEventIR {
 export interface RestEventIR {
   readonly kind: 'rest';
   readonly id: string;
+  readonly fullMeasure?: boolean;
   readonly baseDen: BaseDurationDen;
   readonly dots: 0 | 1 | 2;
   readonly duration: Rational;

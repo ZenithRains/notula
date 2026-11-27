@@ -168,3 +168,27 @@
 - **硬门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过；单测增至 **22 文件 156 tests（156/156 passing）**；`dist-lib` 体积汇总与上限均通过：`Main` `352,495 B`（`104,563 B` gzip）、`Audio` `117,571 B`（`31,209 B` gzip）、`Integrations` `324,283 B`（`95,677 B` gzip）、`All JS` `352,726 B`（`104,755 B` gzip），零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，Preset 16，`25897ade`）**：Font 模式（`849.72 × 148.49 px`，`.notula-tempoText` `5` 个、`.notula-tempoGlyph` `3` 个、`.notula-graceSlash` `2` 条、`.notula-beam` `8` 条、`.notula-dot` `1` 个）、Standalone Paths 模式（`34` `<path class="notula-glyph">`、`3` `.notula-tempoGlyph` 路径、`0` `<text class="notula-glyph">`）、Wrap 42 三行折行（`532.80 × 435.85 px`，零溢出）、Auto-Tempo 试听（`BPM (Auto: 120…)`，Play 中 `.notula-playing` = `2`，Stop 后归 `0`）及 Compact 省略（`0` 速度图元），0 console errors。
 - **主动错峰休眠**：已完成 Cycle 5 & Cycle 6 两轮闭环，提交并清理 Worker 后进入 45 分钟（`2700s`）零消耗防撞墙休眠。
+
+
+---
+
+## Cycle 7
+
+- **时间**：`2026-11-27 05:49 – 08:10 CST`
+- **基线版本**：`54940d1`（Cycle 6，22 文件 / 156 tests 全绿）
+- **本地提交**：`feat(cycle-7): SMuFL compaction, unison/tuplet/meter fixes, centered measure rests, and parenthesized cautionaries`
+
+### 1. Phase A 实证体检 & Phase B 双 AI 辩论定案
+- **先清高危 P0 债务（`POLY-03`、`TUP-01`、`IR-05`、`ECO-01`、`PATH-02`）**：修复同度合并时 `v2` 符干/符杠/连线/奏法/附点几何归属丢失（`unisonMergedIntoV1` 仅跳过 `heads` 绘制、`v2` 独有变音记号连同双声部 `sourceIds` 转交 `v1` 并推让倚音净空、`!` 对 `?` 冲突拒绝合并）、`\tuplet` 嵌套复调（`IR_POLYPHONY_IN_TUPLET`）与多声部/多谱表拍号冲突（`IR_POLYPHONY_TIME_MISMATCH` / `IR_STAFF_TIME_MISMATCH`）及纯指令分支传播；SVG/HAST 引入 `sanitizeXmlChars` 并改为显式栈迭代遍历；`markdown.ts` 对宽度参数校验 `Number.isFinite(n) && n > 0`。
+- **Deliverable 1 — 居中整小节休止符（`REST-02`）**：新增 `\measureRest`（禁止显式时值/附点 -> `PARSE_INVALID_MEASUREREST`，非法上下文 -> `IR_MEASUREREST_INVALID_CONTEXT`，双声部非 `spacer` 冲突 -> `IR_MEASUREREST_VOICE_CONFLICT`；支持稳态力度 `\ppp`–`\fff` 并拒绝 `\sfz` / `\fp`）；保持后续默认时值与试听 `fermata` 同步；DP 预留最小内跨度并按最终前导区/小节线/反复圆点与 `Compact` 虚拟边界中点严格居中（`<= 0.001 sp`），通过按侧键 `${eventId}:${side}` 与 `midX - commonSharedRelX` 精确锚定同拍异侧动态/hairpin 及共享渐强渐弱端点（误差 `0.000 sp`），并修复无弹性杆单小节 `targetWidth` 拉伸保护。
+- **Deliverable 2 — 跨小节延音线提示变音与括号原子单元（`ACC-06`、`ACC-07`）**：使用官方脚本重新提取 **98 枚 SMuFL Bravura 字形**（新增 `accidentalParensLeft` `U+E26A` / `accidentalParensRight` `U+E26B`），并完成 6 元组度量压缩与无损 SVG `<path>` 压缩（`0.0000 sp` 误差）；IR 沿同小节任意 `~` 延续抑制跨小节升/降号并在首个独立异音符恢复 `(♮)`/`(♯)`/`(♭)` 括号提示；排版层实现 `parenGap = 0.04 sp` 三字形原子打包、`POLY-04` 整组推移及局部度量缺省回退 `BRAVURA_METRICS`。
+
+### 2. Phase C 落地与 Swarm 并行协作
+- **Coordinator & Helpers**：`src/metrics/*`、`scripts/extract-smufl-*.mjs`、`src/dsl/*`、`src/ir/analyze.ts`、`src/integrations/markdown.ts`、`src/svg/emitter.ts`、`src/micro/micro.ts`、`src/layout/systems.ts`。
+- **`engraving-rests`**（完工后清理）：`src/layout/{accidentals,polyphony,stems-chords,articulations,systems}.ts`。
+- **`specs-presets-tests`**（完工后清理）：`spec/{00,03,04,08,11,REVIEW_CHECKLIST}.md`、`playground/main.ts`（Preset 17）、`tests/{measure-rest-cautionary,standalone-svg}.test.ts`。
+
+### 3. Phase D 对抗审查、全门禁与真机实拍闭环
+- **Codex 对抗审查与收敛链**：`01a21a23`（`0 P0 · 0 P1 · 4 P2 FAIL`）-> `01a21a2a`（`0 · 0 · 4 FAIL`）-> `01a21a33`（`0 · 0 · 1 FAIL`）-> `01a21a38`（`0 · 0 · 2 FAIL`）-> `01a21a44`（`0 · 0 · 1 FAIL`）-> `01a21a48`（`0 · 0 · 1 FAIL`）-> `01a21a4f`（`0 · 0 · 4 FAIL`）-> 终审 **`01a21a55` (`task-4326`)：`P0: 0 · P1: 0 · P2: 0 — Verdict: PASS`**。
+- **硬门禁与包体实测**：`spec/` 全量规则 ID 唯一性校验通过；`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**23 文件 / 182 tests passing**）；`dist-lib` 闭包体积：`Main (index)` `346,773 B`（`105,255 B` gzip）、`Audio` `114,624 B`（`31,684 B` gzip）、`Integrations` `318,561 B`（`96,515 B` gzip `<= 97,280 B`）、`All JS` `347,004 B`（`105,295 B` gzip），零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，Preset 17，`e0b8eb12`）**：验证 Font 与 Standalone Paths 双模式（含居中 `\measureRest`、带括号提示变音、同度合并双杠与自由拍/复调混排），截图存档于 `browser_evidence/e0b8eb12-2b8a-4f80-b332-968ebece04ba/final_step_47.png`，0 console errors，Vite 已关闭。

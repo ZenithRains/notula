@@ -107,14 +107,16 @@ export function layoutRestColumn(
   metrics: SmuflMetrics,
   stemRole: VoiceStemRole = 'neutral'
 ): ColumnLayout {
-  const gName = restGlyphForBaseDen(event.baseDen);
-  let restY = event.baseDen === 1 ? 1.0 : 0.0;
-  if (stemRole === 'up') {
-    restY = event.baseDen <= 2 ? 2.0 : 1.5;
-  } else if (stemRole === 'down') {
-    if (event.baseDen === 1) restY = -1.0;
-    else if (event.baseDen === 2) restY = -2.0;
-    else restY = -1.5;
+  const gName = event.fullMeasure ? 'restWhole' : restGlyphForBaseDen(event.baseDen);
+  let restY = event.fullMeasure || event.baseDen === 1 ? 1.0 : 0.0;
+  if (!event.fullMeasure) {
+    if (stemRole === 'up') {
+      restY = event.baseDen <= 2 ? 2.0 : 1.5;
+    } else if (stemRole === 'down') {
+      if (event.baseDen === 1) restY = -1.0;
+      else if (event.baseDen === 2) restY = -2.0;
+      else restY = -1.5;
+    }
   }
   const restGlyph = makeGlyphBox(gName, 0, restY, 'rest', metrics, 1, event.id);
 
@@ -194,31 +196,19 @@ export function layoutNoteColumn(
   // CHORD-01: Second-interval displacement
   const displaced = new Array<boolean>(sortedNotes.length).fill(false);
   const dxs = new Array<number>(sortedNotes.length).fill(0);
-
-  if (stemDir === null) {
-    // Whole note chord: zero-overlap width displacement from bottom upward
-    const wholeOffset = headMetric.width;
-    for (let i = 1; i < sortedNotes.length; i++) {
-      if (sortedNotes[i]!.step - sortedNotes[i - 1]!.step <= 1 && !displaced[i - 1]) {
+  const offset = stemDir === null ? headMetric.width : headMetric.width - stemThickness;
+  if (stemDir === 'down') {
+    for (let i = sortedNotes.length - 2; i >= 0; i--) {
+      if (sortedNotes[i + 1]!.step - sortedNotes[i]!.step <= 1 && !displaced[i + 1]) {
         displaced[i] = true;
-        dxs[i] = wholeOffset;
+        dxs[i] = -offset;
       }
     }
   } else {
-    const offsetMag = headMetric.width - stemThickness;
-    if (stemDir === 'up') {
-      for (let i = 1; i < sortedNotes.length; i++) {
-        if (sortedNotes[i]!.step - sortedNotes[i - 1]!.step <= 1 && !displaced[i - 1]) {
-          displaced[i] = true;
-          dxs[i] = offsetMag;
-        }
-      }
-    } else {
-      for (let i = sortedNotes.length - 2; i >= 0; i--) {
-        if (sortedNotes[i + 1]!.step - sortedNotes[i]!.step <= 1 && !displaced[i + 1]) {
-          displaced[i] = true;
-          dxs[i] = -offsetMag;
-        }
+    for (let i = 1; i < sortedNotes.length; i++) {
+      if (sortedNotes[i]!.step - sortedNotes[i - 1]!.step <= 1 && !displaced[i - 1]) {
+        displaced[i] = true;
+        dxs[i] = offset;
       }
     }
   }
@@ -370,29 +360,17 @@ export function layoutNoteColumn(
   // SPC-02: Compute exact local ink extents across ALL glyphs & ledger lines
   let leftExtent = Infinity;
   let rightExtent = -Infinity;
-  for (const h of heads) {
-    leftExtent = Math.min(leftExtent, h.glyph.bbox.minX);
-    rightExtent = Math.max(rightExtent, h.glyph.bbox.maxX);
-  }
-  for (const ll of ledgerLines) {
-    leftExtent = Math.min(leftExtent, ll.x1);
-    rightExtent = Math.max(rightExtent, ll.x2);
-  }
-  for (const acc of accidentals) {
-    leftExtent = Math.min(leftExtent, acc.bbox.minX);
-    rightExtent = Math.max(rightExtent, acc.bbox.maxX);
-  }
-  for (const d of dots) {
-    leftExtent = Math.min(leftExtent, d.bbox.minX);
-    rightExtent = Math.max(rightExtent, d.bbox.maxX);
-  }
-  if (unBeamedFlag) {
-    leftExtent = Math.min(leftExtent, unBeamedFlag.bbox.minX);
-    rightExtent = Math.max(rightExtent, unBeamedFlag.bbox.maxX);
-  }
+  const ext = (a: number, b: number) => {
+    leftExtent = Math.min(leftExtent, a);
+    rightExtent = Math.max(rightExtent, b);
+  };
+  for (const h of heads) ext(h.glyph.bbox.minX, h.glyph.bbox.maxX);
+  for (const ll of ledgerLines) ext(ll.x1, ll.x2);
+  for (const acc of accidentals) ext(acc.bbox.minX, acc.bbox.maxX);
+  for (const d of dots) ext(d.bbox.minX, d.bbox.maxX);
+  if (unBeamedFlag) ext(unBeamedFlag.bbox.minX, unBeamedFlag.bbox.maxX);
   if (unBeamedStem) {
-    leftExtent = Math.min(leftExtent, unBeamedStem.x1 - unBeamedStem.thickness / 2);
-    rightExtent = Math.max(rightExtent, unBeamedStem.x1 + unBeamedStem.thickness / 2);
+    ext(unBeamedStem.x1 - unBeamedStem.thickness / 2, unBeamedStem.x1 + unBeamedStem.thickness / 2);
   }
 
   const headCenterX =

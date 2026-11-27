@@ -405,7 +405,7 @@ export function buildBelowAnnotationLocalItems(
   return { items, minX, maxX, minY, maxY };
 }
 
-function getItemBBox(item: LayoutItem): BBox {
+export function getItemBBox(item: LayoutItem): BBox {
   if (item.kind === 'glyph' || item.kind === 'text' || item.kind === 'brace') {
     return item.bbox;
   }

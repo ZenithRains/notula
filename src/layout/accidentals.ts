@@ -1,6 +1,11 @@
 import type { Alteration } from '../dsl/ast.js';
 import type { PitchIR } from '../ir/types.js';
-import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+import {
+  BRAVURA_METRICS,
+  type GlyphMetric,
+  type SmuflGlyphName,
+  type SmuflMetrics,
+} from '../metrics/bravura-metrics.js';
 import { resolveHighlightColor } from './annotations.js';
 import { makeGlyphBox, type GlyphBox, type LineShape, type PositionedHead } from './types.js';
 
@@ -8,7 +13,16 @@ export const ACCIDENTAL_CONSTANTS = {
   toNoteGap: 0.28,
   columnGap: 0.18,
   verticalPad: 0.15,
+  parenGap: 0.04,
 } as const;
+
+function resolveGlyphMetric(name: SmuflGlyphName, metrics: SmuflMetrics): GlyphMetric {
+  return metrics.glyphs[name] ?? BRAVURA_METRICS.glyphs[name];
+}
+
+function metricsForGlyph(name: SmuflGlyphName, metrics: SmuflMetrics): SmuflMetrics {
+  return metrics.glyphs[name] ? metrics : BRAVURA_METRICS;
+}
 
 function accidentalGlyphForAlter(alter: Alteration): SmuflGlyphName | null {
   switch (alter) {
@@ -37,10 +51,10 @@ interface ObstacleRect {
 interface PendingAccidental {
   readonly glyphName: SmuflGlyphName;
   readonly step: number;
+  readonly cautionary: boolean;
   readonly y: number;
   readonly minY: number;
   readonly maxY: number;
-  readonly width: number;
   readonly bBoxNE0: number;
   readonly localTargetLeftX: number;
   readonly color?: string;
@@ -56,12 +70,22 @@ export function layoutChordAccidentals(
   scale = 1,
   palette?: Readonly<Record<string, string>>
 ): GlyphBox[] {
-  const rawItems: Array<{ glyphName: SmuflGlyphName; step: number; highlight?: string }> = [];
+  const rawItems: Array<{
+    glyphName: SmuflGlyphName;
+    step: number;
+    cautionary: boolean;
+    highlight?: string;
+  }> = [];
   for (const n of sortedNotesAsc) {
     if (n.pitch.displayedAccidental !== null) {
       const gName = accidentalGlyphForAlter(n.pitch.displayedAccidental);
       if (gName) {
-        rawItems.push({ glyphName: gName, step: n.step, highlight: n.pitch.highlight });
+        rawItems.push({
+          glyphName: gName,
+          step: n.step,
+          cautionary: Boolean(n.pitch.cautionary),
+          highlight: n.pitch.highlight,
+        });
       }
     }
   }
@@ -70,6 +94,7 @@ export function layoutChordAccidentals(
   const toNoteGap = ACCIDENTAL_CONSTANTS.toNoteGap * scale;
   const colGap = ACCIDENTAL_CONSTANTS.columnGap * scale;
   const vPad = ACCIDENTAL_CONSTANTS.verticalPad * scale;
+  const pGap = ACCIDENTAL_CONSTANTS.parenGap * scale;
 
   // Obstacles: all positioned noteheads + ledger line rectangles
   const obstacles: ObstacleRect[] = [];
@@ -90,10 +115,16 @@ export function layoutChordAccidentals(
   const sortedDesc: PendingAccidental[] = rawItems
     .sort((a, b) => b.step - a.step)
     .map((item) => {
-      const m = metrics.glyphs[item.glyphName];
+      const m = resolveGlyphMetric(item.glyphName, metrics);
       const y = item.step * 0.5;
-      const minY = y + m.bBoxSW[1] * scale;
-      const maxY = y + m.bBoxNE[1] * scale;
+      let minY = y + m.bBoxSW[1] * scale;
+      let maxY = y + m.bBoxNE[1] * scale;
+      if (item.cautionary) {
+        const lpM = resolveGlyphMetric('accidentalParensLeft', metrics);
+        const rpM = resolveGlyphMetric('accidentalParensRight', metrics);
+        minY = y + Math.min(lpM.bBoxSW[1], m.bBoxSW[1], rpM.bBoxSW[1]) * scale;
+        maxY = y + Math.max(lpM.bBoxNE[1], m.bBoxNE[1], rpM.bBoxNE[1]) * scale;
+      }
 
       let localTargetLeftX = Infinity;
       for (const obs of obstacles) {
@@ -110,10 +141,10 @@ export function layoutChordAccidentals(
       return {
         glyphName: item.glyphName,
         step: item.step,
+        cautionary: item.cautionary,
         y,
         minY,
         maxY,
-        width: m.width * scale,
         bBoxNE0: m.bBoxNE[0] * scale,
         localTargetLeftX,
         color: resolveHighlightColor(item.highlight, palette),
@@ -167,20 +198,37 @@ export function layoutChordAccidentals(
 
     let colLeftX = Infinity;
     for (const item of col) {
-      const originX = colRightX - item.bBoxNE0;
-      const g = makeGlyphBox(
-        item.glyphName,
-        originX,
-        item.y,
-        'accidental',
-        metrics,
-        scale,
-        sourceId,
-        item.color,
-        item.highlightTag
-      );
-      result.push(g);
-      colLeftX = Math.min(colLeftX, g.bbox.minX);
+      const mk = (gName: SmuflGlyphName, gx: number): GlyphBox =>
+        makeGlyphBox(
+          gName,
+          gx,
+          item.y,
+          'accidental',
+          metricsForGlyph(gName, metrics),
+          scale,
+          sourceId,
+          item.color,
+          item.highlightTag
+        );
+      if (item.cautionary) {
+        const lpM = resolveGlyphMetric('accidentalParensLeft', metrics);
+        const signM = resolveGlyphMetric(item.glyphName, metrics);
+        const rpM = resolveGlyphMetric('accidentalParensRight', metrics);
+
+        const rpOriginX = colRightX - rpM.bBoxNE[0] * scale;
+        const signOriginX = rpOriginX + rpM.bBoxSW[0] * scale - pGap - signM.bBoxNE[0] * scale;
+        const lpOriginX = signOriginX + signM.bBoxSW[0] * scale - pGap - lpM.bBoxNE[0] * scale;
+
+        const lp = mk('accidentalParensLeft', lpOriginX);
+        const sign = mk(item.glyphName, signOriginX);
+        const rp = mk('accidentalParensRight', rpOriginX);
+        result.push(lp, sign, rp);
+        colLeftX = Math.min(colLeftX, lp.bbox.minX, sign.bbox.minX, rp.bbox.minX);
+      } else {
+        const g = mk(item.glyphName, colRightX - item.bBoxNE0);
+        result.push(g);
+        colLeftX = Math.min(colLeftX, g.bbox.minX);
+      }
     }
     prevColLeftX = colLeftX;
   }

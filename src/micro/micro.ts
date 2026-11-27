@@ -174,87 +174,67 @@ function compileMicroCore(
   const pushItem = (it: LayoutItem): void => {
     items.push(it);
   };
+  const pushText = (text: string, fontSize: number): void => {
+    const tb = makeTextBox(text, cursorX, 0, fontSize, 'start', 'microText');
+    pushItem(tb);
+    cursorX = tb.bbox.maxX;
+  };
+  const pushDots = (dots: number, y: number): void => {
+    const dotW = metrics.glyphs.metAugmentationDot.width;
+    let dx = cursorX + 0.3;
+    for (let d = 0; d < dots; d++) {
+      const dg = makeGlyphBox('metAugmentationDot', dx, y, 'dot', metrics);
+      pushItem(dg);
+      dx += dotW + 0.22;
+      cursorX = dg.bbox.maxX;
+    }
+  };
 
   for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
     const tok = tokens[tIdx]!;
     if (tIdx > 0) cursorX += itemGap;
 
     if (tok.kind === 'command') {
-      if (tok.name === 'note') {
+      if (tok.name === 'note' || tok.name === 'rest') {
         const m = /^(1|2|4|8|16|32)(\.{0,2})$/.exec(tok.arg);
         const den = m?.[1] ?? '4';
         const dots = m?.[2]?.length ?? 0;
-        const gName = metNoteGlyphForDen(den);
-        const ng = makeGlyphBox(gName, cursorX, 0, 'microNote', metrics);
-        pushItem(ng);
-        cursorX = ng.bbox.maxX;
-
-        if (dots > 0) {
-          const dotW = metrics.glyphs.metAugmentationDot.width;
-          let dx = cursorX + 0.3;
-          for (let d = 0; d < dots; d++) {
-            const dg = makeGlyphBox('metAugmentationDot', dx, 0.25, 'dot', metrics);
-            pushItem(dg);
-            dx += dotW + 0.22;
-            cursorX = dg.bbox.maxX;
+        if (tok.name === 'note') {
+          const ng = makeGlyphBox(metNoteGlyphForDen(den), cursorX, 0, 'microNote', metrics);
+          pushItem(ng);
+          cursorX = ng.bbox.maxX;
+          pushDots(dots, 0.25);
+        } else {
+          const gName = restGlyphForDen(den);
+          const scale = 0.78;
+          const gm = metrics.glyphs[gName];
+          const originY = den === '1' ? 1.55 : den === '2' ? 0.95 : 1.25;
+          const rg = makeGlyphBox(gName, cursorX - gm.bBoxSW[0] * scale, originY, 'microRest', metrics, scale);
+          pushItem(rg);
+          let rightEdge = rg.bbox.maxX;
+          if (den === '1' || den === '2') {
+            const lineX0 = (rg.bbox.minX + rg.bbox.maxX) / 2 - 0.9;
+            const lineX1 = lineX0 + 1.8;
+            pushItem({
+              kind: 'line',
+              x1: lineX0,
+              y1: originY,
+              x2: lineX1,
+              y2: originY,
+              thickness: metrics.engravingDefaults.staffLineThickness,
+              role: 'microLine',
+            });
+            rightEdge = Math.max(rightEdge, lineX1);
           }
-        }
-        continue;
-      }
-
-      if (tok.name === 'rest') {
-        const m = /^(1|2|4|8|16|32)(\.{0,2})$/.exec(tok.arg);
-        const den = m?.[1] ?? '4';
-        const dots = m?.[2]?.length ?? 0;
-        const gName = restGlyphForDen(den);
-        const scale = 0.78;
-        const gm = metrics.glyphs[gName];
-
-        // Position rests cleanly relative to baseline y = 0
-        let originY = 1.25;
-        if (den === '1') originY = 1.55;
-        else if (den === '2') originY = 0.95;
-
-        const rg = makeGlyphBox(gName, cursorX - gm.bBoxSW[0] * scale, originY, 'microRest', metrics, scale);
-        pushItem(rg);
-
-        let rightEdge = rg.bbox.maxX;
-        if (den === '1' || den === '2') {
-          const lineW = 1.8;
-          const lineX0 = (rg.bbox.minX + rg.bbox.maxX) / 2 - lineW / 2;
-          const lineX1 = lineX0 + lineW;
-          const refLine: LineShape = {
-            kind: 'line',
-            x1: lineX0,
-            y1: originY,
-            x2: lineX1,
-            y2: originY,
-            thickness: metrics.engravingDefaults.staffLineThickness,
-            role: 'microLine',
-          };
-          pushItem(refLine);
-          rightEdge = Math.max(rightEdge, lineX1);
-        }
-
-        cursorX = rightEdge;
-        if (dots > 0) {
-          const dotW = metrics.glyphs.metAugmentationDot.width;
-          let dx = cursorX + 0.3;
-          for (let d = 0; d < dots; d++) {
-            const dg = makeGlyphBox('metAugmentationDot', dx, 1.25, 'dot', metrics);
-            pushItem(dg);
-            dx += dotW + 0.22;
-            cursorX = dg.bbox.maxX;
-          }
+          cursorX = rightEdge;
+          pushDots(dots, 1.25);
         }
         continue;
       }
 
       if (tok.name === 'rn') {
         const built = buildRomanNumeralItems(tok.arg, 2.75, metrics, undefined, undefined, 'microText');
-        for (const it of built.items) {
-          pushItem(shiftItemX(it, cursorX));
-        }
+        for (const it of built.items) pushItem(shiftItemX(it, cursorX));
         cursorX += built.width;
         continue;
       }
@@ -266,26 +246,13 @@ function compileMicroCore(
           .slice(0, MAX_MICRO_FIG_ROWS)
           .map((r) => r.slice(0, MAX_MICRO_FIG_CHARS));
         const scale = rows.length <= 2 ? 1.45 : 1.1;
-        const stack = buildFiguredBassStack(
-          rows,
-          1.5 * scale,
-          metrics,
-          scale,
-          undefined,
-          undefined,
-          'microText'
-        );
-        for (const it of stack.items) {
-          pushItem(shiftItemX(it, cursorX));
-        }
+        const stack = buildFiguredBassStack(rows, 1.5 * scale, metrics, scale, undefined, undefined, 'microText');
+        for (const it of stack.items) pushItem(shiftItemX(it, cursorX));
         cursorX += stack.width;
         continue;
       }
 
-      // Unknown micro command fallback text
-      const tb = makeTextBox(`\\${tok.name}`, cursorX, 0, 2.6, 'start', 'microText');
-      pushItem(tb);
-      cursorX = tb.bbox.maxX;
+      pushText(`\\${tok.name}`, 2.6);
       continue;
     }
 
@@ -302,35 +269,19 @@ function compileMicroCore(
 
     const pitchMatch = /^([A-G])(##|x|#|bb|b|n)?$/.exec(tok.text);
     if (pitchMatch) {
-      const letter = pitchMatch[1]!;
-      const accCode = pitchMatch[2];
-      const tb = makeTextBox(letter, cursorX, 0, 2.8, 'start', 'microText');
-      pushItem(tb);
-      cursorX = tb.bbox.maxX;
-      if (accCode) {
-        const gName = accGlyphForCode(accCode);
-        if (gName) {
-          const gm = metrics.glyphs[gName];
-          const sc = 0.65;
-          const ag = makeGlyphBox(
-            gName,
-            cursorX + 0.08 - gm.bBoxSW[0] * sc,
-            1.45,
-            'accidental',
-            metrics,
-            sc
-          );
-          pushItem(ag);
-          cursorX = ag.bbox.maxX;
-        }
+      pushText(pitchMatch[1]!, 2.8);
+      const gName = pitchMatch[2] ? accGlyphForCode(pitchMatch[2]) : undefined;
+      if (gName) {
+        const gm = metrics.glyphs[gName];
+        const sc = 0.65;
+        const ag = makeGlyphBox(gName, cursorX + 0.08 - gm.bBoxSW[0] * sc, 1.45, 'accidental', metrics, sc);
+        pushItem(ag);
+        cursorX = ag.bbox.maxX;
       }
       continue;
     }
 
-    // Arbitrary inline text / chord symbol
-    const tb = makeTextBox(tok.text, cursorX, 0, 2.75, 'start', 'microText');
-    pushItem(tb);
-    cursorX = tb.bbox.maxX;
+    pushText(tok.text, 2.75);
   }
 
   let minX = 0;

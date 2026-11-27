@@ -67,6 +67,8 @@ export function tokenize(source: string): {
 } {
   const tokens: Token[] = [];
   const diagnostics: Diagnostic[] = [];
+  const lexErr = (code: string, message: string, span: Span): number =>
+    diagnostics.push({ severity: 'error', code, message, span });
   const truncated = source.length > MAX_INPUT_LENGTH;
   const input = truncated ? source.slice(0, MAX_INPUT_LENGTH) : source;
 
@@ -129,12 +131,7 @@ export function tokenize(source: string): {
       const name = input.slice(nameStart, offset);
       const span: Span = { start, end: pos() };
       if (name.length === 0) {
-        diagnostics.push({
-          severity: 'error',
-          code: 'LEX_EMPTY_COMMAND',
-          message: 'Expected command name after "\\"',
-          span,
-        });
+        lexErr('LEX_EMPTY_COMMAND', 'Expected command name after "\\"', span);
       } else {
         tokens.push({ type: 'command', name, span });
       }
@@ -170,49 +167,20 @@ export function tokenize(source: string): {
       }
       const span: Span = { start, end: pos() };
       if (!closed) {
-        diagnostics.push({
-          severity: 'error',
-          code: 'LEX_UNCLOSED_STRING',
-          message: 'Unterminated string literal',
-          span,
-        });
+        lexErr('LEX_UNCLOSED_STRING', 'Unterminated string literal', span);
       }
       tokens.push({ type: 'string', value, ...(closed ? {} : { unclosed: true }), span });
       continue;
     }
 
-    if (ch === ':') {
-      if (input.slice(offset, offset + 3) === ':|:') {
-        advance(3);
-        tokens.push({ type: 'barline', value: ':|:', span: { start, end: pos() } });
-      } else if (input.slice(offset, offset + 2) === ':|') {
-        advance(2);
-        tokens.push({ type: 'barline', value: ':|', span: { start, end: pos() } });
+    if (ch === ':' || ch === '|') {
+      const bar = ([':|:', ':|', '|:', '|.', '||', '|'] as const).find((b) => input.startsWith(b, offset));
+      if (bar) {
+        advance(bar.length);
+        tokens.push({ type: 'barline', value: bar, span: { start, end: pos() } });
       } else {
         advance();
-        diagnostics.push({
-          severity: 'error',
-          code: 'LEX_UNEXPECTED_CHAR',
-          message: 'Unexpected character ":" (expected :| or :|:)',
-          span: { start, end: pos() },
-        });
-      }
-      continue;
-    }
-
-    if (ch === '|') {
-      if (input.slice(offset, offset + 2) === '|:') {
-        advance(2);
-        tokens.push({ type: 'barline', value: '|:', span: { start, end: pos() } });
-      } else if (input.slice(offset, offset + 2) === '|.') {
-        advance(2);
-        tokens.push({ type: 'barline', value: '|.', span: { start, end: pos() } });
-      } else if (input.slice(offset, offset + 2) === '||') {
-        advance(2);
-        tokens.push({ type: 'barline', value: '||', span: { start, end: pos() } });
-      } else {
-        advance();
-        tokens.push({ type: 'barline', value: '|', span: { start, end: pos() } });
+        lexErr('LEX_UNEXPECTED_CHAR', 'Unexpected character ":" (expected :| or :|:)', { start, end: pos() });
       }
       continue;
     }
@@ -319,12 +287,7 @@ export function tokenize(source: string): {
         }
         const span: Span = { start, end: pos() };
         if (mixed) {
-          diagnostics.push({
-            severity: 'error',
-            code: 'LEX_MIXED_OCTAVE_MARKS',
-            message: `Cannot mix "'" and "," octave marks on pitch "${word}"`,
-            span,
-          });
+          lexErr('LEX_MIXED_OCTAVE_MARKS', `Cannot mix "'" and "," octave marks on pitch "${word}"`, span);
         }
         tokens.push({
           type: 'pitch',
@@ -343,22 +306,12 @@ export function tokenize(source: string): {
     }
 
     advance();
-    diagnostics.push({
-      severity: 'error',
-      code: 'LEX_UNEXPECTED_CHAR',
-      message: `Unexpected character "${ch}"`,
-      span: { start, end: pos() },
-    });
+    lexErr('LEX_UNEXPECTED_CHAR', `Unexpected character "${ch}"`, { start, end: pos() });
   }
 
   const eofPos = pos();
   if (truncated) {
-    diagnostics.push({
-      severity: 'error',
-      code: 'LEX_INPUT_TOO_LONG',
-      message: `Input length (${source.length}) exceeds maximum (${MAX_INPUT_LENGTH}); truncated`,
-      span: { start: eofPos, end: eofPos },
-    });
+    lexErr('LEX_INPUT_TOO_LONG', `Input length (${source.length}) exceeds maximum (${MAX_INPUT_LENGTH}); truncated`, { start: eofPos, end: eofPos });
   }
   tokens.push({ type: 'eof', span: { start: eofPos, end: eofPos } });
   return { tokens, diagnostics, truncated };

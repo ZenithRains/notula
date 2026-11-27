@@ -7,11 +7,22 @@ import {
 } from '../src/index.js';
 
 describe('Phase 4: Zero-Font Standalone SVG Path Emission', () => {
-  it('contains valid extracted SVG paths for all 96 Bravura SMuFL glyphs', () => {
+  it('contains valid extracted SVG paths and reconstructed metrics for all 98 Bravura SMuFL glyphs', async () => {
     const names = Object.keys(BRAVURA_METRICS.glyphs);
-    expect(names).toHaveLength(96);
+    expect(names).toHaveLength(98);
     expect(BRAVURA_GLYPH_PATHS.unitsPerEm).toBe(1000);
-    expect(BRAVURA_GLYPH_PATHS.glyphCount).toBe(96);
+    expect(BRAVURA_GLYPH_PATHS.glyphCount).toBe(98);
+
+    const fs = (await import('node:fs' as string)) as { readFileSync(p: string, enc: 'utf8'): string };
+    const path = (await import('node:path' as string)) as { resolve(...parts: string[]): string; dirname(p: string): string };
+    const url = (await import('node:url' as string)) as { fileURLToPath(u: string): string };
+    const rootDir = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..');
+    const specMetrics = JSON.parse(
+      fs.readFileSync(path.resolve(rootDir, 'spec/smufl-mvp-metrics.json'), 'utf8')
+    ) as Record<string, unknown>;
+    const { $schemaNote: _note, sources: _sources, ...expectedMetrics } = specMetrics;
+    expect(BRAVURA_METRICS).toEqual(expectedMetrics);
+    expect(JSON.stringify(BRAVURA_METRICS)).toBe(JSON.stringify(expectedMetrics));
 
     for (const name of names) {
       const d = BRAVURA_GLYPH_PATHS.paths[name as keyof typeof BRAVURA_GLYPH_PATHS.paths];

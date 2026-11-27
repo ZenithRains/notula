@@ -139,6 +139,15 @@ export type AstStatement =
       readonly span: Span;
     }
   | {
+      readonly kind: 'measureRest';
+      readonly aboveLabels?: readonly string[];
+      readonly belowLabels?: readonly string[];
+      readonly articulations?: readonly ArticulationAst[];
+      readonly dynamics?: readonly DynamicAst[];
+      readonly hairpins?: readonly HairpinMarkAst[];
+      readonly span: Span;
+    }
+  | {
       readonly kind: 'chord';
       readonly pitches: readonly AstPitch[];
       readonly duration: AstDuration | null;

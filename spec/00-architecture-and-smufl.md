@@ -68,7 +68,7 @@
 | `repeatBarlineDotSeparation` | `0.16` | 反复小节线圆点与细线的间距 |
 
 ### `ARCH-04` 核心字形 BBox 与锚点真值摘要 `[VERIFIED-SMUFL]`
-- **出处**：`spec/smufl-mvp-metrics.json`（完整 37 个 MVP 字形以该 JSON 文件为唯一真值源）。
+- **出处**：`spec/smufl-mvp-metrics.json`（完整 **98 个** SMuFL 字形以该 JSON 文件为唯一真值源，`glyphCount = 98`）。
 - **定义**：字形定位原点 `(glyph.x, glyph.y)` 对应字形字体坐标系的 `(0, 0)`；字形实际包围盒在 LayoutTree 中为 `[x + bBoxSW[0], y + bBoxSW[1]]` 至 `[x + bBoxNE[0], y + bBoxNE[1]]`。关键真值如下：
 
 | 字形名 (`glyphName`) | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` | 关键锚点 (`glyphsWithAnchors`) |
@@ -90,6 +90,8 @@
 | `accidentalSharp` | `U+E262` | `[0, -1.392]` | `[0.996, 1.4]` | `0.996` | `cutOutNE:[0.84,0.896]`, `cutOutNW:[0.144,0.568]`, `cutOutSE:[0.84,-0.596]`, `cutOutSW:[0.144,-0.896]` |
 | `accidentalDoubleFlat` | `U+E264` | `[0, -0.7]` | `[1.644, 1.748]` | `1.644` | `cutOutNE:[0.988,0.644]`, `cutOutSE:[1.336,-0.396]` |
 | `accidentalDoubleSharp` | `U+E263` | `[0, -0.5]` | `[0.988, 0.508]` | `0.988` | `null` |
+| `accidentalParensLeft` | `U+E26A` | `[0, -0.992]` | `[0.564, 0.988]` | `0.564` | `null` |
+| `accidentalParensRight` | `U+E26B` | `[0, -0.992]` | `[0.564, 0.988]` | `0.564` | `null` |
 | `augmentationDot` | `U+E1E7` | `[0, -0.2]` | `[0.4, 0.2]` | `0.4` | `null` |
 
 ---

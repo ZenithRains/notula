@@ -214,6 +214,27 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 \\acciaccatura { b'16 c''16 } d''4 c''4 b'4 c''4 |.
 `,
   },
+  {
+    label: '17. Measure Rests, Cautionaries & Unison Beams',
+    code: `% 3/4 Grand Staff: \\measureRest (incl. \\fermata & silent LH), cross-bar tie chain, (?) cautionaries & unison beams
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 3/4
+    \\measureRest\\fermata |
+    << { c'8 d'8 e'4 g'4 } \\\\ { c'8 e'8 c'2 } >>
+    r4 fis'2~ |
+    fis'8~ fis'8 f'4 \\grace { bes'?8 } a'4 |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 3/4
+    \\measureRest\\fermata |
+    \\measureRest |
+    d2._"V" |
+    d2_"V" g,4_"I" |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
