@@ -6,9 +6,9 @@ import {
 import {
   makeGlyphBox,
   shiftItemX,
+  type GlyphBox,
   type LayoutItem,
   type LayoutTree,
-  type LineShape,
 } from '../layout/types.js';
 import {
   BRAVURA_GLYPH_PATHS,
@@ -49,6 +49,43 @@ type MicroToken =
   | { readonly kind: 'command'; readonly name: string; readonly arg: string }
   | { readonly kind: 'word'; readonly text: string };
 
+const ARG_COMMANDS = new Set(['note', 'rest', 'rn', 'fig', 'clef', 'time']);
+
+const CLEF_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
+  treble: 'gClef',
+  bass: 'fClef',
+  alto: 'cClef',
+  tenor: 'cClef',
+};
+
+const DYNAMIC_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
+  ppp: 'dynamicPPP',
+  pp: 'dynamicPP',
+  p: 'dynamicPiano',
+  mp: 'dynamicMP',
+  mf: 'dynamicMF',
+  f: 'dynamicForte',
+  ff: 'dynamicFF',
+  fff: 'dynamicFFF',
+  sfz: 'dynamicSforzato',
+  fp: 'dynamicFortePiano',
+};
+
+const ORNAMENT_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
+  trill: 'ornamentTrill',
+  prall: 'ornamentShortTrill',
+  mordent: 'ornamentMordent',
+  turn: 'ornamentTurn',
+};
+
+const BREATH_GLYPH_MAP: Readonly<Record<string, { readonly glyph: SmuflGlyphName; readonly scale: number; readonly y: number }>> = {
+  breathe: { glyph: 'breathMarkComma', scale: 1.35, y: 0.55 },
+  caesura: { glyph: 'caesura', scale: 0.92, y: 0.15 },
+};
+
+const CHORD_ROOT_RE = /^([A-G])(##|x|#|bb|b|n)?((?:maj|min|dim|aug|sus|add|m|M|°|ø|\+|-)?(?:\d+(?:(?:##|x|#|bb|b)\d+)*)?(?:(?:sus[24]?|add\d+|(?:##|x|#|bb|b)(?:5|9|11|13)))*)?$/;
+const SLASH_BASS_RE = /^([A-G])(##|x|#|bb|b|n)?$/;
+
 function tokenizeMicro(expr: string): MicroToken[] {
   const bounded = expr.length > MAX_MICRO_LENGTH ? expr.slice(0, MAX_MICRO_LENGTH) : expr;
   const tokens: MicroToken[] = [];
@@ -67,18 +104,20 @@ function tokenizeMicro(expr: string): MicroToken[] {
       const cmdStart = i;
       while (i < bounded.length && /[a-zA-Z]/.test(bounded[i]!)) i += 1;
       const name = bounded.slice(cmdStart, i);
-      skipWs();
       let arg = '';
-      if (i < bounded.length && bounded[i] === '"') {
-        i += 1;
-        const sStart = i;
-        while (i < bounded.length && bounded[i] !== '"') i += 1;
-        arg = bounded.slice(sStart, i);
-        if (bounded[i] === '"') i += 1;
-      } else {
-        const aStart = i;
-        while (i < bounded.length && !/\s/.test(bounded[i]!)) i += 1;
-        arg = bounded.slice(aStart, i);
+      if (ARG_COMMANDS.has(name)) {
+        skipWs();
+        if (i < bounded.length && bounded[i] === '"') {
+          i += 1;
+          const sStart = i;
+          while (i < bounded.length && bounded[i] !== '"') i += 1;
+          arg = bounded.slice(sStart, i);
+          if (bounded[i] === '"') i += 1;
+        } else {
+          const aStart = i;
+          while (i < bounded.length && !/\s/.test(bounded[i]!)) i += 1;
+          arg = bounded.slice(aStart, i);
+        }
       }
       tokens.push({ kind: 'command', name, arg });
       continue;
@@ -174,10 +213,22 @@ function compileMicroCore(
   const pushItem = (it: LayoutItem): void => {
     items.push(it);
   };
-  const pushText = (text: string, fontSize: number): void => {
-    const tb = makeTextBox(text, cursorX, 0, fontSize, 'start', 'microText');
+  const pushText = (text: string, fontSize: number, gapX = 0): void => {
+    const tb = makeTextBox(text, cursorX + gapX, 0, fontSize, 'start', 'microText');
     pushItem(tb);
     cursorX = tb.bbox.maxX;
+  };
+  const pushScaledGlyph = (
+    glyphName: SmuflGlyphName,
+    gapX: number,
+    y: number,
+    scale: number,
+    role: GlyphBox['role']
+  ): void => {
+    const gm = metrics.glyphs[glyphName];
+    const g = makeGlyphBox(glyphName, cursorX + gapX - gm.bBoxSW[0] * scale, y, role, metrics, scale);
+    pushItem(g);
+    cursorX = g.bbox.maxX;
   };
   const pushDots = (dots: number, y: number): void => {
     const dotW = metrics.glyphs.metAugmentationDot.width;
@@ -252,31 +303,134 @@ function compileMicroCore(
         continue;
       }
 
+      if (tok.name === 'clef') {
+        if (Object.hasOwn(CLEF_GLYPH_MAP, tok.arg)) {
+          const gName = CLEF_GLYPH_MAP[tok.arg]!;
+          const gm = metrics.glyphs[gName];
+          const sc = 2.35 / Math.max(0.1, gm.height);
+          pushScaledGlyph(gName, 0, -0.20 - gm.bBoxSW[1] * sc, sc, 'clef');
+        } else {
+          pushText(tok.arg ? `\\clef ${tok.arg}` : '\\clef', 2.6);
+        }
+        continue;
+      }
+
+      if (tok.name === 'time') {
+        if (tok.arg === 'C' || tok.arg === 'C|') {
+          const gName: SmuflGlyphName = tok.arg === 'C' ? 'timeSigCommon' : 'timeSigCutCommon';
+          const sc = tok.arg === 'C' ? 0.85 : 0.72;
+          const gm = metrics.glyphs[gName];
+          const originY = 0.95 - ((gm.bBoxSW[1] + gm.bBoxNE[1]) / 2) * sc;
+          pushScaledGlyph(gName, 0, originY, sc, 'timeSig');
+        } else {
+          const tm = /^(\d{1,2})\/(\d{1,2})$/.exec(tok.arg);
+          if (tm) {
+            const sc = 0.55;
+            const digitGap = 0.08 * sc;
+            const measureRow = (digits: string): { glyphs: SmuflGlyphName[]; width: number } => {
+              const glyphs: SmuflGlyphName[] = [];
+              let width = 0;
+              for (let d = 0; d < digits.length; d++) {
+                const gName = `timeSig${digits[d]!}` as SmuflGlyphName;
+                glyphs.push(gName);
+                width += metrics.glyphs[gName].width * sc + (d > 0 ? digitGap : 0);
+              }
+              return { glyphs, width };
+            };
+            const numRow = measureRow(tm[1]!);
+            const denRow = measureRow(tm[2]!);
+            const maxWidth = Math.max(numRow.width, denRow.width);
+            const emitRow = (row: { glyphs: SmuflGlyphName[]; width: number }, y: number): void => {
+              let rx = cursorX + (maxWidth - row.width) / 2;
+              for (const gName of row.glyphs) {
+                const gm = metrics.glyphs[gName];
+                const dg = makeGlyphBox(gName, rx - gm.bBoxSW[0] * sc, y, 'timeSig', metrics, sc);
+                pushItem(dg);
+                rx = dg.bbox.maxX + digitGap;
+              }
+            };
+            emitRow(numRow, 1.66);
+            emitRow(denRow, 0.34);
+            cursorX += maxWidth;
+          } else {
+            pushText(tok.arg ? `\\time ${tok.arg}` : '\\time', 2.6);
+          }
+        }
+        continue;
+      }
+
+      if (Object.hasOwn(DYNAMIC_GLYPH_MAP, tok.name)) {
+        const gName = DYNAMIC_GLYPH_MAP[tok.name]!;
+        const gm = metrics.glyphs[gName];
+        pushScaledGlyph(gName, 0, 0.45, Math.min(0.85, 2.2 / Math.max(0.1, gm.height)), 'dynamic');
+        continue;
+      }
+
+      if (tok.name === 'fermata') {
+        pushScaledGlyph('fermataAbove', 0, 0.35, 1.1, 'articulation');
+        continue;
+      }
+
+      if (Object.hasOwn(ORNAMENT_GLYPH_MAP, tok.name)) {
+        pushScaledGlyph(ORNAMENT_GLYPH_MAP[tok.name]!, 0, 0.45, 1.0, 'ornament');
+        continue;
+      }
+
+      if (Object.hasOwn(BREATH_GLYPH_MAP, tok.name)) {
+        const spec = BREATH_GLYPH_MAP[tok.name]!;
+        pushScaledGlyph(spec.glyph, 0, spec.y, spec.scale, 'breathMark');
+        continue;
+      }
+
       pushText(`\\${tok.name}`, 2.6);
       continue;
     }
 
-    // Word token: standalone accidental (#, ##, x, b, bb, n) or case-sensitive Pitch+Accidental (F#, Bb, Bn, C##)
+    // Word token: standalone accidental (#, ##, x, b, bb, n), Pitch+Accidental, or Lead-Sheet/Slash Chord
     const standaloneAcc = accGlyphForCode(tok.text);
     if (standaloneAcc) {
-      const gm = metrics.glyphs[standaloneAcc];
-      const sc = 0.75;
-      const g = makeGlyphBox(standaloneAcc, cursorX - gm.bBoxSW[0] * sc, 1.05, 'accidental', metrics, sc);
-      pushItem(g);
-      cursorX = g.bbox.maxX;
+      pushScaledGlyph(standaloneAcc, 0, 1.05, 0.75, 'accidental');
       continue;
     }
 
-    const pitchMatch = /^([A-G])(##|x|#|bb|b|n)?$/.exec(tok.text);
-    if (pitchMatch) {
-      pushText(pitchMatch[1]!, 2.8);
-      const gName = pitchMatch[2] ? accGlyphForCode(pitchMatch[2]) : undefined;
-      if (gName) {
-        const gm = metrics.glyphs[gName];
-        const sc = 0.65;
-        const ag = makeGlyphBox(gName, cursorX + 0.08 - gm.bBoxSW[0] * sc, 1.45, 'accidental', metrics, sc);
-        pushItem(ag);
-        cursorX = ag.bbox.maxX;
+    const slashParts = tok.text.split('/');
+    const rootMatch = slashParts.length <= 2 ? CHORD_ROOT_RE.exec(slashParts[0]!) : null;
+    const bassMatch = slashParts.length === 2 ? SLASH_BASS_RE.exec(slashParts[1]!) : null;
+    const validChord = rootMatch !== null && (slashParts.length === 1 || bassMatch !== null);
+    if (validChord) {
+      const rootLetter = rootMatch[1]!;
+      const rootAcc = rootMatch[2];
+      const qual = rootMatch[3] ?? '';
+      pushText(rootLetter, 2.8);
+      const rootGName = rootAcc ? accGlyphForCode(rootAcc) : null;
+      if (rootGName) {
+        pushScaledGlyph(rootGName, 0.08, 1.45, 0.65, 'accidental');
+      }
+      if (qual.length > 0) {
+        const altRe = /(##|x|#|bb|b)(?=\d)/g;
+        let lastIdx = 0;
+        let am: RegExpExecArray | null;
+        while ((am = altRe.exec(qual)) !== null) {
+          if (am.index > lastIdx) {
+            pushText(qual.slice(lastIdx, am.index), 2.25, 0.04);
+          }
+          const qGName = accGlyphForCode(am[1]!);
+          if (qGName) {
+            pushScaledGlyph(qGName, 0.05, 1.25, 0.52, 'accidental');
+          }
+          lastIdx = am.index + am[0].length;
+        }
+        if (lastIdx < qual.length) {
+          pushText(qual.slice(lastIdx), 2.25, 0.04);
+        }
+      }
+      if (bassMatch) {
+        pushText('/', 2.4, 0.04);
+        pushText(bassMatch[1]!, 2.65, 0.04);
+        const bassGName = bassMatch[2] ? accGlyphForCode(bassMatch[2]) : null;
+        if (bassGName) {
+          pushScaledGlyph(bassGName, 0.06, 1.35, 0.62, 'accidental');
+        }
       }
       continue;
     }
@@ -357,6 +511,7 @@ function compileMicroCore(
     } else if (it.kind === 'glyph') {
       const gx = toSvgX(it.x);
       const gy = toSvgY(it.y);
+      const roleClass = it.role === 'breathMark' ? 'notula-breath-mark' : `notula-${it.role}`;
       if (standalone) {
         const dRaw = Object.hasOwn(pathMap.paths, it.glyphName) ? pathMap.paths[it.glyphName] : '';
         const d = typeof dRaw === 'string' ? dRaw : '';
@@ -364,7 +519,7 @@ function compileMicroCore(
         itemNodes.push({
           tagName: 'path',
           attrs: {
-            class: `notula-glyph notula-${it.role}`,
+            class: `notula-glyph ${roleClass}`,
             'data-glyph': it.glyphName,
             transform: `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`,
             d,
@@ -377,7 +532,7 @@ function compileMicroCore(
         itemNodes.push({
           tagName: 'text',
           attrs: {
-            class: `notula-glyph notula-${it.role}`,
+            class: `notula-glyph ${roleClass}`,
             'data-glyph': it.glyphName,
             x: fmtSvgNumber(gx),
             y: fmtSvgNumber(gy),

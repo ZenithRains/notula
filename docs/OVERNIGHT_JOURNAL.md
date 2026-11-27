@@ -362,3 +362,26 @@
 - **全量核验与差异审查**：完成 `712d8fc..HEAD` 全量差异人工审阅（0 缺陷）。
 - **全门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**30 文件 / 254 tests passing**，`spec/` `99` 条主章节 Rule ID 0 重复）；`dist-lib` 闭包实测：`Audio` `101,190 B`（`34,705 B` gz `<= 122,880 B` / `35,840 B`）、`Integrations` `277,028 B`（`96,021 B` gz）、`Main (index)` `303,786 B`（`106,052 B` gz）、`All JS` `304,004 B`（`106,236 B` gz），零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，`88e8f6c2`）**：核验 `Bravura 1.482 (117 glyphs)`、Preset 11（`0 issues`，7 条 `.notula-slur`）与 Preset 24（`0 issues`，12 枚 `.notula-tremolo` 均含有效 `data-event-id`、Font 与 Standalone `<path>` 双模居中无遮挡、系统 1 上方跨行圆滑线清晰拱越 `'3'` 连音数字与符杠、播放 `.notula-playing` 联动震音高亮及停止复原），截图存档于 `browser_evidence/88e8f6c2-0e32-4f41-82fd-883df1367d8e/final_step_20.png`，Vite 守护进程已关闭。
+
+---
+
+## Cycle 16
+
+- **时间**：`2026-11-27 17:17 – 17:29 CST`
+- **分支 / 基线**：`nightly/sprint-2` @ `1892166`（Cycle 15 本地提交）
+
+### 1. 本轮核心交付（`MICRO-02` 乐理/爵士和弦行内微标、全端 DRY 包体减负 & 文档联动同步）
+- **`MICRO-02` 富乐理行内符号扩展（[micro.ts](file:///Users/catoarcus/Scores/src/micro/micro.ts), [embedding-modes.test.ts](file:///Users/catoarcus/Scores/tests/embedding-modes.test.ts), [10-embedding-modes.md](file:///Users/catoarcus/Scores/spec/10-embedding-modes.md)）**：
+  - 将 `tokenizeMicro` 的参数吞并收敛至 `ARG_COMMANDS`（`note` / `rest` / `rn` / `fig` / `clef` / `time`），修复零参命令（`\fermata` / `\trill` / `\prall` / `\mordent` / `\turn` / `\breathe` / `\caesura` / `\ppp`–`\fff` / `\sfz` / `\fp`）向后吞词；
+  - 新增 Lead-Sheet 与斜杠和弦解析（`F#m7`、`Bbmaj7/D`、`Abm7b5`、`C#dim7`、`G7#11`，严格词法使普通英文单词保持纯文本不被误切）、行内谱号 `\clef treble|bass|alto|tenor`、叠排/简称拍号 `\time 6/8|12/8|C|C|`、行内力度与呼吸顿音（统一使用 `.notula-breath-mark`），在全部 Font 与 Standalone `<path>` 模式下严格保持 `heightEm in [1.2, 1.45]`；
+  - 零新增 SMuFL 字形（保持 `117 glyphs`）、对 `dist-lib/audio.js` 零字节增量。
+- **跨入口零行为变更 DRY 重构减负（[timeline.ts](file:///Users/catoarcus/Scores/src/audio/timeline.ts), [analyze.ts](file:///Users/catoarcus/Scores/src/ir/analyze.ts), [parser.ts](file:///Users/catoarcus/Scores/src/dsl/parser.ts), [systems.ts](file:///Users/catoarcus/Scores/src/layout/systems.ts)）**：
+  - 源码净精简 `-8,010 B`：提取 `emitSubdividedSlice` / `pushContourSegment` 合并逻辑、`appendToMapArray` / `stripByEventId` / `clearPartial` / `commitSigAndReset`、`isSimplePostfixCmd` / `applyPostfixCommand`、`clampColBelowLabelX` / `calcIncomingHairpinReqX` 等内部复用助手，未改动任何公开 API、诊断码或布局/试听数学。
+- **文档与 Playground 联动同步（[main.ts](file:///Users/catoarcus/Scores/playground/main.ts), [README.md](file:///Users/catoarcus/Scores/README.md), [ROADMAP.md](file:///Users/catoarcus/Scores/ROADMAP.md), [REVIEW_CHECKLIST.md](file:///Users/catoarcus/Scores/spec/REVIEW_CHECKLIST.md)）**：
+  - Playground `Inline Prose Showcase` 新增第三句直观展示 `\clef alto`、`\time 6/8`、`F#m7`、`Bbmaj7/D`、`\mf` 与 `\fermata` 行内混排；
+  - 同步 [README.md](file:///Users/catoarcus/Scores/README.md)（更正 `98` -> `117` Bravura 1.482 字形，并补全 Cycles 9–16 核心能力列表）与 `ROADMAP.md` `Cycles 9–16` 里程碑记录。
+
+### 2. 对抗审查、全门禁、真机实拍与双轮冷却
+- **全门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**30 文件 / 256 tests passing**，`spec/` `100` 条主章节 Rule ID 0 重复）；`dist-lib` 闭包实测：`Audio` **`98,051 B`（`34,485 B` gz `<= 35,840 B`，较 Cycle 15 净收回 `220 B` gz / `3,139 B` raw 冗余）**、`Integrations` `276,222 B`（`96,820 B` gz）、`Main (index)` `302,119 B`（`106,751 B` gz）、`All JS` `302,337 B`（`106,936 B` gz），零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，`e938fe34`）**：核验 `Bravura 1.482 (117 glyphs)`、Preset 1（`0 issues`）、`Inline Prose Showcase`（11 枚 `<svg class="notula-micro">` 高度 `1.261–1.433 em`、Font 与 Standalone 17 枚 `<path>` 双模及 0 `<text class="notula-glyph">`）、以及 `Micro-Inline` 交互渲染 `In \time 6/8 \clef alto F#m7 Bbmaj7/D \mf \fermata \caesura`（`1.374 em`，`0` 吞词与 `0` 重叠），截图存档于 `browser_evidence/e938fe34-baca-4f6f-8b15-15b853f2d5e2/final_step_13.png`，Vite 守护进程已关闭。
+- **双轮冷却调度**：Cycles 15 + 16 双轮已原子提交至本地 `nightly/sprint-2`，遵循每 2 轮预防性休眠 **10 分钟（`600 s`）** 策略，唤醒后进入 Cycle 17。

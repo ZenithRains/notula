@@ -146,4 +146,127 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
     expect(infMicro.heightEm).toBeLessThanOrEqual(1.45);
     expect(infMicro.svg).not.toContain('Infinity');
   });
+
+  it('MICRO-02 renders lead-sheet/slash chords without breaking plain English words', () => {
+    const chords = ['F#m7', 'Bbmaj7/D', 'Abm7b5', 'C#dim7', 'G7#11', 'Eb7/G', 'F#7/C#'];
+    for (const expr of chords) {
+      const fontRes = compileMicro(expr);
+      const pathRes = compileMicro(expr, { standalone: true });
+      expect(fontRes.heightEm).toBeGreaterThanOrEqual(1.2);
+      expect(fontRes.heightEm).toBeLessThanOrEqual(1.45);
+      expect(pathRes.heightEm).toBeGreaterThanOrEqual(1.2);
+      expect(pathRes.heightEm).toBeLessThanOrEqual(1.45);
+      const accGlyphs = fontRes.tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'accidental',
+      );
+      expect(accGlyphs.length).toBeGreaterThan(0);
+      expect(pathRes.svg).toContain('<path ');
+      expect(pathRes.svg).toContain('notula-accidental');
+    }
+
+    const bbmaj7D = compileMicro('Bbmaj7/D');
+    expect(bbmaj7D.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === 'B')).toBe(true);
+    expect(bbmaj7D.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === 'maj7')).toBe(true);
+    expect(bbmaj7D.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === '/')).toBe(true);
+    expect(bbmaj7D.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === 'D')).toBe(true);
+    expect(
+      bbmaj7D.tree.items.some((i): i is GlyphBox => i.kind === 'glyph' && i.glyphName === 'accidentalFlat'),
+    ).toBe(true);
+
+    const g7Sharp11 = compileMicro('G7#11');
+    expect(g7Sharp11.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === '7')).toBe(true);
+    expect(g7Sharp11.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === '11')).toBe(true);
+    expect(
+      g7Sharp11.tree.items.some((i): i is GlyphBox => i.kind === 'glyph' && i.glyphName === 'accidentalSharp'),
+    ).toBe(true);
+
+    for (const prose of ['And', 'At', 'Be', 'By', 'Do', 'For', 'Go', 'Bar', 'Flat', 'In']) {
+      const res = compileMicro(prose);
+      const glyphs = res.tree.items.filter((i): i is GlyphBox => i.kind === 'glyph');
+      expect(glyphs).toHaveLength(0);
+      expect(res.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === prose)).toBe(true);
+    }
+  });
+
+  it('MICRO-02 renders inline clefs, time signatures, dynamics, ornaments, and phrasing badges cleanly', () => {
+    const glyphChecks: Array<[string, string, string]> = [
+      ['\\clef treble', 'gClef', 'notula-clef'],
+      ['\\clef bass', 'fClef', 'notula-clef'],
+      ['\\clef alto', 'cClef', 'notula-clef'],
+      ['\\clef tenor', 'cClef', 'notula-clef'],
+      ['\\time C', 'timeSigCommon', 'notula-timeSig'],
+      ['\\time C|', 'timeSigCutCommon', 'notula-timeSig'],
+      ['\\fermata', 'fermataAbove', 'notula-articulation'],
+      ['\\trill', 'ornamentTrill', 'notula-ornament'],
+      ['\\prall', 'ornamentShortTrill', 'notula-ornament'],
+      ['\\mordent', 'ornamentMordent', 'notula-ornament'],
+      ['\\turn', 'ornamentTurn', 'notula-ornament'],
+      ['\\ppp', 'dynamicPPP', 'notula-dynamic'],
+      ['\\pp', 'dynamicPP', 'notula-dynamic'],
+      ['\\p', 'dynamicPiano', 'notula-dynamic'],
+      ['\\mp', 'dynamicMP', 'notula-dynamic'],
+      ['\\mf', 'dynamicMF', 'notula-dynamic'],
+      ['\\f', 'dynamicForte', 'notula-dynamic'],
+      ['\\ff', 'dynamicFF', 'notula-dynamic'],
+      ['\\fff', 'dynamicFFF', 'notula-dynamic'],
+      ['\\sfz', 'dynamicSforzato', 'notula-dynamic'],
+      ['\\fp', 'dynamicFortePiano', 'notula-dynamic'],
+      ['\\breathe', 'breathMarkComma', 'notula-breath-mark'],
+      ['\\caesura', 'caesura', 'notula-breath-mark'],
+    ];
+
+    for (const [expr, glyphName, cssClass] of glyphChecks) {
+      const fontRes = compileMicro(expr);
+      const pathRes = compileMicro(expr, { standalone: true });
+      expect(fontRes.heightEm).toBeGreaterThanOrEqual(1.2);
+      expect(fontRes.heightEm).toBeLessThanOrEqual(1.45);
+      expect(pathRes.heightEm).toBeGreaterThanOrEqual(1.2);
+      expect(pathRes.heightEm).toBeLessThanOrEqual(1.45);
+      expect(
+        fontRes.tree.items.some((i): i is GlyphBox => i.kind === 'glyph' && i.glyphName === glyphName),
+      ).toBe(true);
+      expect(fontRes.svg).toContain(cssClass);
+      expect(pathRes.svg).toContain(cssClass);
+      expect(pathRes.svg).toContain('<path ');
+    }
+
+    for (const timeExpr of ['\\time 3/4', '\\time 6/8', '\\time 12/8']) {
+      const res = compileMicro(timeExpr);
+      expect(res.heightEm).toBeGreaterThanOrEqual(1.2);
+      expect(res.heightEm).toBeLessThanOrEqual(1.45);
+      expect(res.svg).toContain('notula-timeSig');
+      const digits = res.tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'timeSig',
+      );
+      const upper = digits.filter((d) => d.y > 1.0);
+      const lower = digits.filter((d) => d.y < 1.0);
+      expect(upper.length).toBeGreaterThan(0);
+      expect(lower.length).toBeGreaterThan(0);
+      const numBottom = Math.min(...upper.map((d) => d.bbox.minY));
+      const denTop = Math.max(...lower.map((d) => d.bbox.maxY));
+      expect(numBottom - denTop).toBeGreaterThan(0.08);
+    }
+
+    // Invalid clef arg falls back cleanly to text
+    const badClef = compileMicro('\\clef invalid');
+    expect(badClef.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === '\\clef invalid')).toBe(true);
+
+    // Zero-arg commands must not swallow following tokens
+    const seq = compileMicro('\\fermata F# \\mf \\caesura');
+    expect(seq.heightEm).toBeGreaterThanOrEqual(1.2);
+    expect(seq.heightEm).toBeLessThanOrEqual(1.45);
+    const fermataItem = seq.tree.items.find((i): i is GlyphBox => i.kind === 'glyph' && i.glyphName === 'fermataAbove');
+    const fTextItem = seq.tree.items.find((i): i is TextBox => i.kind === 'text' && i.text === 'F');
+    const sharpItem = seq.tree.items.find((i): i is GlyphBox => i.kind === 'glyph' && i.glyphName === 'accidentalSharp');
+    const mfItem = seq.tree.items.find((i): i is GlyphBox => i.kind === 'glyph' && i.glyphName === 'dynamicMF');
+    const caesuraItem = seq.tree.items.find((i): i is GlyphBox => i.kind === 'glyph' && i.glyphName === 'caesura');
+    expect(fermataItem).toBeDefined();
+    expect(fTextItem).toBeDefined();
+    expect(sharpItem).toBeDefined();
+    expect(mfItem).toBeDefined();
+    expect(caesuraItem).toBeDefined();
+    expect(fermataItem!.bbox.maxX).toBeLessThan(fTextItem!.bbox.minX);
+    expect(sharpItem!.bbox.maxX).toBeLessThan(mfItem!.bbox.minX);
+    expect(mfItem!.bbox.maxX).toBeLessThan(caesuraItem!.bbox.minX);
+  });
 });

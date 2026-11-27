@@ -439,6 +439,12 @@ function renderProseShowcase(): void {
   const dottedQ = renderToString('\\note 4.', { mode: 'micro', standalone });
   const rnDom = renderToString('\\rn "V^6_5/V"', { mode: 'micro', standalone });
   const figBass = renderToString('\\fig "#6/4/3"', { mode: 'micro', standalone });
+  const altoClef = renderToString('\\clef alto', { mode: 'micro', standalone });
+  const time68 = renderToString('\\time 6/8', { mode: 'micro', standalone });
+  const chordFsm7 = renderToString('F#m7', { mode: 'micro', standalone });
+  const chordBbmaj7D = renderToString('Bbmaj7/D', { mode: 'micro', standalone });
+  const dynMf = renderToString('\\mf', { mode: 'micro', standalone });
+  const fermata = renderToString('\\fermata', { mode: 'micro', standalone });
   const compactChord = renderToString('\\clef treble <c\' e\' g\' b\'>4', {
     mode: 'compact',
     sizeUnit: 'em',
@@ -458,6 +464,9 @@ function renderProseShowcase(): void {
     </p>
     <p>
       In Harmonic Analysis, a compact Cmaj7 chord <span class="notula-compact">${compactChord}</span> or a 4-note turning motif <span class="notula-compact">${compactMotif}</span> embeds inline with automatic time-signature omission and tight margins.
+    </p>
+    <p>
+      In Lead-Sheet &amp; Theory Notes, inline clefs <span class="notula-micro">${altoClef}</span>, compound meters <span class="notula-micro">${time68}</span>, chord symbols <span class="notula-micro">${chordFsm7}</span> → <span class="notula-micro">${chordBbmaj7D}</span>, dynamics <span class="notula-micro">${dynMf}</span>, and phrasing marks <span class="notula-micro">${fermata}</span> flow smoothly inside prose.
     </p>
   `;
 }

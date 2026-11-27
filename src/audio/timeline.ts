@@ -188,6 +188,15 @@ function tiePitchKey(eventId: string, diatonicPitch: number, alter: number): str
   return `${eventId}:${diatonicPitch}:${alter}`;
 }
 
+function pushMapArray<K, V>(map: Map<K, V[]>, key: K, val: V): void {
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  list.push(val);
+}
+
 function getAttackBoost(articulations: readonly ArticulationIR[] | undefined): number {
   if (!articulations || articulations.length === 0) return 1.0;
   let hasAccent = false;
@@ -583,9 +592,7 @@ export function buildPlaybackTimeline(
   if (overrideBpm === undefined && ir.tempos && ir.tempos.length > 0) {
     for (const tm of ir.tempos) {
       if (tm.quarterBpm === undefined || !Number.isFinite(tm.quarterBpm)) continue;
-      const list = temposByMeasure.get(tm.measureIndex) ?? [];
-      list.push(tm);
-      temposByMeasure.set(tm.measureIndex, list);
+      pushMapArray(temposByMeasure, tm.measureIndex, tm);
     }
     for (const list of temposByMeasure.values()) {
       list.sort((a, b) => cmp(a.beatStart, b.beatStart));
@@ -763,9 +770,7 @@ export function buildPlaybackTimeline(
         const t0 = mapTimeSec(occIdx, hp.startBeat, toNumber(hp.startBeat));
         const t1 = mapTimeSec(endOccIdx, hp.endBeat, toNumber(hp.endBeat));
         if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0 + 1e-12) {
-          const list = hairpinsByStartOcc.get(occIdx) ?? [];
-          list.push({ hp, startOccIdx: occIdx, endOccIdx, t0, t1 });
-          hairpinsByStartOcc.set(occIdx, list);
+          pushMapArray(hairpinsByStartOcc, occIdx, { hp, startOccIdx: occIdx, endOccIdx, t0, t1 });
         }
       }
     }
@@ -781,32 +786,20 @@ export function buildPlaybackTimeline(
         prev &&
         prev.isHairpin === seg.isHairpin &&
         Math.abs(prev.t1 - seg.t0) <= 1e-9 &&
-        Math.abs(prev.v1 - seg.v0) <= 1e-9
+        Math.abs(prev.v1 - seg.v0) <= 1e-9 &&
+        ((!prev.isHairpin && !seg.isHairpin) ||
+          (Number.isFinite(prev.t1) &&
+            Number.isFinite(seg.t1) &&
+            Math.abs((prev.v1 - prev.v0) / (prev.t1 - prev.t0) - (seg.v1 - seg.v0) / (seg.t1 - seg.t0)) <= 1e-9))
       ) {
-        if (!prev.isHairpin && !seg.isHairpin) {
-          contourSegments[contourSegments.length - 1] = {
-            t0: prev.t0,
-            t1: seg.t1,
-            v0: prev.v0,
-            v1: seg.v1,
-            isHairpin: false,
-          };
-          return;
-        }
-        if (Number.isFinite(prev.t1) && Number.isFinite(seg.t1)) {
-          const prevSlope = (prev.v1 - prev.v0) / (prev.t1 - prev.t0);
-          const segSlope = (seg.v1 - seg.v0) / (seg.t1 - seg.t0);
-          if (Math.abs(prevSlope - segSlope) <= 1e-9) {
-            contourSegments[contourSegments.length - 1] = {
-              t0: prev.t0,
-              t1: seg.t1,
-              v0: prev.v0,
-              v1: seg.v1,
-              isHairpin: prev.isHairpin,
-            };
-            return;
-          }
-        }
+        contourSegments[contourSegments.length - 1] = {
+          t0: prev.t0,
+          t1: seg.t1,
+          v0: prev.v0,
+          v1: seg.v1,
+          isHairpin: prev.isHairpin,
+        };
+        return;
       }
       contourSegments.push(seg);
     };
@@ -831,15 +824,6 @@ export function buildPlaybackTimeline(
           }
           steadyVel = activeHp.v1;
           activeHp = null;
-          if (targetT > prevT + 1e-12) {
-            pushContourSegment({
-              t0: prevT,
-              t1: targetT,
-              v0: steadyVel,
-              v1: steadyVel,
-              isHairpin: false,
-            });
-          }
         } else {
           pushContourSegment({
             t0: prevT,
@@ -848,8 +832,11 @@ export function buildPlaybackTimeline(
             v1: evalActiveHp(activeHp, targetT),
             isHairpin: true,
           });
+          prevT = targetT;
+          return;
         }
-      } else {
+      }
+      if (targetT > prevT + 1e-12) {
         pushContourSegment({
           t0: prevT,
           t1: targetT,
@@ -1185,6 +1172,43 @@ export function buildPlaybackTimeline(
             ? Math.max(0.04, durationSec - rollIdx * arpeggioStepSec)
             : durationSec;
 
+        const emitSubdividedSlice = (
+          midi: number,
+          frequencyHz: number,
+          startSec: number,
+          durationSec: number,
+          isFirst: boolean,
+          steadyMult: number
+        ): void => {
+          const subVel = isFirst
+            ? velocity
+            : hasStaffHairpins
+              ? Math.min(
+                  1.0,
+                  sampleContourAt(contourSegments, startSec) *
+                    (entry.sustainVel !== undefined ? 1 : attackBoost)
+                )
+              : steadyMult;
+          const subContour = hasStaffHairpins
+            ? buildGainContour(contourSegments, startSec, startSec + durationSec)
+            : undefined;
+          rawAudioEvents.push({
+            eventId: ev.id,
+            staffId: staff.id,
+            voiceId,
+            midi,
+            frequencyHz,
+            startSec,
+            durationSec,
+            velocity: subVel,
+            ...(isFirst && entry.sustainVel !== undefined
+              ? { sustainVelocity: entry.sustainVel }
+              : {}),
+            ...(subContour ? { gainContour: subContour } : {}),
+            isGrace: false,
+          });
+        };
+
         if (ev.ornament && pitch === ornamentTargetPitch) {
           const slices = buildOrnamentSlices(
             ev.ornament.kind,
@@ -1194,38 +1218,17 @@ export function buildPlaybackTimeline(
             pitchDurSec,
             entry.beatSec
           );
+          const ornNonFirstVel = entry.sustainVel ?? velocity;
           for (let sIdx = 0; sIdx < slices.length; sIdx++) {
             const sl = slices[sIdx]!;
-            const subVel =
-              sIdx === 0
-                ? velocity
-                : hasStaffHairpins
-                  ? Math.min(
-                      1.0,
-                      sampleContourAt(contourSegments, sl.startSec) *
-                        (entry.sustainVel !== undefined ? 1 : attackBoost)
-                    )
-                  : entry.sustainVel !== undefined
-                    ? entry.sustainVel
-                    : velocity;
-            const subContour = hasStaffHairpins
-              ? buildGainContour(contourSegments, sl.startSec, sl.startSec + sl.durationSec)
-              : undefined;
-            rawAudioEvents.push({
-              eventId: ev.id,
-              staffId: staff.id,
-              voiceId,
-              midi: sl.midi,
-              frequencyHz: midiToFrequency(sl.midi),
-              startSec: sl.startSec,
-              durationSec: sl.durationSec,
-              velocity: subVel,
-              ...(sIdx === 0 && entry.sustainVel !== undefined
-                ? { sustainVelocity: entry.sustainVel }
-                : {}),
-              ...(subContour ? { gainContour: subContour } : {}),
-              isGrace: false,
-            });
+            emitSubdividedSlice(
+              sl.midi,
+              midiToFrequency(sl.midi),
+              sl.startSec,
+              sl.durationSec,
+              sIdx === 0,
+              ornNonFirstVel
+            );
           }
           continue;
         }
@@ -1241,57 +1244,26 @@ export function buildPlaybackTimeline(
           const sliceDur = Math.max(MIN_NOTE_DURATION_SEC, stepSec * 0.88);
           const freqHz = midiToFrequency(pitch.midi);
           for (let k = 0; k < sliceCount; k++) {
-            const sliceStart = pitchStartSec + k * stepSec;
-            const subVel =
-              k === 0
-                ? velocity
-                : hasStaffHairpins
-                  ? Math.min(
-                      1.0,
-                      sampleContourAt(contourSegments, sliceStart) *
-                        (entry.sustainVel !== undefined ? 1 : attackBoost)
-                    )
-                  : velocity * 0.88;
-            const subContour = hasStaffHairpins
-              ? buildGainContour(contourSegments, sliceStart, sliceStart + sliceDur)
-              : undefined;
-            rawAudioEvents.push({
-              eventId: ev.id,
-              staffId: staff.id,
-              voiceId,
-              midi: pitch.midi,
-              frequencyHz: freqHz,
-              startSec: sliceStart,
-              durationSec: sliceDur,
-              velocity: subVel,
-              ...(k === 0 && entry.sustainVel !== undefined
-                ? { sustainVelocity: entry.sustainVel }
-                : {}),
-              ...(subContour ? { gainContour: subContour } : {}),
-              isGrace: false,
-            });
+            emitSubdividedSlice(
+              pitch.midi,
+              freqHz,
+              pitchStartSec + k * stepSec,
+              sliceDur,
+              k === 0,
+              velocity * 0.88
+            );
           }
           continue;
         }
 
-        const gainContour = hasStaffHairpins
-          ? buildGainContour(contourSegments, pitchStartSec, pitchStartSec + pitchDurSec)
-          : undefined;
-
-        const baseEvent: AudioNoteEvent = {
-          eventId: ev.id,
-          staffId: staff.id,
-          voiceId,
-          midi: pitch.midi,
-          frequencyHz: midiToFrequency(pitch.midi),
-          startSec: pitchStartSec,
-          durationSec: pitchDurSec,
-          velocity,
-          ...(entry.sustainVel !== undefined ? { sustainVelocity: entry.sustainVel } : {}),
-          ...(gainContour ? { gainContour } : {}),
-          isGrace: false,
-        };
-        rawAudioEvents.push(baseEvent);
+        emitSubdividedSlice(
+          pitch.midi,
+          midiToFrequency(pitch.midi),
+          pitchStartSec,
+          pitchDurSec,
+          true,
+          velocity
+        );
       }
 
       if (ev.notes.length > 0 && visMinStart < visMaxEnd) {
@@ -1309,9 +1281,7 @@ export function buildPlaybackTimeline(
     if (staff.pedals && staff.pedals.length > 0) {
       const pedalsByMeasure = new Map<number, PedalMarkIR[]>();
       for (const pd of staff.pedals) {
-        const list = pedalsByMeasure.get(pd.measureIndex) ?? [];
-        list.push(pd);
-        pedalsByMeasure.set(pd.measureIndex, list);
+        pushMapArray(pedalsByMeasure, pd.measureIndex, pd);
       }
       for (const list of pedalsByMeasure.values()) {
         list.sort((a, b) => cmp(a.beatStart, b.beatStart));
@@ -1319,34 +1289,30 @@ export function buildPlaybackTimeline(
 
       const intervals: PedalInterval[] = [];
       let pedalDownStart: number | null = null;
+      const closePedal = (upSec: number): void => {
+        if (pedalDownStart !== null && upSec > pedalDownStart + 1e-12) {
+          intervals.push({ downSec: pedalDownStart, upSec });
+        }
+        pedalDownStart = null;
+      };
       for (let occIdx = 0; occIdx < steps.length; occIdx++) {
         const step = steps[occIdx]!;
         if (step.restoreOnEntry) {
-          if (pedalDownStart !== null && occStartSec[occIdx]! > pedalDownStart + 1e-12) {
-            intervals.push({ downSec: pedalDownStart, upSec: occStartSec[occIdx]! });
-          }
-          pedalDownStart = null;
+          closePedal(occStartSec[occIdx]!);
         }
         const mPedals = pedalsByMeasure.get(step.mIdx);
         if (!mPedals) continue;
         for (const mark of mPedals) {
           const onsetSec = mapTimeSec(occIdx, mark.beatStart, toNumber(mark.beatStart));
           if (mark.kind === 'on') {
-            if (pedalDownStart !== null && onsetSec > pedalDownStart + 1e-12) {
-              intervals.push({ downSec: pedalDownStart, upSec: onsetSec });
-            }
+            closePedal(onsetSec);
             pedalDownStart = onsetSec;
-          } else if (pedalDownStart !== null) {
-            if (onsetSec > pedalDownStart + 1e-12) {
-              intervals.push({ downSec: pedalDownStart, upSec: onsetSec });
-            }
-            pedalDownStart = null;
+          } else {
+            closePedal(onsetSec);
           }
         }
       }
-      if (pedalDownStart !== null && tCursor > pedalDownStart + 1e-12) {
-        intervals.push({ downSec: pedalDownStart, upSec: tCursor });
-      }
+      closePedal(tCursor);
       if (intervals.length > 0) {
         pedalIntervalsByStaff.set(staff.id, intervals);
       }
@@ -1362,12 +1328,7 @@ export function buildPlaybackTimeline(
     const onsetsByKey = new Map<string, number[]>();
     for (const ev of rawAudioEvents) {
       const key = isGrandStaff ? String(ev.midi) : `${ev.staffId}:${ev.midi}`;
-      let arr = onsetsByKey.get(key);
-      if (!arr) {
-        arr = [];
-        onsetsByKey.set(key, arr);
-      }
-      arr.push(ev.startSec);
+      pushMapArray(onsetsByKey, key, ev.startSec);
     }
     for (const arr of onsetsByKey.values()) {
       arr.sort((a, b) => a - b);

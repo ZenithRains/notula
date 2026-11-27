@@ -396,3 +396,16 @@ Cycle 15 聚焦跨系统复调混合朝向圆滑线精细避让（`SLUR-05`）�
    - `spec/smufl-mvp-metrics.json`（`glyphCount = 117`）锁定居于 `(0, 0)` 原点的 `tremolo1`（`U+E220`）、`tremolo2`（`U+E221`）与 `tremolo3`（`U+E222`）；独立音符按需延长 `unBeamedStem` 并同步平移 `unBeamedFlag`，全音符越过外侧加线 `wholeNoteGap = 0.55 sp`，成杠组提升 `minStemSpan >= 3.0 + maxTrem * 0.55` 并于 `headOuterY` 与 `beamInnerY` 间居中；产出 `.notula-tremolo`（带 `data-event-id`、`@hl` 着色与 Standalone `<path>` 矢量导出）。
 3. **快速分拍试听、渐强包络追踪与 `MAX_TREMOLO_SLICES = 64` 上限（`AUD-12`）**：
    - `buildPlaybackTimeline` 对携带 `entry.ev.tremolo ?? curEntry.ev.tremolo` 的非装饰音发声音高按 `subSec = entry.beatSec * (4 / tremDiv)` 切分为 `sliceCount ∈ [2, 64]` 枚等距击弦切片（`sliceDur = max(MIN_NOTE_DURATION_SEC, stepSec * 0.88)`），非 hairpin 段施以 `0.88` 轻柔反弹、hairpin 段按真实 `sliceStart` 采样力度与 `gainContour` 切片，并严格维持 `visualSpans` 与 `dist-lib/audio.js` 静默闭包隔离不变。
+
+---
+
+## 23. Cycle 16 收敛不变量
+
+Cycle 16 聚焦 `Micro-Inline` 乐理符号与和弦扩展（`MICRO-02` / `EMB-04`），核心闭环不变量如下：
+
+1. **零参数词法隔离与有界化（`EMB-04`）**：
+   - `tokenizeMicro` 仅对 `ARG_COMMANDS = {'note', 'rest', 'rn', 'fig', 'clef', 'time'}` 消费紧随参数；`\fermata`、`\trill`、`\prall`、`\mordent`、`\turn`、`\breathe`、`\caesura` 与 `\ppp`..`\fff`/`\sfz`/`\fp` 不吞并后续 token，并维持 `MAX_MICRO_TOKENS = 64` 上限。
+2. **流行和弦 / 斜线低音与散文防误触（`EMB-04`）**：
+   - 严格区分有效和弦/斜线低音（`F#m7`、`Bbmaj7/D`、`Abm7b5`、`C#dim7`、`G7#11`、`Eb7/G`）与英文散文单词（`And`、`Be`、`For`、`Go`、`Flat` 等绝不产生误拆字形）；变化延伸音标记 `/(##|x|#|bb|b)(?=\d)/g` 统一渲染为上标 SMuFL 变音字形。
+3. **行内谱号、不重叠拍号、表达式记号与 `.notula-breath-mark` 对齐（`EMB-04`）**：
+   - 行内 `\clef`、`\time C|C|N/M`（`scale = 0.55`, `y_num = 1.66 sp`, `y_den = 0.34 sp` 保证全数字组合 `numBottom - denTop > 0.08 sp`）、力度、装饰音、延长音与呼吸/顿音均通过 `Object.hasOwn` 映射并同时支持 Font 与 Standalone `<path>` 导出，输出 CSS 类名（含 `.notula-breath-mark`）与 `src/svg/emitter.ts` 完全一致且默认 `heightEm ∈ [1.2, 1.45]`。
