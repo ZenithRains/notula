@@ -1,4 +1,4 @@
-import type { BaseDurationDen } from '../dsl/ast.js';
+import type { BaseDurationDen, ClefName } from '../dsl/ast.js';
 import type { ScaleDegreeIR } from '../ir/types.js';
 import {
   buildFiguredBassStack,
@@ -9,6 +9,7 @@ import {
   tempoNoteGlyphForUnit,
 } from '../layout/annotations.js';
 import { DYNAMIC_GLYPH_MAP, ORNAMENT_GLYPH_MAP } from '../layout/articulations.js';
+import { CLEF_SPECS } from '../layout/staff.js';
 import {
   makeGlyphBox,
   shiftItemX,
@@ -61,13 +62,6 @@ type MicroToken =
   | { readonly kind: 'word'; readonly text: string };
 
 const ARG_COMMANDS = new Set(['note', 'rest', 'rn', 'fig', 'clef', 'time', 'deg']);
-
-const CLEF_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
-  treble: 'gClef',
-  bass: 'fClef',
-  alto: 'cClef',
-  tenor: 'cClef',
-};
 
 const BREATH_GLYPH_MAP: Readonly<Record<string, { readonly glyph: SmuflGlyphName; readonly scale: number; readonly y: number }>> = {
   breathe: { glyph: 'breathMarkComma', scale: 1.35, y: 0.55 },
@@ -290,7 +284,9 @@ function compileMicroCore(
       }
 
       if (tok.name === 'clef') {
-        const gName = mapLookup(CLEF_GLYPH_MAP, tok.arg);
+        const gName = Object.hasOwn(CLEF_SPECS, tok.arg)
+          ? CLEF_SPECS[tok.arg as ClefName].glyphName
+          : null;
         if (gName) {
           const gm = metrics.glyphs[gName];
           const sc = 2.35 / Math.max(0.1, gm.height);

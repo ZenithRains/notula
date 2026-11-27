@@ -16,9 +16,13 @@ const BRAVURA_WOFF2_URL =
   'https://raw.githubusercontent.com/steinbergmedia/bravura/master/redist/woff/Bravura.woff2';
 
 const MVP_GLYPHS = [
-  // Clefs (3)
+  // Clefs (7)
   'gClef',
+  'gClef8vb',
+  'gClef8va',
   'fClef',
+  'fClef8vb',
+  'fClef8va',
   'cClef',
   // Noteheads (3)
   'noteheadWhole',
@@ -308,8 +312,8 @@ export const BRAVURA_METRICS: SmuflMetrics = {
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 117) {
-    throw new Error(`Expected 117 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 121) {
+    throw new Error(`Expected 121 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

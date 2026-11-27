@@ -456,3 +456,22 @@
 - **Codex 对抗审查与修复闭环（`task-6552` 规划辩论 + `task-6759` 差异审查）**：针对 `task-6759` 指出的 7 项隐患（紧凑模式陡斜短倚音弧裁剪、跨度过大或宿主变音号清障、复调下方音级与罗马数字重叠、`SIMPLE_STMT_MAP` 原型键安全、`Micro-Inline` 未闭合参数、奏法障碍 24 vs 32 段采样偏移及连音诊断消息）逐项修复并补充回归单测，全部通过。
 - **全门禁与包体实测（最终编辑后全量绿灯）**：`npm run typecheck && npm run build && npm run build:lib && npm run build:obsidian && npm test` 全通过（**31 文件 / 272 tests passing**，`spec/` `103` 条主章节 Rule ID 0 重复）；`dist-lib` 闭包实测（较 Cycle 18 在新增双特性下仍全面受控）：`Audio` `94,438 B`（`34,244 B` gz `<= 35,840 B`）、`Integrations` `269,227 B`（`97,048 B` gz `<= 97,280 B`）、`Main (index)` `295,124 B`（`106,980 B` gz `<= 107,520 B`）、`All JS` `295,342 B`（`107,164 B` gz `<= 112,640 B`），`dist-obsidian/main.js` `288,120 B`，零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，`c1a0413a`）**：核验 `Bravura 1.482 (117 glyphs)`、Preset 8（短语+短倚音共 2 条 `.notula-slur` `0` 碰撞）、Preset 16（2 条短倚音自动圆滑线精准避让斜线与 `fis'4` 升号）、Preset 26（`Wrap 52 sp` 2 系统，13 枚 `polygon.notula-degreeCaret` + 3 条 `.notula-slur` + 13 枚 `.notula-romanRoot` `0` 重叠且 `0 issues`，Font 与 Standalone Paths 双模 + `#proseShowcase` `\deg{3}`/`\deg{#4}`/`\deg{b6}` 正常），截图存档于 `browser_evidence/c1a0413a-0e4f-4b1d-b555-12abaa32df3e/final_step_16.png`，Vite 守护进程已关闭。
+
+---
+
+## Cycle 20 — 2026-11-27 19:16 CST (Sprint 2: 八度移调谱号 `CLEF-04` [121 字形] + Terser 开发压缩通道 + 响应式 Preset 栏 & Preset 27)
+
+- **Cycle 20 焦点（Antigravity × Codex 共识）**：
+  1. **`CLEF-04` 八度移调谱号（Octave-Transposing Clefs）**：补齐现代合唱男高音（`treble_8` / `gClef8vb`）、高音笛/短笛高八度（`treble^8` / `gClef8va`）、低音提琴/低音吉他低八度（`bass_8` / `fClef8vb`）与高八度低音谱号（`bass^8` / `fClef8va`），让 `diatonicToStaffStep` 一次合成谱号八度偏移并与 `\ottava` 和谐叠加、复用基底谱号调号与还原记号模板，同时零重复打通 `Micro-Inline`（`\clef{treble_8}` 等）与 Web Audio 发音音高。
+  2. **构建净空扩容与窄屏可用性修复**：在 `devDependencies` 引入 `terser` 作为 `vite.lib.config.ts` 的后置结构压缩通道（chained sourceMap 保留 `../src/` 映射、`runtime dependencies` 仍为 `[]`），为 `121` 个官方 SMuFL 字形与后续 Sprint 2 特性腾出体积预算；同步修复 `1280×800` 笔记本视口下 `.presets-bar` 换行挤压预览区的布局问题，改为单行横向滚动并在切换预设时原地切换 `.active`。
+- **核心改动**：
+  - 官方 SMuFL 提取（`scripts/extract-smufl-metrics.mjs`）：新增 `gClef8vb`、`gClef8va`、`fClef8vb`、`fClef8va`，执行 `npm run metrics:extract` 更新 `spec/smufl-mvp-metrics.json`、`src/metrics/bravura-metrics.ts` 与 `src/metrics/bravura-glyph-paths.ts` 至 **`121` glyphs**（`Bravura 1.482`，`max BBox error = 0.0000 sp`）。
+  - DSL & 排版 / 微内联（`src/dsl/ast.ts`, `src/dsl/parser.ts`, `src/layout/staff.ts`, `src/micro/micro.ts`）：支持无空格邻接 `_`/`^`+整数后缀及引号写法（非合法后缀如 `alto_8`、`treble_15`、`treble_ 8` 报 `PARSE_UNKNOWN_CLEF`，同时不误伤音符后缀 `^3`/`^\deg`）；`CLEF_SPECS` 统一承载 `baseClef` 与 `refDiatonicPitch`（25/39/17/31），消除 `micro.ts` 中重复的 `CLEF_GLYPH_MAP`；同步更新 `spec/01`、`spec/02`、`spec/10` 与 `spec/REVIEW_CHECKLIST.md`。
+  - Terser 构建通道与 Playground 27（`package.json`, `vite.lib.config.ts`, `playground/style.css`, `playground/main.ts`, `README.md`, `ROADMAP.md`）：`notula-terser-compress` 串联 `notula-es-minify`；`@media (max-height: 920px), (max-width: 1360px)` 启用 `.presets-bar` 单行横向滚动，`initPresets()` + `syncActivePreset()` 保留滚动状态；新增 **Preset 27 (`27. Octave Clefs (Tenor treble_8 & Bass_8)`)** 与 `#proseShowcase` 中的 `\clef{treble_8}`。
+- **全门禁实测验证（最终编辑后）**：
+  - `npm run typecheck && npm run build && npm run build:lib && npm run build:obsidian && npm test` 全部通过：**`32/32` 测试文件、`279/279` 单测全绿**（含新增 `tests/octave-clefs.test.ts` 与扩展的 `dsl-ir` / `embedding-modes` / `audio-timeline` / `standalone-svg` 测试）；`spec/*.md` 唯一主规则 ID **`104`** 条无重复。
+  - `dist-lib` 闭包体积（Terser + esbuild）：`audio: 34,301 B gz`（<= 35,840 B）、`integrations: 96,797 B gz`（<= 97,280 B）、`index: 106,671 B gz`（<= 107,520 B）、`all JS: 106,858 B gz`（<= 112,640 B），`sourcemaps with ../src/: 3 / 5`，`runtime deps: []`；`dist-obsidian/main.js: 293,399 B`、`manifest.json: 298 B`、`styles.css: 1,884 B`。
+- **Codex Diff 对抗式审查**：核心源码/SMuFL/Sourcemap/音频与字体度量零缺陷；仅记录 1 项次要 UX 观察（`playground/main.ts:539` 点击右侧部分露出的 Preset 27 时 `scrollIntoView({ inline: 'nearest' })` 会将按钮完整拉入视口，使 `scrollLeft` 由 `5299` 微调至 `5472` 并保持焦点与可视性，符合预期）。
+- **真机浏览器实拍（`http://localhost:5179`，`233bb541`）**：
+  - `1280×800`：`.presets-bar` 高 `41 px` 单行横向滚动（27 枚按钮同处一行），滚至右侧点击 Preset 27 不归零滚动位置，`#dslInput`（`435.5 px`）与 `#previewStage`（`253.59 px`）空间充裕，`0` 控制台错误。
+  - `1440×1200`：核验 `Bravura 1.482 (121 glyphs)`、Preset 27（`Wrap 52 sp` 2 系统，`0 issues`、`gClef8vb` / `gClef8va` / `fClef8vb` 清晰无碰撞；Standalone Paths 模式 `0` `text.notula-glyph`、`44` `<path data-glyph>`；`#proseShowcase` 15 枚 `svg.notula-micro` 含 `\clef{treble_8}` 基线自然），截图存档于 `browser_evidence/233bb541-ef52-4035-8057-f9900d613b49/final_step_12.png`，Vite 守护进程已关闭。

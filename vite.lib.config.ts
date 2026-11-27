@@ -1,11 +1,27 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { minify as terserMinify } from 'terser';
 import { defineConfig, transformWithEsbuild } from 'vite';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   plugins: [
+    {
+      name: 'notula-terser-compress',
+      enforce: 'post',
+      async renderChunk(code) {
+        const out = await terserMinify(code, {
+          module: true,
+          ecma: 2020,
+          compress: { passes: 1 },
+          mangle: false,
+          format: { comments: false },
+          sourceMap: true,
+        });
+        return out.code !== undefined ? { code: out.code, map: out.map ?? null } : null;
+      },
+    },
     {
       name: 'notula-es-minify',
       enforce: 'post',

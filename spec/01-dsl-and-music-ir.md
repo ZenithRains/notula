@@ -37,7 +37,11 @@ Statement     := ClefCmd
                | BeamOpen
                | BeamClose ;
 
-ClefCmd       := "\clef" ( "treble" | "bass" | "alto" | "tenor" | StringLit ) ;
+ClefCmd       := "\clef" ( ClefIdent | StringLit ) ;
+ClefIdent     := "treble" ( ( "_" | "^" ) "8" )?
+               | "bass"   ( ( "_" | "^" ) "8" )?
+               | "alto"
+               | "tenor" ;
 KeyCmd        := "\key" PitchName ( "\major" | "\minor" ) ;
 TimeCmd       := "\time" ( PositiveInt "/" PowerOfTwo | "C" "|" | "C" ) ;
 PartialCmd    := "\partial" Duration ;
@@ -67,6 +71,7 @@ BeamClose     := "]" ;
   - 省略 `\time` 时默认为 `4/4`（或隐式自由拍；若无 `\time` 且出现 `|`，按 4/4 处理或关闭拍数错误校验并在配置中可控）。
   - 音高省略八度符号时表示 **octave 3**（即 LilyPond 绝对音高：`c` = C3、`c'` = C4 中央 C、`c''` = C5、`c,` = C2）。
 - **报错定位不变量**：每个 AST 节点携带 `{ start: { line, column, offset }, end: { line, column, offset } }`；语法错误（如无效时值 `c'3`、未闭合 `<c' e'`、未配对 `[` `]`）必须报错且不崩溃。
+- **八度谱号邻接词素拼接规则（`CLEF-04`）**：`\clef` 后接未加引号的标识符 `arg`（如 `treble`、`bass`）时，**仅当**紧随其后的 token 为 `_` 或 `^` 且零空白严格邻接（`op.span.start.offset === arg.span.end.offset`）时才消费该符号；若再紧邻零空白整数 `numTok`（`numTok.span.start.offset === op.span.end.offset`）则拼接为 `arg + ('_' | '^') + numTok.raw`，否则将 `arg + ('_' | '^')` 整体送入合法谱号校验以触发 `PARSE_UNKNOWN_CLEF`（从而拒绝 `alto_8`、`treble_15`、`treble_` 等非法记法）；若 `_` 或 `^` 与谱号名之间存在空白，则保持未消费状态交由后续语法处理，且绝不干扰音符后缀（如 `c'4^3`、`c'4_3`、`c'4^\deg "3"`）。引号形式 `\clef "treble_8"` 等亦校验同一 8 种合法谱号集合 `{treble, treble_8, treble^8, bass, bass_8, bass^8, alto, tenor}`。
 
 ### `DSL-03` 手动符杠 `[` `]` 的后置括号约定 `[STANDARD]`
 - **出处**：LilyPond 风格后缀附着语法。

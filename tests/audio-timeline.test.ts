@@ -2370,4 +2370,39 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       { eventId: 'ev-3', startSec: 2.0, endSec: 4.0, staffId: 's1', voiceId: 'v1', isGrace: false },
     ]);
   });
+
+  it('preserves MIDI, frequency, and partial chord ties (<c~ e g>2) across octave clef changes (CLEF-04)', () => {
+    const baseIr = analyze(parse('\\clef treble \\time 4/4 c4 e4 g4 c\'4 |.'));
+    const baseTl = buildPlaybackTimeline(baseIr, { bpm: 120 });
+
+    for (const clef of ['treble_8', 'treble^8', 'bass', 'bass_8', 'bass^8', 'alto', 'tenor'] as const) {
+      const tl = buildPlaybackTimeline(
+        analyze(parse(`\\clef ${clef} \\time 4/4 c4 e4 g4 c'4 |.`)),
+        { bpm: 120 },
+      );
+      expect(tl.events.map((e) => [e.midi, e.frequencyHz, e.startSec, e.durationSec])).toEqual(
+        baseTl.events.map((e) => [e.midi, e.frequencyHz, e.startSec, e.durationSec]),
+      );
+    }
+
+    // Partial chord tie <c~ e g>2 across barline & octave clef change (treble_8 -> bass_8)
+    const crossClefIr = analyze(
+      parse('\\clef treble_8 \\time 2/4 <c~ e g>2 | \\clef bass_8 <c f a>2 |.'),
+    );
+    expect(crossClefIr.diagnostics).toHaveLength(0);
+    const tl = buildPlaybackTimeline(crossClefIr, { bpm: 120 });
+    expect(tl.events).toHaveLength(5);
+    const cSustained = tl.events.find((e) => e.midi === 48)!;
+    expect(cSustained.startSec).toBeCloseTo(0, 9);
+    expect(cSustained.durationSec).toBeCloseTo(2.0, 9);
+    expect(cSustained.frequencyHz).toBeCloseTo(midiToFrequency(48), 6);
+    const eNote = tl.events.find((e) => e.midi === 52)!;
+    const gNote = tl.events.find((e) => e.midi === 55)!;
+    const fNote = tl.events.find((e) => e.midi === 53)!;
+    const aNote = tl.events.find((e) => e.midi === 57)!;
+    expect(eNote.durationSec).toBeCloseTo(1.0, 9);
+    expect(gNote.durationSec).toBeCloseTo(1.0, 9);
+    expect(fNote.startSec).toBeCloseTo(1.0, 9);
+    expect(aNote.startSec).toBeCloseTo(1.0, 9);
+  });
 });

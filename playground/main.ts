@@ -408,6 +408,25 @@ c''4^\\deg "1"_"I" a'4^\\deg "6"_"vi" f'4^\\deg "4"_"IV" <d' g' b'>4_\\deg "5"_"
 \\acciaccatura { d''8 } c''1^\\deg "1"_"I" |.
 `,
   },
+  {
+    label: '27. Octave Clefs (Tenor treble_8 & Bass_8)',
+    wrapWidth: 52,
+    code: `% Modern choral Tenor (treble_8) & Double Bass (bass_8) Grand Staff (CLEF-04)
+\\grandStaff {
+  \\staff {
+    \\clef treble_8 \\key d \\major \\time 4/4
+    \\tempo "Andante cantabile" 4 = 84
+    a4 b8( cis'8) d'4 a4 | \\clef treble^8 g''4( a''8 b''8) a''2 |
+    \\clef treble_8 b4 a8( g8) fis4 e4 | d1 |.
+  }
+  \\staff {
+    \\clef bass_8 \\key d \\major \\time 4/4
+    d,2_"I" g,2_"IV" | d,2_"I^6" a,2_"V" |
+    b,4_"vi" e,4_"ii^6" a,2_"V^7" | d,1_"I" |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
@@ -474,7 +493,8 @@ function renderProseShowcase(): void {
   const dottedQ = renderToString('\\note 4.', { mode: 'micro', standalone });
   const rnDom = renderToString('\\rn "V^6_5/V"', { mode: 'micro', standalone });
   const figBass = renderToString('\\fig "#6/4/3"', { mode: 'micro', standalone });
-  const altoClef = renderToString('\\clef alto', { mode: 'micro', standalone });
+  const altoClef = renderToString('\\clef{alto}', { mode: 'micro', standalone });
+  const tenorOctClef = renderToString('\\clef{treble_8}', { mode: 'micro', standalone });
   const time68 = renderToString('\\time 6/8', { mode: 'micro', standalone });
   const chordFsm7 = renderToString('F#m7', { mode: 'micro', standalone });
   const chordBbmaj7D = renderToString('Bbmaj7/D', { mode: 'micro', standalone });
@@ -504,17 +524,30 @@ function renderProseShowcase(): void {
       In Harmonic Analysis, a compact Cmaj7 chord <span class="notula-compact">${compactChord}</span> or a 4-note turning motif <span class="notula-compact">${compactMotif}</span> embeds inline with automatic time-signature omission and tight margins.
     </p>
     <p>
-      In Lead-Sheet &amp; Theory Notes, inline clefs <span class="notula-micro">${altoClef}</span>, compound meters <span class="notula-micro">${time68}</span>, chord symbols <span class="notula-micro">${chordFsm7}</span> → <span class="notula-micro">${chordBbmaj7D}</span>, scale degrees <span class="notula-micro">${deg3}</span> / <span class="notula-micro">${degSharp4}</span> / <span class="notula-micro">${degFlat6}</span>, dynamics <span class="notula-micro">${dynMf}</span>, and phrasing marks <span class="notula-micro">${fermata}</span> flow smoothly inside prose.
+      In Lead-Sheet &amp; Theory Notes, inline clefs <span class="notula-micro">${altoClef}</span> / <span class="notula-micro">${tenorOctClef}</span>, compound meters <span class="notula-micro">${time68}</span>, chord symbols <span class="notula-micro">${chordFsm7}</span> → <span class="notula-micro">${chordBbmaj7D}</span>, scale degrees <span class="notula-micro">${deg3}</span> / <span class="notula-micro">${degSharp4}</span> / <span class="notula-micro">${degFlat6}</span>, dynamics <span class="notula-micro">${dynMf}</span>, and phrasing marks <span class="notula-micro">${fermata}</span> flow smoothly inside prose.
     </p>
   `;
 }
 
-function renderPresets(): void {
+const presetButtons: HTMLButtonElement[] = [];
+
+function syncActivePreset(): void {
+  presetButtons.forEach((btn, idx) => {
+    const isActive = idx === activePresetIndex;
+    btn.classList.toggle('active', isActive);
+    if (isActive) {
+      btn.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  });
+}
+
+function initPresets(): void {
   presetsBar.innerHTML = '';
+  presetButtons.length = 0;
   PRESETS.forEach((preset, idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `preset-btn${idx === activePresetIndex ? ' active' : ''}`;
+    btn.className = 'preset-btn';
     btn.textContent = preset.label;
     btn.addEventListener('click', () => {
       activePresetIndex = idx;
@@ -534,11 +567,13 @@ function renderPresets(): void {
         maxWidthInput.disabled = true;
       }
       bpmInput.value = '';
-      renderPresets();
+      syncActivePreset();
       updateScore();
     });
+    presetButtons.push(btn);
     presetsBar.appendChild(btn);
   });
+  syncActivePreset();
 }
 
 function updateScore(): void {
@@ -600,7 +635,7 @@ function updateScore(): void {
 }
 
 dslInput.value = PRESETS[0]!.code;
-renderPresets();
+initPresets();
 renderProseShowcase();
 updateScore();
 
@@ -618,7 +653,7 @@ modeSelect.addEventListener('change', () => {
 });
 dslInput.addEventListener('input', () => {
   activePresetIndex = -1;
-  renderPresets();
+  syncActivePreset();
   updateScore();
 });
 debugToggle.addEventListener('change', updateScore);

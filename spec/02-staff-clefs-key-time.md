@@ -31,6 +31,34 @@
 - **可测不变量（Invariants）**：
   - 高音谱号下 `c'` 恒为 `staffStep = -6`；低音谱号下 `c'` 恒为 `staffStep = +6`；中音谱号下 `c'` 恒为 `staffStep = 0`。
 
+### `CLEF-04` 八度移调谱号（Octave-Transposing Clefs: `treble_8` / `treble^8` / `bass_8` / `bass^8`）`[VERIFIED-SMUFL]` / `[STANDARD]`
+- **出处**：Gould *Behind Bars* p. 7–9、`spec/smufl-mvp-metrics.json`（`Bravura 1.482`）、`src/layout/staff.ts`、`src/dsl/parser.ts`、`src/micro/micro.ts`。
+- **Verified SMuFL 度量真值表 `[VERIFIED-SMUFL]`**：
+
+| DSL 命令 | SMuFL 字形 | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) | `advanceWidth` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `\clef treble_8` | `gClef8vb` | `U+E052` | `[0, -3.512]` | `[2.684, 4.392]` | `2.684` | `7.904` | `2.656` |
+| `\clef treble^8` | `gClef8va` | `U+E053` | `[0, -2.632]` | `[2.684, 5.28]` | `2.684` | `7.912` | `2.684` |
+| `\clef bass_8` | `fClef8vb` | `U+E064` | `[-0.02, -2.976]` | `[2.736, 1.048]` | `2.756` | `4.024` | `2.736` |
+| `\clef bass^8` | `fClef8va` | `U+E065` | `[-0.02, -2.54]` | `[2.736, 1.98]` | `2.756` | `4.52` | `2.736` |
+
+- **定义与谱表定位（`CLEF_SPECS` `[STANDARD]`）**：
+
+| `ClefName` | `glyphName` | `baseClef` | `refStaffStep` | 放置 `y` (`sp`) | `refDiatonicPitch` | 参考真实音高 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `treble_8` | `gClef8vb` | `treble` | `-2`（第 2 线） | `-1.0` | `25` | G3 (`g`) |
+| `treble^8` | `gClef8va` | `treble` | `-2`（第 2 线） | `-1.0` | `39` | G5 (`g''`) |
+| `bass_8` | `fClef8vb` | `bass` | `+2`（第 4 线） | `+1.0` | `17` | F2 (`f,`) |
+| `bass^8` | `fClef8va` | `bass` | `+2`（第 4 线） | `+1.0` | `31` | F4 (`f'`) |
+
+  1. **视觉谱表步长与 `\ottava` 叠加**：`diatonicToStaffStep(diatonicPitch - 7 * (ottavaShift ?? 0), clef)` 统一按 `refStaffStep + (visualDiatonic - refDiatonicPitch)` 计算；`treble_8` 记高八度（`c'` 位于第 3 间 `staffStep = +1`），`treble^8` 记低八度（`c'''` 位于第 3 间 `staffStep = +1`），`bass_8` 记高八度（`c,` 位于第 2 间 `staffStep = -1`），`bass^8` 记低八度（`c'` 位于第 2 间 `staffStep = -1`）。单音、和弦、倚音、符杠斜率、行内换谱号、折行系统首部提示谱号及 `\grandStaff` 同步前导区均直接复用 `CLEF_SPECS[clef]`。
+  2. **调号模板继承**：`buildKeySignatureGlyphSequence` 通过 `CLEF_SPECS[clef].baseClef` 索引 `KEY_SHARP_STEPS` / `KEY_FLAT_STEPS`，保证 `treble_8`/`treble^8` 调号及取消还原记号与 `treble` 完全一致，`bass_8`/`bass^8` 与 `bass` 完全一致。
+  3. **真实发声不变性**：谱号仅决定记谱视觉位置；`buildPlaybackTimeline` 严格按 `PitchIR` 的真实绝对音高计算 MIDI 与频率（如 `\clef treble_8 c'4` 与 `\clef treble c'4` 均发 `MIDI 60` / `261.63 Hz`），跨谱号变换的延音线与和弦部分延音正常合并。
+- **可测不变量（Invariants）**：
+  - `treble_8` 下 `c'` 恒为 `staffStep = +1`（`y = +0.5 sp`）、`treble^8` 下 `c'''` 恒为 `staffStep = +1`、`bass_8` 下 `c,` 恒为 `staffStep = -1`（`y = -0.5 sp`）、`bass^8` 下 `c'` 恒为 `staffStep = -1`。
+  - `\clef treble_8 \ottava 1 c''4` 的视觉 `staffStep = +1`（等效视觉升 8vb + ottava 降 8va = 原高音谱号书写位置）。
+  - 8 种谱号下 7 升/7 降及取消调号序列的 `staffStep` 严格等于各自 `baseClef` 的 `KEY_SHARP_STEPS` / `KEY_FLAT_STEPS`。
+
 ---
 
 ## 2. 调号（Key Signatures）

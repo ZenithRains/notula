@@ -39,7 +39,16 @@ export const MAX_OCTAVE_MARKS = 6;
 
 const VALID_BASE_DENS = new Set([1, 2, 4, 8, 16, 32]);
 const VALID_TIME_DENS = new Set([1, 2, 4, 8, 16, 32, 64]);
-const VALID_CLEFS = new Set<ClefName>(['treble', 'bass', 'alto', 'tenor']);
+const VALID_CLEFS = new Set<ClefName>([
+  'treble',
+  'treble_8',
+  'treble^8',
+  'bass',
+  'bass_8',
+  'bass^8',
+  'alto',
+  'tenor',
+]);
 const VALID_BARLINES = new Set<BarlineKind>(['|', '||', '|.', '|:', ':|', ':|:']);
 const STEADY_DYNAMICS = new Set<DynamicKind>(['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff']);
 const ALL_DYNAMICS = new Set<DynamicKind>([...STEADY_DYNAMICS, 'sfz', 'fp']);
@@ -621,15 +630,33 @@ export function parse(source: string): AstDocument {
       case 'clef': {
         const arg = peek();
         if (arg.type === 'ident' || arg.type === 'string') {
-          const val = (next() as Extract<Token, { type: 'ident' | 'string' }>).value;
+          next();
+          let val = arg.value;
+          let endSpan = arg.span;
+          if (arg.type === 'ident') {
+            const op = peek();
+            if ((op.type === 'underscore' || op.type === 'caret') && op.span.start.offset === endSpan.end.offset) {
+              next();
+              endSpan = op.span;
+              const opCh = op.type === 'underscore' ? '_' : '^';
+              const numTok = peek();
+              if (numTok.type === 'int' && numTok.span.start.offset === endSpan.end.offset) {
+                next();
+                val += opCh + numTok.raw;
+                endSpan = numTok.span;
+              } else {
+                val += opCh;
+              }
+            }
+          }
           if (VALID_CLEFS.has(val as ClefName)) {
             out.push({
               kind: 'clef',
               clef: val as ClefName,
-              span: mergeSpan(cmd.span, arg.span),
+              span: mergeSpan(cmd.span, endSpan),
             });
           } else {
-            err('PARSE_UNKNOWN_CLEF', `Unknown clef "${val}"`, arg.span);
+            err('PARSE_UNKNOWN_CLEF', `Unknown clef "${val}"`, mergeSpan(arg.span, endSpan));
           }
         } else {
           err('PARSE_EXPECTED_CLEF', 'Expected clef', cmd.span);

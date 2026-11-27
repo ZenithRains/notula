@@ -18,7 +18,15 @@ export interface Diagnostic {
 
 export type PitchLetter = 'c' | 'd' | 'e' | 'f' | 'g' | 'a' | 'b';
 export type Alteration = -2 | -1 | 0 | 1 | 2;
-export type ClefName = 'treble' | 'bass' | 'alto' | 'tenor';
+export type ClefName =
+  | 'treble'
+  | 'treble_8'
+  | 'treble^8'
+  | 'bass'
+  | 'bass_8'
+  | 'bass^8'
+  | 'alto'
+  | 'tenor';
 export type BarlineKind = '|' | '||' | '|.' | '|:' | ':|' | ':|:';
 export type BaseDurationDen = 1 | 2 | 4 | 8 | 16 | 32;
 export type FingeringDigit = 0 | 1 | 2 | 3 | 4 | 5;

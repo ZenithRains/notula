@@ -192,9 +192,15 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
   it('MICRO-02 renders inline clefs, time signatures, dynamics, ornaments, and phrasing badges cleanly', () => {
     const glyphChecks: Array<[string, string, string]> = [
       ['\\clef treble', 'gClef', 'notula-clef'],
+      ['\\clef treble_8', 'gClef8vb', 'notula-clef'],
+      ['\\clef treble^8', 'gClef8va', 'notula-clef'],
       ['\\clef bass', 'fClef', 'notula-clef'],
+      ['\\clef bass_8', 'fClef8vb', 'notula-clef'],
+      ['\\clef bass^8', 'fClef8va', 'notula-clef'],
       ['\\clef alto', 'cClef', 'notula-clef'],
       ['\\clef tenor', 'cClef', 'notula-clef'],
+      ['\\clef{treble_8}', 'gClef8vb', 'notula-clef'],
+      ['\\clef "bass^8"', 'fClef8va', 'notula-clef'],
       ['\\time C', 'timeSigCommon', 'notula-timeSig'],
       ['\\time C|', 'timeSigCutCommon', 'notula-timeSig'],
       ['\\fermata', 'fermataAbove', 'notula-articulation'],
@@ -227,7 +233,9 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
         fontRes.tree.items.some((i): i is GlyphBox => i.kind === 'glyph' && i.glyphName === glyphName),
       ).toBe(true);
       expect(fontRes.svg).toContain(cssClass);
+      expect(fontRes.svg).toContain(`data-glyph="${glyphName}"`);
       expect(pathRes.svg).toContain(cssClass);
+      expect(pathRes.svg).toContain(`data-glyph="${glyphName}"`);
       expect(pathRes.svg).toContain('<path ');
     }
 

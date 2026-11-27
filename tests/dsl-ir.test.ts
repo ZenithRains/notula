@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyze, BRAVURA_METRICS, buildPlaybackTimeline, layoutScore, parse } from '../src/index.js';
-import { KEY_FLAT_STEPS, KEY_SHARP_STEPS } from '../src/layout/staff.js';
+import { CLEF_SPECS, KEY_FLAT_STEPS, KEY_SHARP_STEPS } from '../src/layout/staff.js';
 import type { GlyphBox } from '../src/layout/types.js';
 
 describe('DSL Lexer, Parser, and Music IR (DSL-01..03, IR-01..05)', () => {
@@ -215,5 +215,34 @@ describe('DSL Lexer, Parser, and Music IR (DSL-01..03, IR-01..05)', () => {
     // Distinct tie diagnostics for pitch mismatch vs trailing tie
     expect(analyze(parse("c'4~ d'4")).diagnostics[0]?.message).toContain('mismatch');
     expect(analyze(parse("c'4 d'4~")).diagnostics[0]?.message).toContain('no target');
+  });
+
+  it('parses octave clefs (CLEF-04) and maps key signatures via baseClef', () => {
+    for (const clef of ['treble_8', 'treble^8', 'bass_8', 'bass^8'] as const) {
+      const ast = parse(`\\clef ${clef} c'1`);
+      expect(ast.diagnostics).toHaveLength(0);
+      expect(ast.statements[0]).toMatchObject({ kind: 'clef', clef });
+
+      const base = CLEF_SPECS[clef].baseClef;
+      const sharpTree = layoutScore(analyze(parse(`\\clef ${clef} \\key cis \\major c'1`)), {
+        metrics: BRAVURA_METRICS,
+      });
+      const sharpAccs = sharpTree.items.filter(
+        (it): it is GlyphBox => it.kind === 'glyph' && it.role === 'keyAccidental',
+      );
+      expect(sharpAccs.map((g) => Math.round(g.y * 2))).toEqual([...KEY_SHARP_STEPS[base]]);
+
+      const flatTree = layoutScore(analyze(parse(`\\clef ${clef} \\key ces \\major c'1`)), {
+        metrics: BRAVURA_METRICS,
+      });
+      const flatAccs = flatTree.items.filter(
+        (it): it is GlyphBox => it.kind === 'glyph' && it.role === 'keyAccidental',
+      );
+      expect(flatAccs.map((g) => Math.round(g.y * 2))).toEqual([...KEY_FLAT_STEPS[base]]);
+    }
+
+    expect(parse('\\clef alto_8 c\'4').diagnostics.some((d) => d.code === 'PARSE_UNKNOWN_CLEF')).toBe(true);
+    expect(parse('\\clef treble_15 c\'4').diagnostics.some((d) => d.code === 'PARSE_UNKNOWN_CLEF')).toBe(true);
+    expect(parse('\\clef treble_ c\'4').diagnostics.some((d) => d.code === 'PARSE_UNKNOWN_CLEF')).toBe(true);
   });
 });

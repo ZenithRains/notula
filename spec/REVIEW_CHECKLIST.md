@@ -449,3 +449,19 @@ Cycle 19 聚焦音乐理论音级标号上尖括号（`DEG-01`）与短倚音自
    - `buildScaleDegreeLocalItems` 复用已提取的 `figbass1`..`figbass7` 与 `figbassSharp`/`figbassFlat`/`figbassNatural` 字形并在数字正上方构造六点对称填充向上的 `PolygonShape`（`role: 'degreeCaret'`），`pushShiftedItems` 通过 `getItemBBox` 计入多边形包络，上/下方摆放分别接入 `aboveItems` 防重重叠层与 `belowLabelLocal` 全局和声基线；`src/micro/micro.ts` 同步升级 `tokenizeMicro` 有界花括号参数扫描 `\deg{...}` / `\clef{...}` 并补全多边形路径与尺寸支持（`heightEm <= 1.45`）。
 2. **短倚音自动变宽圆滑线与清障隔离（`GRC-04`）**：
    - `layoutGracePrefix` 仅为每个宿主前**最后一个** `\acciaccatura` 块首列最低符头写入 `ColumnLayout.acciaccaturaSlurSource`（普通 `\grace` 不生成，且不改变 `toHostGap`、`leftExtent` 与 `GRC-03` 斜线数量）；`layoutAcciaccaturaSlurs` 在系统级 `slurShapes` 阶段输出 `dir = -1` 变宽圆滑线并循环清障中间倚音、升降号、斜线及短语连音线，同时在 `polyphony.ts` 平移列时同步保持锚点对齐、且对 `buildPlaybackTimeline` 时序零影响。
+
+---
+
+## 27. Cycle 20 收敛不变量
+
+Cycle 20 聚焦八度移调谱号（`CLEF-04`，Bravura `121` 字形）、跨模块 DRY 与 Terser 压缩管线，以及 Playground 紧凑视口横向预设栏交互收敛，核心闭环不变量如下：
+
+1. **八度移调谱号 DSL、纯 `sp` 映射与行内共享（`CLEF-04`）**：
+   - `ClefName` 扩展支持 `treble_8`、`treble^8`、`bass_8`、`bass^8`，`spec/smufl-mvp-metrics.json`（`glyphCount = 121`）新增 Bravura 1.482 字形 `gClef8vb`、`gClef8va`、`fClef8vb`、`fClef8va`；`src/dsl/parser.ts` 对无引号 `ident` 仅在 `_`/`^` 及整数严格相邻无空白时拼接并校验合法谱号（拒绝含空格或非法后缀如 `alto_8`、`treble_15`）。
+   - `src/layout/staff.ts` 在 `CLEF_SPECS` 中以 `baseClef` 复用基谱号调号与取消模板并将 `refDiatonicPitch` 移位 `±7` 音阶步（`treble_8: 25`、`treble^8: 39`、`bass_8: 17`、`bass^8: 31`），同时保持真实 `PitchIR` 音高与跨谱号延音试听不变；`src/micro/micro.ts` 移除冗余 `CLEF_GLYPH_MAP` 并共享 `CLEF_SPECS`（`heightEm ∈ [1.2, 1.45]`）。
+2. **四层 DRY 体积收敛与开发期 Terser 压缩构建（`vite.lib.config.ts`）**：
+   - 在保持 `LayoutTree` 坐标、AST/IR 结构、诊断码、报错区间与 `tests/` 零行为偏移的前提下，完成 `src/dsl/parser.ts`、`src/ir/analyze.ts`、`src/layout/*`、`src/svg/emitter.ts` 与 `src/micro/micro.ts` 重复辅助逻辑合并；
+   - `vite.lib.config.ts` 引入开发期 `terser` 压缩通道（`notula-terser-compress`，`compress: { passes: 1 }`, `mangle: false`）衔接 `notula-es-minify`，同步维持多入口静态闭包隔离。
+3. **Playground 紧凑视口响应式横向预设栏与 Preset 27（`playground/`）**：
+   - `playground/style.css` 在保持 `1440x1200` 桌面换行展示的同时，新增 `@media (max-height: 920px), (max-width: 1360px)` 将 `.presets-bar` 收敛为单行横向滚动条（`flex-wrap: nowrap; overflow-x: auto; padding: 7px 16px; gap: 6px; scrollbar-width: thin;`）、`.preset-btn { flex-shrink: 0; white-space: nowrap; }` 并收紧 `.topbar` 内边距（`8px 16px`），避免 `1280x800` 等紧凑视口挤压编辑区与预览舞台；
+   - `playground/main.ts` 将 `renderPresets()` 重构为一次性 `initPresets()` + 原地切换 `.active` 的 `syncActivePreset()`（结合 `scrollIntoView({ block: 'nearest', inline: 'nearest' })` 保留滚动位置与键盘焦点），新增 Preset 27（`treble_8`/`treble^8`/`bass_8` 大谱表合唱与低音示例）并在 `renderProseShowcase()` 中展示 `\clef{treble_8}` 与 `\clef{alto}`。

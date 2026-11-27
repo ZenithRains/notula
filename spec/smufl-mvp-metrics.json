@@ -7,7 +7,7 @@
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 117,
+  "glyphCount": 121,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -62,6 +62,38 @@
       "advanceWidth": 2.684,
       "anchors": null
     },
+    "gClef8vb": {
+      "codepoint": "U+E052",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -3.512
+      ],
+      "bBoxNE": [
+        2.684,
+        4.392
+      ],
+      "width": 2.684,
+      "height": 7.904,
+      "advanceWidth": 2.656,
+      "anchors": null
+    },
+    "gClef8va": {
+      "codepoint": "U+E053",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -2.632
+      ],
+      "bBoxNE": [
+        2.684,
+        5.28
+      ],
+      "width": 2.684,
+      "height": 7.912,
+      "advanceWidth": 2.684,
+      "anchors": null
+    },
     "fClef": {
       "codepoint": "U+E062",
       "unicode": "",
@@ -75,6 +107,38 @@
       ],
       "width": 2.756,
       "height": 3.588,
+      "advanceWidth": 2.736,
+      "anchors": null
+    },
+    "fClef8vb": {
+      "codepoint": "U+E064",
+      "unicode": "",
+      "bBoxSW": [
+        -0.02,
+        -2.976
+      ],
+      "bBoxNE": [
+        2.736,
+        1.048
+      ],
+      "width": 2.756,
+      "height": 4.024,
+      "advanceWidth": 2.736,
+      "anchors": null
+    },
+    "fClef8va": {
+      "codepoint": "U+E065",
+      "unicode": "",
+      "bBoxSW": [
+        -0.02,
+        -2.54
+      ],
+      "bBoxNE": [
+        2.736,
+        1.98
+      ],
+      "width": 2.756,
+      "height": 4.52,
       "advanceWidth": 2.736,
       "anchors": null
     },
