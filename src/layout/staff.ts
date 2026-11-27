@@ -3,28 +3,35 @@ import type { KeySignatureIR, TimeSignatureIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { makeGlyphBox, type GlyphBox, type LineShape, type PositionedHead } from './types.js';
 
+export type BaseClefName = 'treble' | 'bass' | 'alto' | 'tenor';
+
 interface ClefSpec {
   readonly glyphName: SmuflGlyphName;
+  readonly baseClef: BaseClefName;
   readonly refStaffStep: number;
   readonly refDiatonicPitch: number;
 }
 
 export const CLEF_SPECS: Readonly<Record<ClefName, ClefSpec>> = {
-  treble: { glyphName: 'gClef', refStaffStep: -2, refDiatonicPitch: 32 }, // G4 on line 2
-  bass: { glyphName: 'fClef', refStaffStep: 2, refDiatonicPitch: 24 },    // F3 on line 4
-  alto: { glyphName: 'cClef', refStaffStep: 0, refDiatonicPitch: 28 },    // C4 on line 3
-  tenor: { glyphName: 'cClef', refStaffStep: 2, refDiatonicPitch: 28 },   // C4 on line 4
+  treble: { glyphName: 'gClef', baseClef: 'treble', refStaffStep: -2, refDiatonicPitch: 32 },       // G4 on line 2
+  treble_8: { glyphName: 'gClef8vb', baseClef: 'treble', refStaffStep: -2, refDiatonicPitch: 25 },  // G3 on line 2
+  'treble^8': { glyphName: 'gClef8va', baseClef: 'treble', refStaffStep: -2, refDiatonicPitch: 39 }, // G5 on line 2
+  bass: { glyphName: 'fClef', baseClef: 'bass', refStaffStep: 2, refDiatonicPitch: 24 },           // F3 on line 4
+  bass_8: { glyphName: 'fClef8vb', baseClef: 'bass', refStaffStep: 2, refDiatonicPitch: 17 },      // F2 on line 4
+  'bass^8': { glyphName: 'fClef8va', baseClef: 'bass', refStaffStep: 2, refDiatonicPitch: 31 },    // F4 on line 4
+  alto: { glyphName: 'cClef', baseClef: 'alto', refStaffStep: 0, refDiatonicPitch: 28 },           // C4 on line 3
+  tenor: { glyphName: 'cClef', baseClef: 'tenor', refStaffStep: 2, refDiatonicPitch: 28 },         // C4 on line 4
 };
 
-// STAFF-03: 7 sharps & 7 flats staffStep templates for all 4 clefs
-export const KEY_SHARP_STEPS: Readonly<Record<ClefName, readonly number[]>> = {
+// STAFF-03: 7 sharps & 7 flats staffStep templates for all 4 base clefs
+export const KEY_SHARP_STEPS: Readonly<Record<BaseClefName, readonly number[]>> = {
   treble: [4, 1, 5, 2, -1, 3, 0],
   bass: [2, -1, 3, 0, -3, 1, -2],
   alto: [3, 0, 4, 1, -2, 2, -1],
   tenor: [-2, 2, -1, 3, 0, 4, 1],
 };
 
-export const KEY_FLAT_STEPS: Readonly<Record<ClefName, readonly number[]>> = {
+export const KEY_FLAT_STEPS: Readonly<Record<BaseClefName, readonly number[]>> = {
   treble: [0, 3, -1, 2, -2, 1, -3],
   bass: [-2, 1, -3, 0, -4, -1, -5],
   alto: [-1, 2, -2, 1, -3, 0, -4],
@@ -79,6 +86,7 @@ export function buildKeySignatureGlyphSequence(
   metrics?: SmuflMetrics
 ): KeyGlyphSlot[] {
   void metrics;
+  const baseClef = CLEF_SPECS[clef].baseClef;
   const newF = Math.max(-7, Math.min(7, Math.trunc(key.fifths)));
   const oldF = previousKey ? Math.max(-7, Math.min(7, Math.trunc(previousKey.fifths))) : newF;
   const slots: KeyGlyphSlot[] = [];
@@ -86,14 +94,14 @@ export function buildKeySignatureGlyphSequence(
   if (!previousKey || oldF === newF || oldF === 0) {
     if (newF === 0) return slots;
     const isSharp = newF > 0;
-    const steps = isSharp ? KEY_SHARP_STEPS[clef] : KEY_FLAT_STEPS[clef];
+    const steps = isSharp ? KEY_SHARP_STEPS[baseClef] : KEY_FLAT_STEPS[baseClef];
     const gName: SmuflGlyphName = isSharp ? 'accidentalSharp' : 'accidentalFlat';
     appendKeyAccidentalGroup(slots, gName, steps, 0, Math.abs(newF), 0);
     return slots;
   }
 
   const oldIsSharp = oldF > 0;
-  const oldSteps = oldIsSharp ? KEY_SHARP_STEPS[clef] : KEY_FLAT_STEPS[clef];
+  const oldSteps = oldIsSharp ? KEY_SHARP_STEPS[baseClef] : KEY_FLAT_STEPS[baseClef];
   const oldAbs = Math.abs(oldF);
 
   if (newF === 0) {
@@ -102,7 +110,7 @@ export function buildKeySignatureGlyphSequence(
   }
 
   const newIsSharp = newF > 0;
-  const newSteps = newIsSharp ? KEY_SHARP_STEPS[clef] : KEY_FLAT_STEPS[clef];
+  const newSteps = newIsSharp ? KEY_SHARP_STEPS[baseClef] : KEY_FLAT_STEPS[baseClef];
   const newGlyph: SmuflGlyphName = newIsSharp ? 'accidentalSharp' : 'accidentalFlat';
   const newAbs = Math.abs(newF);
 

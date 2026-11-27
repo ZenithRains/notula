@@ -1,13 +1,15 @@
 import type { SlurLinkIR, TieLinkIR } from '../ir/types.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
-import { resolveHighlightColor } from './annotations.js';
+import { getItemBBox, resolveHighlightColor } from './annotations.js';
 import type {
   BezierCurveShape,
   BBox,
   ColumnLayout,
+  GlyphBox,
   LineShape,
   Point,
   PolygonShape,
+  PositionedHead,
 } from './types.js';
 
 export const TIE_SLUR_CONSTANTS = {
@@ -25,7 +27,7 @@ export const CROSS_SYSTEM_CONSTANTS = {
   minIncomingSlurSpan: 1.10,
 } as const;
 
-function cubicPoint(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
+export function cubicPoint(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
   const u = 1 - t;
   const u2 = u * u;
   const t2 = t * t;
@@ -86,6 +88,80 @@ export function buildVariableBezier(
   };
 }
 
+function resolveTieHeadEdgeX(
+  entry: { col: ColumnLayout; x: number },
+  head: { readonly glyph: GlyphBox; readonly y: number; readonly staffStep: number; readonly parentheses?: readonly [GlyphBox, GlyphBox] },
+  side: 'left' | 'right'
+): number {
+  const isLeft = side === 'left';
+  let edgeX = entry.x + (isLeft ? head.glyph.bbox.maxX : head.glyph.bbox.minX);
+  for (const h of entry.col.heads) {
+    if (Math.abs(h.staffStep - head.staffStep) <= 1) {
+      edgeX = isLeft
+        ? Math.max(edgeX, entry.x + h.glyph.bbox.maxX)
+        : Math.min(edgeX, entry.x + h.glyph.bbox.minX);
+    }
+    if (
+      h.parentheses &&
+      (Math.abs(h.staffStep - head.staffStep) <= 1 ||
+        (h.parentheses[0].bbox.minY <= head.y + 0.65 && h.parentheses[0].bbox.maxY >= head.y - 0.65))
+    ) {
+      edgeX = isLeft
+        ? Math.max(edgeX, entry.x + h.parentheses[1].bbox.maxX)
+        : Math.min(edgeX, entry.x + h.parentheses[0].bbox.minX);
+    }
+  }
+  if (isLeft) {
+    for (const d of entry.col.dots) {
+      if (Math.abs(d.y - head.y) <= 0.6) edgeX = Math.max(edgeX, entry.x + d.bbox.maxX);
+    }
+  }
+  return edgeX;
+}
+
+function findTieHead(
+  col: ColumnLayout,
+  diatonicPitch: number
+): { rank: number; head: PositionedHead } | undefined {
+  if (col.event.kind !== 'notes') return undefined;
+  const rank = [...col.event.notes]
+    .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
+    .findIndex((n) => n.diatonicPitch === diatonicPitch);
+  const head = col.heads[rank];
+  return rank >= 0 && head ? { rank, head } : undefined;
+}
+
+function buildTieCurve(
+  x0: number,
+  y0: number,
+  x3: number,
+  y3: number,
+  dir: 1 | -1,
+  endT: number,
+  midT: number,
+  tieTag: string | undefined,
+  palette?: Readonly<Record<string, string>>
+): BezierCurveShape | null {
+  const spanX = x3 - x0;
+  let archH = Math.max(0.55, Math.min(1.35, 0.45 + 0.08 * spanX));
+  // TIE-03: midpoint staff-line avoidance
+  const yPeak = (y0 + y3) / 2 + dir * archH;
+  for (const L of [-2, -1, 0, 1, 2]) {
+    if (Math.abs(yPeak - L) <= 0.12) {
+      archH += 0.22;
+      break;
+    }
+  }
+  const lift = (4 / 3) * archH;
+  const p0: Point = { x: x0, y: y0 };
+  const p3: Point = { x: x3, y: y3 };
+  const p1: Point = { x: x0 + spanX * 0.25, y: y0 + (y3 - y0) * 0.25 + dir * lift };
+  const p2: Point = { x: x0 + spanX * 0.75, y: y0 + (y3 - y0) * 0.75 + dir * lift };
+  const tieColor = resolveHighlightColor(tieTag, palette);
+  const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
+  return bezier ? { ...bezier, role: 'tie', color: tieColor, highlightTag: tieTag } : null;
+}
+
 export function computeTieGroupDirections(
   ties: readonly TieLinkIR[],
   columnsById: ReadonlyMap<string, { col: ColumnLayout; x: number }>
@@ -98,29 +174,17 @@ export function computeTieGroupDirections(
     readonly fromCol: ColumnLayout;
     readonly toCol: ColumnLayout;
     readonly leftHeadStep: number;
+    readonly fromRank: number;
   }
 
   const grouped = new Map<string, MatchedTie[]>();
   for (const link of ties) {
     const fromEntry = columnsById.get(link.fromEventId);
     const toEntry = columnsById.get(link.toEventId);
-    if (
-      !fromEntry ||
-      !toEntry ||
-      fromEntry.col.event.kind !== 'notes' ||
-      toEntry.col.event.kind !== 'notes'
-    ) {
-      continue;
-    }
-    const fromRank = [...fromEntry.col.event.notes]
-      .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
-      .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
-    const toRank = [...toEntry.col.event.notes]
-      .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
-      .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
-    const leftHead = fromEntry.col.heads[fromRank];
-    const rightHead = toEntry.col.heads[toRank];
-    if (fromRank < 0 || toRank < 0 || !leftHead || !rightHead) continue;
+    if (!fromEntry || !toEntry) continue;
+    const fromMatch = findTieHead(fromEntry.col, link.diatonicPitch);
+    const toMatch = findTieHead(toEntry.col, link.diatonicPitch);
+    if (!fromMatch || !toMatch) continue;
 
     const key = `${link.fromEventId}->${link.toEventId}`;
     const arr = grouped.get(key) ?? [];
@@ -128,7 +192,8 @@ export function computeTieGroupDirections(
       link,
       fromCol: fromEntry.col,
       toCol: toEntry.col,
-      leftHeadStep: leftHead.staffStep,
+      leftHeadStep: fromMatch.head.staffStep,
+      fromRank: fromMatch.rank,
     });
     grouped.set(key, arr);
   }
@@ -145,18 +210,24 @@ export function computeTieGroupDirections(
       }
     } else {
       const item = sorted[0]!;
-      const { fromCol, toCol, leftHeadStep, link } = item;
+      const { fromCol, toCol, leftHeadStep, fromRank, link } = item;
       let dir: 1 | -1;
-      if (fromCol.stemRole === 'up') {
-        dir = 1;
-      } else if (fromCol.stemRole === 'down') {
-        dir = -1;
-      } else if (fromCol.stemDir !== null && toCol.stemDir !== null) {
-        dir = fromCol.stemDir === toCol.stemDir ? (fromCol.stemDir === 'up' ? -1 : 1) : 1;
-      } else if (fromCol.stemDir !== null) {
-        dir = fromCol.stemDir === 'up' ? -1 : 1;
-      } else if (toCol.stemDir !== null) {
-        dir = toCol.stemDir === 'up' ? -1 : 1;
+      if (fromCol.stemRole === 'up' || fromCol.stemRole === 'down') {
+        dir = fromCol.stemRole === 'up' ? 1 : -1;
+      } else if (fromCol.heads.length >= 2) {
+        const hc = fromCol.heads.length;
+        dir = fromRank === hc - 1 ? 1 : fromRank === 0 ? -1 : fromRank >= hc / 2 ? 1 : -1;
+      } else if (fromCol.stemDir !== null || toCol.stemDir !== null) {
+        dir =
+          fromCol.stemDir !== null && toCol.stemDir !== null
+            ? fromCol.stemDir === toCol.stemDir
+              ? fromCol.stemDir === 'up'
+                ? -1
+                : 1
+              : 1
+            : (fromCol.stemDir ?? toCol.stemDir) === 'up'
+              ? -1
+              : 1;
       } else {
         dir = leftHeadStep >= 0 ? 1 : -1;
       }
@@ -190,26 +261,12 @@ export function layoutTies(
       continue;
     }
 
-    const fromNotes = fromEntry.col.event.notes;
-    const toNotes = toEntry.col.event.notes;
-    const fromRank = [...fromNotes]
-      .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
-      .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
-    const toRank = [...toNotes]
-      .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
-      .findIndex((n) => n.diatonicPitch === link.diatonicPitch);
-
-    const leftHead = fromEntry.col.heads[fromRank];
-    const rightHead = toEntry.col.heads[toRank];
+    const leftHead = findTieHead(fromEntry.col, link.diatonicPitch)?.head;
+    const rightHead = findTieHead(toEntry.col, link.diatonicPitch)?.head;
     if (!leftHead || !rightHead) continue;
 
-    let leftEdgeX = fromEntry.x + leftHead.glyph.bbox.maxX;
-    for (const d of fromEntry.col.dots) {
-      if (Math.abs(d.y - leftHead.y) <= 0.6) {
-        leftEdgeX = Math.max(leftEdgeX, fromEntry.x + d.bbox.maxX);
-      }
-    }
-    const rightEdgeX = toEntry.x + rightHead.glyph.bbox.minX;
+    const leftEdgeX = resolveTieHeadEdgeX(fromEntry, leftHead, 'left');
+    const rightEdgeX = resolveTieHeadEdgeX(toEntry, rightHead, 'right');
 
     let x0 = leftEdgeX + TIE_SLUR_CONSTANTS.tieHorizontalGap;
     let x3 = rightEdgeX - TIE_SLUR_CONSTANTS.tieHorizontalGap;
@@ -219,38 +276,25 @@ export function layoutTies(
       x3 = mid + 0.25;
     }
 
-    const spanX = x3 - x0;
-    const y0 = leftHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
-    const y3 = rightHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
-
-    let archH = Math.max(0.55, Math.min(1.35, 0.45 + 0.08 * spanX));
-    // TIE-03: midpoint staff-line avoidance
-    const yPeak = (y0 + y3) / 2 + dir * archH;
-    for (const L of [-2, -1, 0, 1, 2]) {
-      if (Math.abs(yPeak - L) <= 0.12) {
-        archH += 0.22;
-        break;
-      }
-    }
-
-    const controlLift = (4 / 3) * archH;
-    const p0: Point = { x: x0, y: y0 };
-    const p3: Point = { x: x3, y: y3 };
-    const p1: Point = { x: x0 + spanX * 0.25, y: y0 + (y3 - y0) * 0.25 + dir * controlLift };
-    const p2: Point = { x: x0 + spanX * 0.75, y: y0 + (y3 - y0) * 0.75 + dir * controlLift };
-
-    const fromPitch = fromNotes.find((n) => n.diatonicPitch === link.diatonicPitch);
-    const toPitch = toNotes.find((n) => n.diatonicPitch === link.diatonicPitch);
+    const fromPitch = fromEntry.col.event.notes.find((n) => n.diatonicPitch === link.diatonicPitch);
+    const toPitch = toEntry.col.event.notes.find((n) => n.diatonicPitch === link.diatonicPitch);
     const tieTag =
       fromPitch?.highlight && fromPitch.highlight === toPitch?.highlight
         ? fromPitch.highlight
         : undefined;
-    const tieColor = resolveHighlightColor(tieTag, palette);
 
-    const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
-    if (bezier) {
-      shapes.push({ ...bezier, role: 'tie', color: tieColor, highlightTag: tieTag });
-    }
+    const curve = buildTieCurve(
+      x0,
+      leftHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset,
+      x3,
+      rightHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset,
+      dir,
+      endT,
+      midT,
+      tieTag,
+      palette
+    );
+    if (curve) shapes.push(curve);
   }
 
   return shapes;
@@ -270,7 +314,7 @@ interface InnerArticulationBox {
   readonly side: 'above' | 'below';
 }
 
-function buildSlurControls(a: Point, b: Point, dir: 1 | -1, h: number): [Point, Point] {
+export function buildSlurControls(a: Point, b: Point, dir: 1 | -1, h: number): [Point, Point] {
   const vx = b.x - a.x;
   const vy = b.y - a.y;
   const L = Math.hypot(vx, vy);
@@ -325,16 +369,41 @@ function resolveSlurEndpointAnchor(
 
   const slurSide: 'above' | 'below' = dir === 1 ? 'above' : 'below';
   let liftedY = anchor.y;
+  const liftPast = (minY: number, maxY: number): void => {
+    const pad = TIE_SLUR_CONSTANTS.slurCollisionPad + endT / 2;
+    liftedY = dir === 1 ? Math.max(liftedY, maxY + pad) : Math.min(liftedY, minY - pad);
+  };
+  if (col.stemDir === null && col.tremoloGlyph) {
+    if ((dir === 1 && col.tremoloGlyph.y > outerHeadY) || (dir === -1 && col.tremoloGlyph.y < outerHeadY)) {
+      liftPast(col.tremoloGlyph.bbox.minY, col.tremoloGlyph.bbox.maxY);
+    }
+  }
+  for (const h of col.heads) {
+    if (h.parentheses) {
+      for (const p of h.parentheses) liftPast(p.bbox.minY, p.bbox.maxY);
+    }
+  }
   for (const box of innerArticulationBoxes) {
     if (box.eventId === col.event.id && box.side === slurSide) {
-      if (dir === 1) {
-        liftedY = Math.max(liftedY, box.bbox.maxY + TIE_SLUR_CONSTANTS.slurCollisionPad + endT / 2);
-      } else {
-        liftedY = Math.min(liftedY, box.bbox.minY - TIE_SLUR_CONSTANTS.slurCollisionPad - endT / 2);
-      }
+      liftPast(box.bbox.minY, box.bbox.maxY);
     }
   }
   return { x: anchor.x, y: liftedY };
+}
+
+function pushShiftedBBox(
+  out: SlurObstacle[],
+  b: BBox,
+  dx: number,
+  eventId?: string
+): void {
+  out.push({
+    minX: b.minX + dx,
+    maxX: b.maxX + dx,
+    minY: b.minY,
+    maxY: b.maxY,
+    ...(eventId !== undefined ? { eventId } : {}),
+  });
 }
 
 function collectColumnSlurObstacles(
@@ -347,39 +416,26 @@ function collectColumnSlurObstacles(
     const id = entry.col.event.id;
     if (exemptId && id === exemptId) continue;
     for (const h of entry.col.heads) {
-      out.push({
-        minX: h.glyph.bbox.minX + entry.x,
-        maxX: h.glyph.bbox.maxX + entry.x,
-        minY: h.glyph.bbox.minY,
-        maxY: h.glyph.bbox.maxY,
-        eventId: id,
-      });
+      pushShiftedBBox(out, h.glyph.bbox, entry.x, id);
+      if (h.parentheses) {
+        pushShiftedBBox(out, h.parentheses[0].bbox, entry.x, id);
+        pushShiftedBBox(out, h.parentheses[1].bbox, entry.x, id);
+      }
     }
-    for (const ll of entry.col.ledgerLines) {
-      out.push({
-        minX: ll.x1 + entry.x,
-        maxX: ll.x2 + entry.x,
-        minY: ll.y1 - ll.thickness / 2,
-        maxY: ll.y2 + ll.thickness / 2,
-        eventId: id,
-      });
+    for (const ll of entry.col.ledgerLines) pushShiftedBBox(out, getItemBBox(ll), entry.x, id);
+    for (const acc of entry.col.accidentals) pushShiftedBBox(out, acc.bbox, entry.x, id);
+    for (const dot of entry.col.dots) pushShiftedBBox(out, dot.bbox, entry.x, id);
+    for (const opt of [
+      entry.col.unBeamedFlag,
+      entry.col.restGlyph,
+      entry.col.breathGlyph,
+      entry.col.tremoloGlyph,
+    ]) {
+      if (opt) pushShiftedBBox(out, opt.bbox, entry.x, id);
     }
     for (const gi of entry.col.graceItems) {
-      if (gi.kind === 'glyph') {
-        out.push({
-          minX: gi.bbox.minX + entry.x,
-          maxX: gi.bbox.maxX + entry.x,
-          minY: gi.bbox.minY,
-          maxY: gi.bbox.maxY,
-        });
-      } else if (gi.kind === 'line') {
-        const ht = gi.thickness / 2;
-        out.push({
-          minX: Math.min(gi.x1, gi.x2) + entry.x,
-          maxX: Math.max(gi.x1, gi.x2) + entry.x,
-          minY: Math.min(gi.y1, gi.y2) - ht,
-          maxY: Math.max(gi.y1, gi.y2) + ht,
-        });
+      if (gi.kind === 'glyph' || gi.kind === 'line') {
+        pushShiftedBBox(out, getItemBBox(gi), entry.x);
       }
     }
     if (entry.col.unBeamedStem) {
@@ -394,14 +450,36 @@ function collectColumnSlurObstacles(
     }
   }
   for (const s of beamedStems) {
+    if (exemptId && s.sourceId === exemptId) continue;
     out.push({
       minX: s.x1 - s.thickness / 2,
       maxX: s.x1 + s.thickness / 2,
       minY: Math.min(s.y1, s.y2),
       maxY: Math.max(s.y1, s.y2),
+      ...(s.sourceId !== undefined ? { eventId: s.sourceId } : {}),
     });
   }
   return out;
+}
+
+function collectAllSlurObstacles(
+  cols: ReadonlyArray<{ col: ColumnLayout; x: number }>,
+  beamedStems: readonly LineShape[],
+  beams: readonly PolygonShape[],
+  tupletBoxes: readonly BBox[],
+  innerArticulationBoxes: readonly InnerArticulationBox[],
+  tieShapes: readonly BezierCurveShape[] = [],
+  exemptId?: string
+): SlurObstacle[] {
+  const obsList = collectColumnSlurObstacles(cols, beamedStems, exemptId);
+  for (const b of beams) {
+    if (b.points.length > 0) obsList.push(getItemBBox(b));
+  }
+  for (const tb of tupletBoxes) obsList.push(tb);
+  for (const t of tieShapes) obsList.push(getItemBBox(t));
+  // Inner articulations are NEVER exempted on endpoint notes
+  for (const innerBox of innerArticulationBoxes) obsList.push(innerBox.bbox);
+  return obsList;
 }
 
 function liftSlurCurveOverObstacles(
@@ -498,24 +576,13 @@ export function layoutSlurs(
   const idxById = new Map<string, number>();
   columnsInOrder.forEach((c, i) => idxById.set(c.col.event.id, i));
 
-  const allObstacles = collectColumnSlurObstacles(columnsInOrder, beamedStems);
-  for (const b of beams) {
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const pt of b.points) {
-      minX = Math.min(minX, pt.x);
-      maxX = Math.max(maxX, pt.x);
-      minY = Math.min(minY, pt.y);
-      maxY = Math.max(maxY, pt.y);
-    }
-    allObstacles.push({ minX, maxX, minY, maxY });
-  }
-  for (const tb of tupletBoxes) {
-    allObstacles.push(tb);
-  }
-  // Inner articulations are NEVER exempted on endpoint notes
-  for (const innerBox of innerArticulationBoxes) {
-    allObstacles.push(innerBox.bbox);
-  }
+  const allObstacles = collectAllSlurObstacles(
+    columnsInOrder,
+    beamedStems,
+    beams,
+    tupletBoxes,
+    innerArticulationBoxes
+  );
 
   const shapes: BezierCurveShape[] = [];
 
@@ -524,25 +591,12 @@ export function layoutSlurs(
     const endIdx = idxById.get(slur.toEventId);
     if (startIdx === undefined || endIdx === undefined || endIdx <= startIdx) continue;
 
-    const spanned = columnsInOrder.slice(startIdx, endIdx + 1);
-    const noteDirs = spanned
-      .map((e) => e.col.stemDir)
-      .filter((d): d is 'up' | 'down' => d !== null);
-
-    // SLUR-02: forced by voice stemRole if polyphonic; else all up -> below (-1), else above (+1)
-    const forcedRole = spanned.find((e) => e.col.stemRole === 'up' || e.col.stemRole === 'down')?.col
-      .stemRole;
-    let dir: 1 | -1 = 1;
-    if (forcedRole === 'up') {
-      dir = 1;
-    } else if (forcedRole === 'down') {
-      dir = -1;
-    } else if (noteDirs.length > 0 && noteDirs.every((d) => d === 'up')) {
-      dir = -1;
-    }
-
     const startEntry = columnsInOrder[startIdx]!;
     const endEntry = columnsInOrder[endIdx]!;
+    const spannedCols = columnsInOrder.slice(startIdx, endIdx + 1).map((e) => e.col);
+    // SLUR-02 / SLUR-05: voice-aware slur direction; never let interleaved opposite voice flip dir
+    const dir = computeSlurDirection(spannedCols);
+
     const p0Raw = resolveSlurEndpointAnchor(startEntry, dir, beamedStems, innerArticulationBoxes, endT);
     const p3Raw = resolveSlurEndpointAnchor(endEntry, dir, beamedStems, innerArticulationBoxes, endT);
     if (p3Raw.x - p0Raw.x <= 0.25) continue;
@@ -569,6 +623,29 @@ export function layoutSlurs(
   return shapes;
 }
 
+function filterSlurVoiceColumns(spanned: readonly ColumnLayout[]): readonly ColumnLayout[] {
+  if (spanned.length === 0) return spanned;
+  const startCol = spanned[0]!;
+  const endCol = spanned[spanned.length - 1]!;
+  const anchorVoiceId = startCol.event.voiceId ?? endCol.event.voiceId;
+  if (anchorVoiceId !== undefined) {
+    const sameVoice = spanned.filter((c) => c.event.voiceId === anchorVoiceId);
+    if (sameVoice.length > 0) return sameVoice;
+  }
+  const anchorRole =
+    startCol.stemRole === 'up' || startCol.stemRole === 'down'
+      ? startCol.stemRole
+      : endCol.stemRole === 'up' || endCol.stemRole === 'down'
+        ? endCol.stemRole
+        : undefined;
+  if (anchorRole !== undefined) {
+    const sameRole = spanned.filter((c) => c.stemRole === anchorRole);
+    if (sameRole.length > 0) return sameRole;
+    return [startCol, endCol];
+  }
+  return spanned;
+}
+
 export function computeSlurDirection(
   spannedOrFrom: readonly ColumnLayout[] | ColumnLayout,
   toCol?: ColumnLayout
@@ -578,10 +655,11 @@ export function computeSlurDirection(
     : toCol
       ? [spannedOrFrom, toCol]
       : [spannedOrFrom];
-  const forcedRole = spanned.find((c) => c.stemRole === 'up' || c.stemRole === 'down')?.stemRole;
+  const voiceCols = filterSlurVoiceColumns(spanned);
+  const forcedRole = voiceCols.find((c) => c.stemRole === 'up' || c.stemRole === 'down')?.stemRole;
   if (forcedRole === 'up') return 1;
   if (forcedRole === 'down') return -1;
-  const noteDirs = spanned
+  const noteDirs = voiceCols
     .map((c) => c.stemDir)
     .filter((d): d is 'up' | 'down' => d !== null);
   if (noteDirs.length > 0 && noteDirs.every((d) => d === 'up')) {
@@ -606,11 +684,7 @@ export function layoutCrossSystemTieHalf(
   if (entry.col.event.kind !== 'notes') return null;
   const endT = metrics.engravingDefaults.tieEndpointThickness;
   const midT = metrics.engravingDefaults.tieMidpointThickness;
-  const notes = entry.col.event.notes;
-  const rank = [...notes]
-    .sort((a, b) => a.diatonicPitch - b.diatonicPitch)
-    .findIndex((n) => n.diatonicPitch === tie.diatonicPitch);
-  const head = entry.col.heads[rank];
+  const head = findTieHead(entry.col, tie.diatonicPitch)?.head;
   if (!head) return null;
 
   let resolvedDir: 1 | -1;
@@ -623,43 +697,18 @@ export function layoutCrossSystemTieHalf(
   let x0: number;
   let x3: number;
   if (kind === 'outgoing') {
-    let leftEdgeX = entry.x + head.glyph.bbox.maxX;
-    for (const d of entry.col.dots) {
-      if (Math.abs(d.y - head.y) <= 0.6) {
-        leftEdgeX = Math.max(leftEdgeX, entry.x + d.bbox.maxX);
-      }
-    }
+    const leftEdgeX = resolveTieHeadEdgeX(entry, head, 'left');
     x0 = leftEdgeX + TIE_SLUR_CONSTANTS.tieHorizontalGap;
     x3 = boundaryInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
   } else {
+    const rightEdgeX = resolveTieHeadEdgeX(entry, head, 'right');
     x0 = boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
-    x3 = entry.x + head.glyph.bbox.minX - TIE_SLUR_CONSTANTS.tieHorizontalGap;
+    x3 = rightEdgeX - TIE_SLUR_CONSTANTS.tieHorizontalGap;
   }
 
-  const spanX = x3 - x0;
-  if (spanX <= 0.25) return null;
+  if (x3 - x0 <= 0.25) return null;
   const y0 = head.y + resolvedDir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
-  const y3 = y0;
-  let archH = Math.max(0.55, Math.min(1.35, 0.45 + 0.08 * spanX));
-  // TIE-03: midpoint staff-line avoidance
-  const yPeak = (y0 + y3) / 2 + resolvedDir * archH;
-  for (const L of [-2, -1, 0, 1, 2]) {
-    if (Math.abs(yPeak - L) <= 0.12) {
-      archH += 0.22;
-      break;
-    }
-  }
-  const lift = (4 / 3) * archH;
-
-  const p0: Point = { x: x0, y: y0 };
-  const p3: Point = { x: x3, y: y3 };
-  const p1: Point = { x: x0 + spanX * 0.25, y: y0 + resolvedDir * lift };
-  const p2: Point = { x: x0 + spanX * 0.75, y: y3 + resolvedDir * lift };
-
-  const tieTag = sharedHighlightTag;
-  const tieColor = resolveHighlightColor(tieTag, palette);
-  const bezier = buildVariableBezier(p0, p1, p2, p3, resolvedDir, endT, midT);
-  return bezier ? { ...bezier, role: 'tie', color: tieColor, highlightTag: tieTag } : null;
+  return buildTieCurve(x0, y0, x3, y0, resolvedDir, endT, midT, sharedHighlightTag, palette);
 }
 
 /**
@@ -675,7 +724,9 @@ export function layoutCrossSystemSlurHalf(
   staffCols: ReadonlyArray<{ col: ColumnLayout; x: number }> = [],
   tieShapes: readonly BezierCurveShape[] = [],
   bridgeRange?: readonly [number, number],
-  innerArticulationBoxes: ReadonlyArray<{ bbox: BBox; eventId: string; side: 'above' | 'below' }> = []
+  innerArticulationBoxes: ReadonlyArray<{ bbox: BBox; eventId: string; side: 'above' | 'below' }> = [],
+  beams: readonly PolygonShape[] = [],
+  tupletBoxes: readonly BBox[] = []
 ): BezierCurveShape | null {
   const endT = metrics.engravingDefaults.slurEndpointThickness;
   const midT = metrics.engravingDefaults.slurMidpointThickness;
@@ -702,61 +753,55 @@ export function layoutCrossSystemSlurHalf(
     return null;
   }
 
-  // Gather obstacles along the spanned interval [p0.x, p3.x], including ties & notes/stems
-  const obsList = collectColumnSlurObstacles(staffCols, beamedStems, entry?.col.event.id);
-  for (const t of tieShapes) {
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const pt of [...t.outer, ...t.inner]) {
-      minX = Math.min(minX, pt.x);
-      maxX = Math.max(maxX, pt.x);
-      minY = Math.min(minY, pt.y);
-      maxY = Math.max(maxY, pt.y);
-    }
-    obsList.push({ minX, maxX, minY, maxY });
-  }
-  // Inner articulations are NEVER exempted on endpoint notes
-  for (const innerBox of innerArticulationBoxes) {
-    obsList.push(innerBox.bbox);
-  }
+  // Gather obstacles along the spanned interval [p0.x, p3.x], including ties, beams, tuplets & notes/stems
+  const obsList = collectAllSlurObstacles(
+    staffCols,
+    beamedStems,
+    beams,
+    tupletBoxes,
+    innerArticulationBoxes,
+    tieShapes,
+    entry?.col.event.id
+  );
 
   // Lift open boundary endpoint past any edge obstacles (e.g., incoming tie at start of bar)
-  const nearLeftOpen = (o: SlurObstacle): boolean =>
-    o.maxX >= p0.x - 0.1 && o.minX <= p0.x + 3.0;
-  const nearRightOpen = (o: SlurObstacle): boolean =>
-    o.maxX >= p3.x - 3.0 && o.minX <= p3.x + 0.1;
+  const liftEdge = (pt: Point, boundY: number): Point =>
+    (dir === 1 && pt.y < boundY + 0.45) || (dir === -1 && pt.y > boundY - 0.45)
+      ? { x: pt.x, y: boundY + dir * 0.45 }
+      : pt;
 
   for (const o of obsList) {
     if (o.maxX < p0.x || o.minX > p3.x) continue;
-    if ((kind === 'incoming' || kind === 'bridge') && nearLeftOpen(o)) {
-      if (dir === 1 && p0.y < o.maxY + 0.45) p0 = { x: p0.x, y: o.maxY + 0.45 };
-      if (dir === -1 && p0.y > o.minY - 0.45) p0 = { x: p0.x, y: o.minY - 0.45 };
+    const boundY = dir === 1 ? o.maxY : o.minY;
+    if ((kind === 'incoming' || kind === 'bridge') && o.maxX >= p0.x - 0.1 && o.minX <= p0.x + 3.0) {
+      p0 = liftEdge(p0, boundY);
     }
-    if ((kind === 'outgoing' || kind === 'bridge') && nearRightOpen(o)) {
-      if (dir === 1 && p3.y < o.maxY + 0.45) p3 = { x: p3.x, y: o.maxY + 0.45 };
-      if (dir === -1 && p3.y > o.minY - 0.45) p3 = { x: p3.x, y: o.minY - 0.45 };
+    if ((kind === 'outgoing' || kind === 'bridge') && o.maxX >= p3.x - 3.0 && o.minX <= p3.x + 0.1) {
+      p3 = liftEdge(p3, boundY);
     }
   }
 
   let archH = Math.max(0.8, Math.min(2.2, 0.55 + 0.14 * Math.hypot(p3.x - p0.x, p3.y - p0.y)));
+  const minLeft =
+    kind === 'incoming'
+      ? boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad
+      : kind === 'bridge' && bridgeRange
+        ? bridgeRange[0] + CROSS_SYSTEM_CONSTANTS.incomingEdgePad
+        : -Infinity;
+  const maxRight =
+    kind === 'outgoing'
+      ? boundaryInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad
+      : kind === 'bridge' && bridgeRange
+        ? bridgeRange[1] - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad
+        : Infinity;
   const clampOpenEndpoints = (a: Point, b: Point): [Point, Point] => {
     const L = Math.hypot(b.x - a.x, b.y - a.y);
     if (L <= 1e-4) return [a, b];
     const halfBevel = Math.abs(dir * (-(b.y - a.y) / L)) * (endT / 2);
-    let na = a;
-    let nb = b;
-    if (kind === 'outgoing') {
-      const limitX = boundaryInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
-      if (nb.x + halfBevel > limitX) nb = { x: limitX - halfBevel, y: nb.y };
-    } else if (kind === 'incoming') {
-      const limitX = boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
-      if (na.x - halfBevel < limitX) na = { x: limitX + halfBevel, y: na.y };
-    } else if (kind === 'bridge' && bridgeRange) {
-      const minLeft = bridgeRange[0] + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
-      const maxRight = bridgeRange[1] - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
-      if (na.x - halfBevel < minLeft) na = { x: minLeft + halfBevel, y: na.y };
-      if (nb.x + halfBevel > maxRight) nb = { x: maxRight - halfBevel, y: nb.y };
-    }
-    return [na, nb];
+    return [
+      a.x - halfBevel < minLeft ? { x: minLeft + halfBevel, y: a.y } : a,
+      b.x + halfBevel > maxRight ? { x: maxRight - halfBevel, y: b.y } : b,
+    ];
   };
 
   [p0, p3] = clampOpenEndpoints(p0, p3);

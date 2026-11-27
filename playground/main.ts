@@ -235,6 +235,262 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 }
 `,
   },
+  {
+    label: '18. Volta 1st & 2nd Endings',
+    wrapWidth: 52,
+    code: `% 1st & 2nd endings with multi-measure volta brackets, narrow wrap splitting, dynamics & Roman numerals
+\\clef treble \\key c \\major \\time 4/4
+\\tempo "Allegretto" 4 = 112
+|: c'4\\p_"I" d'4 e'4 f'4 | g'4^"Common"_"V" e'4 c'2 |
+\\volta 1 d'4\\f\\<_"ii" e'4 f'4 g'4 | a'4 g'4 f'4\\ff d'4 :|
+\\volta 2 e'4\\mf_"iii" g'4 c''4 b'4 | c''2^"Cadence"_"I" c'2 ||
+`,
+  },
+  {
+    label: '19. Baroque Ornaments (Trill, Prall, Mordent, Turn)',
+    code: `% Key-aware ornaments (trill, prall, mordent, turn), chord trill, stacked marks & crescendo trill
+\\clef treble \\key g \\major \\time 4/4
+\\tempo "Moderato" 4 = 96
+e'4\\trill fis'4\\prall g'4\\mordent a'4\\turn |
+<g' b' d''>2\\trill e''4-.->^\\trill\\fermata^"Cadenza" d''4 |
+b'4\\prall c''4\\mordent d''2\\p\\<\\trill~ |
+d''4\\f e''4 a'4\\turn g'4 |.
+`,
+  },
+  {
+    label: '20. Ottava Brackets (8va / 8vb Grand Staff)',
+    wrapWidth: 48,
+    code: `% Grand Staff with RH 8va wrapping into (8va) across break, LH 8vb bass octaves, ornaments, slurs & hairpins
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key g \\major \\time 4/4
+    \\tempo "Andante" 4 = 92
+    g'4(\\mp b'4 \\ottava 1 d''4\\< g''4 |
+    b''4\\trill a''4 g''2\\f) |
+    e'''4(\\prall d'''4 c'''4 b''4 |
+    a''4\\mordent\\> g''4 fis''2\\p\\!) |
+    \\ottava 0 d''4(\\mp c''4 b'4 a'4 |
+    g'2\\pp) r2 |.
+  }
+  \\staff {
+    \\clef bass \\key g \\major \\time 4/4
+    g,4\\mp_"I" b,4 d2 |
+    \\ottava -1 g,,4_"I" b,,4 d,2\\f |
+    c,4_"IV" b,,4 a,,4 g,,4 |
+    d,,2\\>_"V" d,2\\p\\! |
+    \\ottava 0 g,4\\mp_"I" a,4 b,4 d4 |
+    g,2\\pp_"I" r2 |.
+  }
+}
+`,
+  },
+  {
+    label: '21. Piano Sustain Pedal (Ped. / * & Nocturne)',
+    wrapWidth: 52,
+    code: `% Nocturne-inspired G major 3/4 Grand Staff with LH arpeggios, Ped./*, syncopated re-pedal, trill, slurs & hairpins
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key g \\major \\time 3/4
+    \\tempo "Andante cantabile" 4 = 72
+    b'4(\\p\\< d''2\\trill |
+    g''4\\f) fis''8(\\prall\\> e''8 d''8 c''8\\p\\!) |
+    b'4(\\mp a'8 g'8 fis'8\\trill g'8 |
+    a'2\\> g'4\\pp) |.
+  }
+  \\staff {
+    \\clef bass \\key g \\major \\time 3/4
+    g,8\\sustainOn_"I" d8 b8 d'8 b8 d8 |
+    c8\\sustainOff\\sustainOn_"IV" g8 c'8 e'8 c'8 g8 |
+    d8\\sustainOff\\sustainOn_"V^7" a8 c'8 d'8 c'8 a8\\sustainOff |
+    g,8\\sustainOn_"I" d8 b8 d'8 g4\\sustainOff |.
+  }
+}
+`,
+  },
+  {
+    label: '22. Rolled Chord Arpeggios (Up & Down)',
+    wrapWidth: 52,
+    code: `% Eb major piano/harp Grand Staff: \\arpeggio, \\arpeggioUp, \\arpeggioDown (dense accidentals), \\sustainOn/\\sustainOff & cadence
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key ees \\major \\time 4/4
+    \\tempo "Espressivo" 4 = 84
+    <ees' g' bes' ees''>2\\arpeggio\\p\\< <bes d' f' aes'>2\\arpeggioUp |
+    <ces' ees' ges' bes'>2\\arpeggioDown\\mf\\> <bes d' f' aes'>2\\arpeggioUp\\p\\! |
+    <ees' g' bes' ees''>1\\arpeggio\\pp |.
+  }
+  \\staff {
+    \\clef bass \\key ees \\major \\time 4/4
+    <ees, bes, ees>2\\arpeggio\\sustainOn_"I" <bes, f aes>2_"V^7" |
+    <ces, ges, ces>2\\sustainOff\\sustainOn_"bVI" <bes, f bes>2\\sustainOff\\sustainOn_"V^7" |
+    <g, d g b>2\\arpeggio\\sustainOff_"V/vi" <ees, bes, ees>2\\arpeggio_"I" |.
+  }
+}
+`,
+  },
+  {
+    label: '23. Breath Marks, Caesura & CutOut Accidentals',
+    wrapWidth: 52,
+    code: `% F-minor / Eb-major chromatic chorale-nocturne: \\breathe, \\caesura & ACC-04 cutout accidental interlocking
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    \\tempo "Lento espressivo" 4 = 68
+    <f' aes' c''>2\\p\\< <beses fes'>4 <f' aes' c''>4\\mf\\breathe |
+    <ces' ees' ges' bes'>4\\mp <ees' bes' g''>4 <e' b' g''>4 r4\\breathe |
+    <ees' bes' g''>4\\mf <beses fes'>4 <e' b' g''>4\\f\\caesura r8 c''8\\pp( |
+    des''4\\p <bes' g''>4 <aes' f''>2) |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    <f, c f>2\\sustainOn_"i" <ges, des fes>4 <f, c f>4\\sustainOff\\breathe |
+    <aes, ees aes>4\\sustainOn_"III" <ces ges ces'>4 <g, d b>4\\sustainOff r4\\breathe |
+    <ees, bes, ees>4\\sustainOn_"bVII" <ges, des ges>4 <g, d g>4\\sustainOff\\caesura r4 |
+    <f, c f>2\\sustainOn_"i" <c g c'>4 <f, c f>4\\sustainOff |.
+  }
+}
+`,
+  },
+  {
+    label: '24. Stem Tremolos & Polyphonic Cross-System Slurs',
+    wrapWidth: 52,
+    code: `% Dramatic 4-bar Grand Staff: whole/half/quarter/8th stem tremolos, polyphonic mixed-direction & tuplet cross-system slurs
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    \\tempo "Allegro agitato" 4 = 108
+    <c' e' g'>1\\tremolo 16\\p\\< |
+    << { c''4\\mf d''4 e''4( \\tuplet 3/2 { g''8 a''8 b''8 } | c'''4) b''4\\f\\> a''4\\tremolo 16 g''4\\mp\\! } \\\\ { e'2\\tremolo 16 g'4( c''4 | d'4) e'4 f'2\\tremolo 16 } >>
+    e'8\\tremolo 32 f'8\\tremolo 32 g'4\\tremolo 16 <e' g' c''>2\\tremolo 16\\ff |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    <c, c>1\\tremolo 16\\p\\<\\sustainOn_"I" |
+    <c, c>2\\mf\\sustainOff\\sustainOn_"I" <g, g>2\\tremolo 32_"V" |
+    <a, a>2\\sustainOff\\sustainOn_"vi" <f, f>2\\tremolo 16_"IV" |
+    <g, g>2\\tremolo 32\\sustainOff\\sustainOn_"V" <c, c>2\\ff\\sustainOff_"I" |.
+  }
+}
+`,
+  },
+  {
+    label: '25. Partial-Chord Ties & Suspensions (4-3 / 7-6)',
+    wrapWidth: 52,
+    code: `% Palestrina/Bach-style Grand Staff suspension & partial-chord tie showcase (TIE-05)
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    \\tempo "Andante sostenuto" 4 = 72
+    <c'~ e' g'>2 <c' f' a'>4 <d' f' g'>4 |
+    <c' e' g'~>4 <d' f' g'>4 <b d' g'>4 <d' f'~ g'>4 |
+    <c' e' f'>4 <c' e'~ g'>4 <b e' gis'>2 |
+    <a c'~ e'>4 <g c' d'~>4 <g b d'>4 <c' e' g'>4 |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    c2~_"I" c4_"IV^6_4" b,4_"V^6_5" |
+    c4_"I" a,4_"ii^6" g,2~_"V^7" |
+    g,4_"V^7-6" c4_"I" e2_"V/vi" |
+    f4_"IV^6" g,4_"V^4-3" g,4_"V" c4_"I" |.
+  }
+}
+`,
+  },
+  {
+    label: '26. Scale Degrees (^1-^7) & Acciaccatura Slurs',
+    wrapWidth: 52,
+    code: `% Tonal scale-degree carets (DEG-01) & automatic acciaccatura slurs (GRC-04)
+\\clef treble \\key c \\major \\time 4/4
+\\tempo "Moderato" 4 = 96
+c'4^\\deg "1"_"I" d'4^\\deg "2" e'4^\\deg "3"_"I^6" fis'4@pivot^\\deg "#4"_"V6/V" |
+\\acciaccatura { a'8 } g'4^\\deg "5"_"V" aes'4@accent_\\deg "b6"_"bVI" \\acciaccatura { b'16 c''16 } d''4^\\deg "2"_"V^7" b'4@leading^\\deg "n7"_"V^7" |
+c''4^\\deg "1"_"I" a'4^\\deg "6"_"vi" f'4^\\deg "4"_"IV" <d' g' b'>4_\\deg "5"_"V" |
+\\acciaccatura { d''8 } c''1^\\deg "1"_"I" |.
+`,
+  },
+  {
+    label: '27. Octave Clefs (Tenor treble_8 & Bass_8)',
+    wrapWidth: 52,
+    code: `% Modern choral Tenor (treble_8) & Double Bass (bass_8) Grand Staff (CLEF-04)
+\\grandStaff {
+  \\staff {
+    \\clef treble_8 \\key d \\major \\time 4/4
+    \\tempo "Andante cantabile" 4 = 84
+    a4 b8( cis'8) d'4 a4 | \\clef treble^8 g''4( a''8 b''8) a''2 |
+    \\clef treble_8 b4 a8( g8) fis4 e4 | d1 |.
+  }
+  \\staff {
+    \\clef bass_8 \\key d \\major \\time 4/4
+    d,2_"I" g,2_"IV" | d,2_"I^6" a,2_"V" |
+    b,4_"vi" e,4_"ii^6" a,2_"V^7" | d,1_"I" |.
+  }
+}
+`,
+  },
+  {
+    label: '28. Lead-Sheet Chord Symbols (\\ch) & Dual Analysis',
+    wrapWidth: 52,
+    code: `% Jazz-classical dual analysis: Lead-Sheet chords (\\ch) & Roman numerals (CHORD-SYM-01)
+\\clef treble \\key bes \\major \\time 4/4
+\\tempo "Swing ballad" 4 = 76
+d'4\\ch "Bbmaj7/D"_"IV^6" f'4^\\ch "G7#11"_"V^7/V"( b'!8 a'8 cis''4) |
+c''4\\ch "Cm7"_"ii^7"( bes'8 a'8) g'4\\ch "F7b9"_"V^7" ges'4 |
+f'4\\ch "F#dim7"_"viio7"( fis'8 a'8) c''4( d''4) |
+bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
+`,
+  },
+  {
+    label: '29. Analysis Brackets (\\bracket Motiv / HC / PAC)',
+    wrapWidth: 52,
+    code: `% Form & cadence analysis brackets across Grand Staff + \\break (BRK-01)
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    \\grace { d''16 } c''8[@primary(\\bracket "Motiv a" b'8 a'8 g'8]) e''4~ e''4 |
+    d''4( c''4 b'2) | \\break
+    a'4( c''4)\\bracketEnd b'4 c''4 |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    <c, g, e>2\\sustainOn_"I" <f, c f>2\\sustainOff_"IV" |
+    <d, a, f>2\\sustainOn_"ii"_\\bracket "HC" <g, d f>2\\sustainOff_"V^7"\\bracketEnd |
+    <f, c f>2_"IV" <g, d f>4\\sustainOn_"V^7"_\\bracket "PAC"
+    <c, g, e>4\\sustainOff_"I"\\bracketEnd |.
+  }
+}
+`,
+  },
+  {
+    label: '30. Editorial Noteheads (\\parenthesize)',
+    wrapWidth: 52,
+    code: `% Editorial / implied parenthesized noteheads across break, chord, cautionary & arpeggio (PAR-01)
+\\clef treble \\key c \\major \\time 4/4
+\\parenthesize c''4( \\parenthesize des''?4.
+<e'' \\parenthesize f''@primary>8\\arpeggioUp) g''4~ | \\break
+\\parenthesize g''4 a''8 gis''!8 <cis'' \\parenthesize c'''>4. r8 |.
+`,
+  },
+  {
+    label: '31. Sprint 2 Capstone Showcase (Grand Staff)',
+    wrapWidth: 24,
+    code: `% Sprint 2 Capstone: \\ch + \\bracket + \\tempo + \\volta + \\parenthesize + pedal + treble_8
+\\grandStaff {
+  \\staff {
+    \\clef treble_8 \\key c \\major \\time 2/4
+    \\tempo "Moderato" 4 = 108
+    |: c'4\\ch "C"(\\bracket "Phrase A" \\parenthesize d'4) |
+    \\volta 1 e'4\\ch "Em" f'4 :|
+    \\volta 2 g'4\\bracketEnd\\ch "G" r4 |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 2/4
+    |: c2\\sustainOn_\\bracket "Pedal"_"I" |
+    g,2\\sustainOff_"V" :|
+    <g, d>4\\sustainOff\\bracketEnd_"V" r4 |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
@@ -301,6 +557,16 @@ function renderProseShowcase(): void {
   const dottedQ = renderToString('\\note 4.', { mode: 'micro', standalone });
   const rnDom = renderToString('\\rn "V^6_5/V"', { mode: 'micro', standalone });
   const figBass = renderToString('\\fig "#6/4/3"', { mode: 'micro', standalone });
+  const altoClef = renderToString('\\clef{alto}', { mode: 'micro', standalone });
+  const tenorOctClef = renderToString('\\clef{treble_8}', { mode: 'micro', standalone });
+  const time68 = renderToString('\\time 6/8', { mode: 'micro', standalone });
+  const chordFsm7 = renderToString('F#m7', { mode: 'micro', standalone });
+  const chordBbmaj7D = renderToString('Bbmaj7/D', { mode: 'micro', standalone });
+  const dynMf = renderToString('\\mf', { mode: 'micro', standalone });
+  const fermata = renderToString('\\fermata', { mode: 'micro', standalone });
+  const deg3 = renderToString('\\deg{3}', { mode: 'micro', standalone });
+  const degSharp4 = renderToString('\\deg{#4}', { mode: 'micro', standalone });
+  const degFlat6 = renderToString('\\deg{b6}', { mode: 'micro', standalone });
   const compactChord = renderToString('\\clef treble <c\' e\' g\' b\'>4', {
     mode: 'compact',
     sizeUnit: 'em',
@@ -321,15 +587,31 @@ function renderProseShowcase(): void {
     <p>
       In Harmonic Analysis, a compact Cmaj7 chord <span class="notula-compact">${compactChord}</span> or a 4-note turning motif <span class="notula-compact">${compactMotif}</span> embeds inline with automatic time-signature omission and tight margins.
     </p>
+    <p>
+      In Lead-Sheet &amp; Theory Notes, inline clefs <span class="notula-micro">${altoClef}</span> / <span class="notula-micro">${tenorOctClef}</span>, compound meters <span class="notula-micro">${time68}</span>, chord symbols <span class="notula-micro">${chordFsm7}</span> → <span class="notula-micro">${chordBbmaj7D}</span>, scale degrees <span class="notula-micro">${deg3}</span> / <span class="notula-micro">${degSharp4}</span> / <span class="notula-micro">${degFlat6}</span>, dynamics <span class="notula-micro">${dynMf}</span>, and phrasing marks <span class="notula-micro">${fermata}</span> flow smoothly inside prose.
+    </p>
   `;
 }
 
-function renderPresets(): void {
+const presetButtons: HTMLButtonElement[] = [];
+
+function syncActivePreset(): void {
+  presetButtons.forEach((btn, idx) => {
+    const isActive = idx === activePresetIndex;
+    btn.classList.toggle('active', isActive);
+    if (isActive) {
+      btn.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  });
+}
+
+function initPresets(): void {
   presetsBar.innerHTML = '';
+  presetButtons.length = 0;
   PRESETS.forEach((preset, idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `preset-btn${idx === activePresetIndex ? ' active' : ''}`;
+    btn.className = 'preset-btn';
     btn.textContent = preset.label;
     btn.addEventListener('click', () => {
       activePresetIndex = idx;
@@ -349,11 +631,13 @@ function renderPresets(): void {
         maxWidthInput.disabled = true;
       }
       bpmInput.value = '';
-      renderPresets();
+      syncActivePreset();
       updateScore();
     });
+    presetButtons.push(btn);
     presetsBar.appendChild(btn);
   });
+  syncActivePreset();
 }
 
 function updateScore(): void {
@@ -415,7 +699,7 @@ function updateScore(): void {
 }
 
 dslInput.value = PRESETS[0]!.code;
-renderPresets();
+initPresets();
 renderProseShowcase();
 updateScore();
 
@@ -433,7 +717,7 @@ modeSelect.addEventListener('change', () => {
 });
 dslInput.addEventListener('input', () => {
   activePresetIndex = -1;
-  renderPresets();
+  syncActivePreset();
   updateScore();
 });
 debugToggle.addEventListener('change', updateScore);

@@ -31,6 +31,34 @@
 - **可测不变量（Invariants）**：
   - 高音谱号下 `c'` 恒为 `staffStep = -6`；低音谱号下 `c'` 恒为 `staffStep = +6`；中音谱号下 `c'` 恒为 `staffStep = 0`。
 
+### `CLEF-04` 八度移调谱号（Octave-Transposing Clefs: `treble_8` / `treble^8` / `bass_8` / `bass^8`）`[VERIFIED-SMUFL]` / `[STANDARD]`
+- **出处**：Gould *Behind Bars* p. 7–9、`spec/smufl-mvp-metrics.json`（`Bravura 1.482`）、`src/layout/staff.ts`、`src/dsl/parser.ts`、`src/micro/micro.ts`。
+- **Verified SMuFL 度量真值表 `[VERIFIED-SMUFL]`**：
+
+| DSL 命令 | SMuFL 字形 | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) | `advanceWidth` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `\clef treble_8` | `gClef8vb` | `U+E052` | `[0, -3.512]` | `[2.684, 4.392]` | `2.684` | `7.904` | `2.656` |
+| `\clef treble^8` | `gClef8va` | `U+E053` | `[0, -2.632]` | `[2.684, 5.28]` | `2.684` | `7.912` | `2.684` |
+| `\clef bass_8` | `fClef8vb` | `U+E064` | `[-0.02, -2.976]` | `[2.736, 1.048]` | `2.756` | `4.024` | `2.736` |
+| `\clef bass^8` | `fClef8va` | `U+E065` | `[-0.02, -2.54]` | `[2.736, 1.98]` | `2.756` | `4.52` | `2.736` |
+
+- **定义与谱表定位（`CLEF_SPECS` `[STANDARD]`）**：
+
+| `ClefName` | `glyphName` | `baseClef` | `refStaffStep` | 放置 `y` (`sp`) | `refDiatonicPitch` | 参考真实音高 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `treble_8` | `gClef8vb` | `treble` | `-2`（第 2 线） | `-1.0` | `25` | G3 (`g`) |
+| `treble^8` | `gClef8va` | `treble` | `-2`（第 2 线） | `-1.0` | `39` | G5 (`g''`) |
+| `bass_8` | `fClef8vb` | `bass` | `+2`（第 4 线） | `+1.0` | `17` | F2 (`f,`) |
+| `bass^8` | `fClef8va` | `bass` | `+2`（第 4 线） | `+1.0` | `31` | F4 (`f'`) |
+
+  1. **视觉谱表步长与 `\ottava` 叠加**：`diatonicToStaffStep(diatonicPitch - 7 * (ottavaShift ?? 0), clef)` 统一按 `refStaffStep + (visualDiatonic - refDiatonicPitch)` 计算；`treble_8` 记高八度（`c'` 位于第 3 间 `staffStep = +1`），`treble^8` 记低八度（`c'''` 位于第 3 间 `staffStep = +1`），`bass_8` 记高八度（`c,` 位于第 2 间 `staffStep = -1`），`bass^8` 记低八度（`c'` 位于第 2 间 `staffStep = -1`）。单音、和弦、倚音、符杠斜率、行内换谱号、折行系统首部提示谱号及 `\grandStaff` 同步前导区均直接复用 `CLEF_SPECS[clef]`。
+  2. **调号模板继承**：`buildKeySignatureGlyphSequence` 通过 `CLEF_SPECS[clef].baseClef` 索引 `KEY_SHARP_STEPS` / `KEY_FLAT_STEPS`，保证 `treble_8`/`treble^8` 调号及取消还原记号与 `treble` 完全一致，`bass_8`/`bass^8` 与 `bass` 完全一致。
+  3. **真实发声不变性**：谱号仅决定记谱视觉位置；`buildPlaybackTimeline` 严格按 `PitchIR` 的真实绝对音高计算 MIDI 与频率（如 `\clef treble_8 c'4` 与 `\clef treble c'4` 均发 `MIDI 60` / `261.63 Hz`），跨谱号变换的延音线与和弦部分延音正常合并。
+- **可测不变量（Invariants）**：
+  - `treble_8` 下 `c'` 恒为 `staffStep = +1`（`y = +0.5 sp`）、`treble^8` 下 `c'''` 恒为 `staffStep = +1`、`bass_8` 下 `c,` 恒为 `staffStep = -1`（`y = -0.5 sp`）、`bass^8` 下 `c'` 恒为 `staffStep = -1`。
+  - `\clef treble_8 \ottava 1 c''4` 的视觉 `staffStep = +1`（等效视觉升 8vb + ottava 降 8va = 原高音谱号书写位置）。
+  - 8 种谱号下 7 升/7 降及取消调号序列的 `staffStep` 严格等于各自 `baseClef` 的 `KEY_SHARP_STEPS` / `KEY_FLAT_STEPS`。
+
 ---
 
 ## 2. 调号（Key Signatures）
@@ -138,4 +166,75 @@
 
 % 3. 调号转调与取消还原（G 大调 -> C 大调 -> Bb 大调）
 \clef treble \key g \major \time 4/4 g'4 a' b' c'' | \key c \major c''4 b' a' g' | \key bes \major bes'4 a' g' f' |.
+```
+
+---
+
+## 6. 八度移调记号（Ottava: 8va / 8vb）
+
+### `OTT-01` `\ottava 1 | -1 | 0` DSL/AST/IR 语义、发声不变性与诊断码 `[STANDARD]`
+- **出处**：Gould *Behind Bars* p. 30–33、`src/dsl/parser.ts`、`src/ir/analyze.ts`、`src/audio/timeline.ts`。
+- **定义**：
+  1. **DSL 与 AST 语法**：顶层语句 `\ottava <shift>` 仅接受整数字面量 `1`（`8va`，视觉记谱降一个八度）、`-1`（`8vb`，视觉记谱升一个八度）与 `0`（`loco`，结束当前八度跨度）。任何非法参数（如 `2`、`-2`、`-0`、小数 `1.0`、非数字或缺失参数）报解析错误 `PARSE_INVALID_OTTAVA` 且不产生 AST 节点（`OttavaShift = -1 | 0 | 1`）。
+  2. **真实音高不变性（Sounding-Pitch Invariant）**：`\ottava` **仅作用于记谱视觉位置（`OTT-02`）与括号绘制（`OTT-03`）**，绝不修改 `PitchIR.diatonicPitch`、`PitchIR.octave`、`PitchIR.alter` 或 `\relative` 的八度参照推演。`NoteOrChordEventIR` 与 `GraceEventIR` 仅附带只读元数据 `ottavaShift?: -1 | 1`（`0` 时省略）。
+  3. **跨度归约（`StaffIR.ottavas?: OttavaSpanIR[]`）**：
+     - 切换 `\ottava` 值时先闭合前一个活动跨度；若跨度内未包含任何已提交 `NoteOrChordEventIR`（仅含休止符、空白或被 `measureStopped` 截断），自动丢弃空跨度。
+     - 谱表末尾未显式写 `\ottava 0` 时自动闭合至最后一个已提交音符（`endMeasure`, `endEventId`）；连续重复相同 `\ottava` 值时合并延续而不拆分为两段。
+     - 复调 `<< ... >>` 入口通过 `startOttavaShift: currentOttava` 继承当前谱表的八度位移至双声部音符及倚音，并将双声部内按拍位排序的音符事件并入当前谱表的 `OttavaSpanIR`。
+  4. **非法上下文诊断**：
+     - `\ottava` 出现在 `<< ... >>` 复调分支内报警告 `IR_OTTAVA_IN_POLYPHONY` 并忽略；
+     - `\ottava` 出现在 `\grace` / `\acciaccatura` 块内报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  5. **试听不变性**：`buildPlaybackTimeline` 严格以 `PitchIR` 的真实音高计算 MIDI 与频率（`\ottava 1 c'''4` 与无八度记号的 `c'''4` 均发 `C6` / `MIDI 84`；`\ottava -1 c,4` 发 `C2` / `MIDI 36`），调性感知装饰音（`AUD-08`）、跨 `\ottava` 边界延音线（`\ottava 1 c'''2~ \ottava 0 c'''2`）以及大谱表双谱表独立 `\ottava 1` / `\ottava -1` 均保持声学音高完全不变。
+- **可测不变量（Invariants）**：
+  - `\ottava 1 c'''4` 的 `PitchIR.diatonicPitch` 与 `buildPlaybackTimeline` 产出的 `midi` / `frequencyHz` / `startSec` / `durationSec` 与无 `\ottava` 时完全一致。
+  - 空跨度不产生 `OttavaSpanIR`；`\ottava 1 ... \ottava -1 ...` 生成两段紧接而不重叠的 `OttavaSpanIR`；`\ottava 1 c'''2~ \ottava 0 c'''2` 在试听时间线中合并为单条 2 拍 `MIDI 84` 事件。
+
+### `OTT-02` 视觉谱表半间步长平移（`staffStep` Shift） `[STANDARD]`
+- **出处**：Gould *Behind Bars* p. 30–33、`src/layout/stems-chords.ts`、`src/layout/grace.ts`。
+- **定义**：
+  - 在 `layoutNoteColumn` 与 `layoutGraceGroup` 中，所有音符（含单音、和弦、复调双声部与倚音）统一按视觉等价音高计算离散谱表位置：
+    $$\text{staffStep}_{\text{visual}} = \text{diatonicToStaffStep}\big(\text{pitch.diatonicPitch} - 7 \times (\text{ottavaShift} ?? 0),\; \text{clef}\big)$$
+  - 下游全部布局阶段（符干朝向与长度、二度错位、加线生成、变音记号避让、附点位置、符杠斜率、延音线/圆滑线与奏法/装饰音位置）均直接基于 $\text{staffStep}_{\text{visual}}$ 计算。
+- **可测不变量（Invariants）**：
+  - 高音谱号 `\ottava 1 c'''4` 的视觉 `staffStep = +1`（第 2 间、`y = +0.5 sp`），加线数量 `=== 0`；
+  - 低音谱号 `\ottava -1 c,4` 的视觉 `staffStep = -1`（第 2 间、`y = -0.5 sp`），加线数量 `=== 0`；
+  - `\ottava 1` 下的高音倚音与复调 `v1`/`v2` 均自动继承所在谱表的 `ottavaShift`。
+
+### `OTT-03` SMuFL 八度字形度量、虚线折钩几何与跨系统续行 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：`spec/smufl-mvp-metrics.json`（`Bravura 1.482`，`glyphCount = 106`）、Gould *Behind Bars* p. 30–33、`src/layout/types.ts`、`src/layout/systems.ts`、`src/svg/emitter.ts`。
+- **Verified SMuFL 度量真值表 `[VERIFIED-SMUFL]`**：
+
+| 字形 / 默认量 | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) | `advanceWidth` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `ottavaAlta` | `U+E511` | `[0, -0.04]` | `[3.54, 1.852]` | `3.54` | `1.892` | `3.54` |
+| `ottavaBassaVb` | `U+E51C` | `[0, -0.04]` | `[3.184, 1.852]` | `3.184` | `1.892` | `3.184` |
+| `octaveParensLeft` | `U+E51A` | `[0, -0.068]` | `[0.652, 1.936]` | `0.652` | `2.004` | `0.548` |
+| `octaveParensRight` | `U+E51B` | `[-0.104, -0.068]` | `[0.548, 1.936]` | `0.652` | `2.004` | `0.548` |
+| `engravingDefaults.octaveLineThickness` | — | — | — | `0.16` | — | — |
+
+- **布局常量（`OTTAVA_CONSTANTS` `[VERIFY-BOOK]`）**：
+  - `glyphScale = 0.85`、`minClearance = 0.75 sp`、`parenGap = 0.04 sp`、`labelToLineGap = 0.35 sp`、`endRightPad = 0.25 sp`、`hookLength = 0.85 sp`、`dashArray = [0.55, 0.45] sp`、`minDashSpan = 0.45 sp`；线宽取 `metrics.engravingDefaults.octaveLineThickness ?? 0.16 sp`。
+- **数据契约与四层流水线层级序**：
+  - `GlyphRole` 新增 `'ottava'`，`LineShape['role']` 新增 `'ottavaBracket'`，且 `LineShape` 新增可选字段 `dashArray?: readonly [number, number]`（单位：`sp`）。
+  - `layoutSystemOttavas` 在单谱表及大谱表各分谱表内按严格层级顺序运行于 `layoutFingerings` **之后**、`layoutDynamicsAndHairpins` / `layoutTextAnnotations` / `layoutSystemVoltas` / `layoutTempoMarks` **之前**；每安置一个跨度即把生成的 `ottava` 与 `ottavaBracket` 包围盒压入 `obstacleBoxes` 并入 `staffItems` 参与 `GRAND-02` 谱表间距与 `SYS-05` 系统包络。
+- **几何定位与跨系统拆分规则**：
+  1. **单音跨度**（`startEventId === endEventId` 且 `sysIdx === sysA`）：将缩放 `0.85` 的 `ottavaAlta` / `ottavaBassaVb` 水平居中对齐于该列符头中心，**不绘制**虚线与折钩。
+  2. **多音起始系统**（`sysIdx === sysA`）：缩放 `0.85` 的 `ottavaAlta` / `ottavaBassaVb` 左墨迹位于 `Math.max(staffStartX, startHeadMinX)`。
+  3. **跨系统续行**（`sysA < sysIdx <= sysB`）：在 `preambleInkRightByStaff[sIdx] + incomingEdgePad`（`0.45 sp`）右缘起排布 `[octaveParensLeft, ottavaAlta | ottavaBassaVb, octaveParensRight]` 原子三字形 `(8va)` / `(8vb)`（字形缩放 `0.85`，相邻墨迹间隙 `parenGap * scale`）。
+  4. **垂直避让与虚线/折钩定位**：扫描与 `[spanLeftMinX - 0.1, endX + 0.1]` 重叠的 `obstacleBoxes`：
+     - `8va`（`shift === 1`，上方）：`floorMinY = 2.0 + staffLineThickness / 2 + minClearance`，`baseMinY = Math.max(floorMinY, maxObsY + minClearance)`，`glyphY = baseMinY - minRelY * scale`，虚线高度 `lineY = glyphY + mainGm.bBoxNE[1] * 0.78 * scale`；向下折钩自 `lineY` 延至 `lineY - hookLength`。
+     - `8vb`（`shift === -1`，下方）：`floorMaxY = -2.0 - staffLineThickness / 2 - minClearance`，`baseMaxY = Math.min(floorMaxY, minObsY - minClearance)`，`glyphY = baseMaxY - maxRelY * scale`，虚线高度 `lineY = glyphY + mainGm.bBoxNE[1] * 0.12 * scale`；向上折钩自 `lineY` 延至 `lineY + hookLength`。
+  5. **虚线与闭合钩条件**：右端点 `endX = sysIdx === sysB ? endHeadMaxX + endRightPad : closingBarlineLeftInkX - outgoingBarlinePad`，虚线起点 `dashStartX = labelMaxX + labelToLineGap`；仅当 `endX - dashStartX >= minDashSpan` 时输出水平虚线（`dashArray: [0.55, 0.45]`）；**仅在最终系统**（`sysIdx === sysB`）且虚线已发射时于 `x = endX - thickness / 2` 绘制垂直实线折钩。
+- **SVG Emitter 与 HAST 规则**：`src/svg/emitter.ts` 对具有 `dashArray` 的 `LineShape` 必须发射 `<line>`（禁止折叠为 `<rect>`），输出 `stroke-dasharray="${fmtSvgNumber(dash * pxPerSp)} ${fmtSvgNumber(gap * pxPerSp)}"` 与 `stroke-linecap="butt"`（HAST 映射为 `strokeDashArray` 数组），并在 `standalone: true` 下自动输出 `<path>`。
+- **可测不变量（Invariants）**：
+  - 单音 `\ottava 1 c'''4` 仅生成 `ottavaAlta` 字形（`0` 条 `ottavaBracket`）；多音跨度同时包含水平虚线与末端闭合钩；
+  - 跨系统八度在切出系统末尾无闭合折钩，在续行系统首部绘制 3 字形 `(8va)` / `(8vb)` 并在终结系统闭合折钩；大谱表上下谱表各自独立避让并驱动 `GRAND-02`。
+
+### 黄金测试乐句（Golden Test Snippets）
+```lilypond
+% 4. 八度记号（高音 8va 与大谱表低音 8vb 跨系统折行）
+\grandStaff {
+  \staff { \clef treble \key g \major \time 4/4 \ottava 1 d''4 g'' b''\trill a'' | e'''4 d''' c''' b'' | \ottava 0 d''2 g'2 |. }
+  \staff { \clef bass \key g \major \time 4/4 \ottava -1 g,,4 b,, d,2 | c,4 b,, a,, g,, | \ottava 0 g,1 |. }
+}
 ```

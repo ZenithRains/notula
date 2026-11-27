@@ -302,6 +302,23 @@ body {
   stroke: var(--accent) !important;
 }
 
+@media (max-height: 920px), (max-width: 1360px) {
+  .topbar {
+    padding: 8px 16px;
+  }
+  .presets-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 7px 16px;
+    gap: 6px;
+    scrollbar-width: thin;
+  }
+  .preset-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+}
+
 @media (max-width: 900px) {
   .workspace {
     grid-template-columns: 1fr;

@@ -66,9 +66,11 @@
 | `barlineSeparation` | `0.4` | 双细小节线内缘间距 |
 | `thinThickBarlineSeparation` | `0.4` | 细粗小节线内缘间距 |
 | `repeatBarlineDotSeparation` | `0.16` | 反复小节线圆点与细线的间距 |
+| `octaveLineThickness` | `0.16` | 八度记号（`8va` / `8vb`）虚线及终止折钩线宽 |
+| `pedalLineThickness` | `0.16` | 钢琴延音踏板线条线宽（SMuFL 默认线宽基线） |
 
 ### `ARCH-04` 核心字形 BBox 与锚点真值摘要 `[VERIFIED-SMUFL]`
-- **出处**：`spec/smufl-mvp-metrics.json`（完整 **98 个** SMuFL 字形以该 JSON 文件为唯一真值源，`glyphCount = 98`）。
+- **出处**：`spec/smufl-mvp-metrics.json`（完整 **117 个** SMuFL 字形以该 JSON 文件为唯一真值源，`glyphCount = 117`）。
 - **定义**：字形定位原点 `(glyph.x, glyph.y)` 对应字形字体坐标系的 `(0, 0)`；字形实际包围盒在 LayoutTree 中为 `[x + bBoxSW[0], y + bBoxSW[1]]` 至 `[x + bBoxNE[0], y + bBoxNE[1]]`。关键真值如下：
 
 | 字形名 (`glyphName`) | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` | 关键锚点 (`glyphsWithAnchors`) |
@@ -93,6 +95,21 @@
 | `accidentalParensLeft` | `U+E26A` | `[0, -0.992]` | `[0.564, 0.988]` | `0.564` | `null` |
 | `accidentalParensRight` | `U+E26B` | `[0, -0.992]` | `[0.564, 0.988]` | `0.564` | `null` |
 | `augmentationDot` | `U+E1E7` | `[0, -0.2]` | `[0.4, 0.2]` | `0.4` | `null` |
+| `ottavaAlta` | `U+E511` | `[0, -0.04]` | `[3.54, 1.852]` | `3.54` | `null` |
+| `ottavaBassaVb` | `U+E51C` | `[0, -0.04]` | `[3.184, 1.852]` | `3.184` | `null` |
+| `octaveParensLeft` | `U+E51A` | `[0, -0.068]` | `[0.652, 1.936]` | `0.652` | `null` |
+| `octaveParensRight` | `U+E51B` | `[-0.104, -0.068]` | `[0.548, 1.936]` | `0.652` | `null` |
+| `keyboardPedalPed` | `U+E650` | `[0, -0.032]` | `[4.076, 2.22]` | `4.076` | `null` |
+| `keyboardPedalUp` | `U+E655` | `[0, 0]` | `[1.8, 1.8]` | `1.8` | `null` |
+| `wiggleArpeggiatoUp` | `U+EAA9` | `[-0.132, 0]` | `[1.168, 0.476]` | `1.3` | `repeatOffset:[1.02,0]` |
+| `wiggleArpeggiatoDown` | `U+EAAA` | `[-0.132, 0]` | `[1.168, 0.476]` | `1.3` | `repeatOffset:[1.02,0]` |
+| `wiggleArpeggiatoUpArrow` | `U+EAAD` | `[-0.148, -0.232]` | `[2.104, 0.708]` | `2.252` | `repeatOffset:[2.064,0]` |
+| `wiggleArpeggiatoDownArrow` | `U+EAAE` | `[-0.036, -0.172]` | `[2.216, 0.768]` | `2.252` | `repeatOffset:[2.064,0]` |
+| `breathMarkComma` | `U+E4CE` | `[0.004, 0.008]` | `[0.608, 1.004]` | `0.604` | `null` |
+| `caesura` | `U+E4D1` | `[0, -0.004]` | `[1.536, 2.128]` | `1.536` | `null` |
+| `tremolo1` | `U+E220` | `[-0.6, -0.372]` | `[0.6, 0.376]` | `1.2` | `null` |
+| `tremolo2` | `U+E221` | `[-0.604, -0.748]` | `[0.596, 0.748]` | `1.2` | `null` |
+| `tremolo3` | `U+E222` | `[-0.6, -1.12]` | `[0.6, 1.112]` | `1.2` | `null` |
 
 ---
 

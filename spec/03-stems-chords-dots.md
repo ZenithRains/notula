@@ -110,7 +110,7 @@
       - 若 `pref` 空闲，则占用 `pref`；
       - 若已被占用，则从偏移序列 `[ -2, +2, -4, +4, -6, +6, ... ]`（即以 `pref` 为中心，按 `1, 2, 3...` 个线间距离向内/外交替扩展，优先向内/向下退让以贴近和弦重心）寻找第一个不在 `occupiedDotSteps` 中的奇数步长并占用，确保对任意音数和弦（如 `<b' c'' d'' e''>4.`）永不耗尽候选！
   - **水平位置**：
-    - `dotStartX = maxRightInkEdge + 0.45 sp` `[VERIFY-BOOK]`（其中 `maxRightInkEdge` 取该列实际已定位的符头及可能重叠的独立朝上符尾 BBox 最右缘）。
+    - `dotStartX = maxRightInkEdge + 0.45 sp` `[VERIFY-BOOK]`（其中 `maxRightInkEdge` 取该列实际已定位的符头、可能重叠的独立朝上符尾以及 `PAR-01` 右括弧 `parenRightMaxX` 的 BBox 最右缘）。
     - 双附点（`..`）：第二个附点与第一个同行，`dot2X = dot1X + augmentationDot.width + 0.35 sp` `[VERIFY-BOOK]`（`0.4 + 0.35 = 0.75 sp` 步进）。
 
 ---
@@ -151,6 +151,35 @@
   - 在 `3/4`、`6/8`、`C|`、`targetWidth` 拉伸、显式/自动断行、`|:` / `:|` 反复小节线及大谱表静默低音声部下，`|(restWhole.bbox.minX + restWhole.bbox.maxX) / 2 - (leftBoundX + rightBoundX) / 2| <= 0.001 sp`。
   - `\measureRest` 后的音符/休止符仍沿用 `\measureRest` 之前的持久时值（如 `c'4` 接下小节 `\measureRest` 再接 `d'`，则 `d'` 仍为四分音符）。
 
+---
+
+## 7. 括弧音符与编辑/暗示音（Parenthesized Noteheads）
+
+### `PAR-01` 括弧音符与编辑/暗示音（Parenthesized Noteheads: `\parenthesize`） `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 82–83, 128；SMuFL Specification + `spec/smufl-mvp-metrics.json`（Bravura 1.482 官方实测真值，`glyphCount = 123`）。
+- **Bravura 1.482 字形度量（`[VERIFIED-SMUFL]`）**：
+  - `noteheadParenthesisLeft`（`U+E0F5`）：`bBoxSW = [0, -0.724]`，`bBoxNE = [0.436, 0.724]`，`width = 0.436`，`height = 1.448`，`advanceWidth = 0.292`
+  - `noteheadParenthesisRight`（`U+E0F6`）：`bBoxSW = [-0.144, -0.724]`，`bBoxNE = [0.292, 0.724]`，`width = 0.436`，`height = 1.448`，`advanceWidth = 0.292`
+- **布局计算顺序与单调外推算法（`layoutNoteheadParentheses`）**：
+  1. **裸符头优先**：先以裸物理符头完成全部符头定位（含 `CHORD-01` 二度错位）、符干（`STEM-01`–`03`）、独立符尾 / 成杠符干方向净空段与加线（`STAFF-06`）。`PositionedHead.glyph` 始终保持物理符头不变，仅当 `parenthesized === true` 时挂载 `PositionedHead.parentheses?: readonly [GlyphBox, GlyphBox]`。
+  2. **低音到高音、左先右后单调外推**：由共享辅助函数 `layoutNoteheadParentheses`（`stems-chords.ts` 主音列与 `grace.ts` 倚音列共用）按 `staffStep` 从低到高依次处理受标记符头，每颗音符先放左括弧（`noteheadParenthesisLeft`）再放右括弧（`noteheadParenthesisRight`），垂直原点 `gy = staffStep * 0.5`，缩放 `scale` 取宿主音 `1.0` 或倚音 `graceScale = 0.65`，并继承对应符头的 `color`、`highlightTag` 与 `sourceId`（或同度合并时的 `sourceIds`）：
+     - 光学间隙常量：`opticalGap = 0.12 * scale`（`PAREN_CONSTANTS.opticalGapSp = 0.12 sp` `[VERIFY-BOOK]`）；
+     - 左括弧首选原点：`originX_L = H.minX - opticalGap - scale * L.bBoxNE[0]`；
+     - 右括弧首选原点：`originX_R = H.maxX + opticalGap - scale * R.bBoxSW[0]`；
+     - 若候选括弧在垂直方向上与任意已有障碍物（裸符头、加线、符干、符尾 / 成杠符干清障段、以及已放置的其他 `parentheses`）重叠，则仅沿外侧单调推移直至水平间距 `>= opticalGap`（迭代至不动点，每轮只向外推不回缩）。
+     - **孤立黑符头精确参考区间**（`noteheadBlack` 置于 `x = 0`，`scale = 1`，`H = [0, 1.18]`）：
+       - 左括弧：`originX_L = 0 - 0.12 - 0.436 = -0.556`，X 墨迹区间严格为 `[-0.556, -0.120] sp`；
+       - 右括弧：`originX_R = 1.18 + 0.12 - (-0.144) = 1.444`，X 墨迹区间严格为 `[1.300, 1.736] sp`。
+  3. **下游障碍传递、列边界与跨声部联动**：
+     - **变音记号、琶音与附点**：将已放置的 `parentheses` BBox 传入和弦变音记号避让列表（`ACC-01`–`ACC-04`，保持 `?` 提示变音自有小括号与变音符号成组）及琶音（`ARP-02`）清障列表；附点水平起点遵循 `dotStartX = max(rightHeadMaxX, flagRightMaxX, parenRightMaxX) + 0.45 sp` `[VERIFY-BOOK]`，并保留 `DOT-01` 行分配规则。
+     - **跨声部复调（`POLY-03`、`POLY-04`）**：单音同度合并要求双方 `Boolean(v1.parenthesized) === Boolean(v2.parenthesized)` 一致——全标记同度合并后共享 1 颗符头与 1 对括弧（携带合并 `sourceIds: [v1.id, v2.id]` 并避让双侧符干），混用标记同度保持不合并（`non-merge`）；`resolveVoicePairCollision` 在发生垂直重叠括弧碰撞时继续将右侧声部向外移开，将 `parentheses` 纳入休止符避让障碍，并以含括弧的障碍集重算跨声部变音、琶音与附点。
+     - **宽度规划与延音/圆滑线**：括弧墨迹计入 `leftExtent`、`rightExtent`、间距 Rod、DP 断行宽度、调试边界与最终 `LayoutTree` 包围盒；延音线（`resolveTieHeadEdgeX`）与圆滑线/短倚音连线避让规范见 [spec/07-ties-slurs.md](file:///Users/catoarcus/Scores/spec/07-ties-slurs.md)。
+     - **SVG 溯源与音频完全中立**：`GlyphBox.role` 新增 `'noteheadParenthesis'` 并加入 `PLAYBACK_OWNED_GLYPH_ROLES`，使 `data-event-id`（及同度合并 `sourceIds`）在 Font 模式与 Standalone `<defs><path>`/`<use>` 模式下均可同步跟随播放高亮；`buildPlaybackTimeline` 对 `\parenthesize` 保持 100% 音频中立（零事件、零起止时间与零力度变化）。
+- **可测不变量（Invariants）**：
+  - `\clef treble \parenthesize c'4 |.`（孤立四分黑符头，`x = 0`）：左、右括弧相对符头原点的 X 区间分别严格落于 `[-0.556, -0.120] sp` 与 `[1.300, 1.736] sp`（误差 `<= 0.001 sp`）。
+  - 同一乐句增删 `\parenthesize` 前后，`buildPlaybackTimeline(ir)` 产出的全部 `events`、`visualSpans`、`totalDurationSec` 与 `bpm` 逐字段深度相等。
+  - 双声部 `<< { \parenthesize c''4 } \\ { \parenthesize c''4 } >>` 合并为单一共享符头与单一括弧对且 `sourceIds.length === 2`；`<< { \parenthesize c''4 } \\ { c''4 } >>` 不合并而维持分列。
+
 ### 黄金测试乐句（Golden Test Snippets）
 ```lilypond
 % 1. 二度错位、四音簇与和弦附点
@@ -162,4 +191,9 @@
 
 % 3. 居中整小节休止符（REST-02：含延长记号、分析标注与反复/换行兼容）
 \clef treble \time 3/4 \measureRest\fermata | \measureRest_"Tacet" | \measureRest :|
+
+% 4. 括弧音符与编辑/暗示音（PAR-01：跨行延音、和弦内单音琶音、附点与提示变音避让）
+\clef treble \key c \major \time 4/4
+\parenthesize c''4( \parenthesize des''?4. <e'' \parenthesize f''@primary>8\arpeggioUp) g''4~ |
+\parenthesize g''4 a''8 gis''!8 <cis'' \parenthesize c'''>4. r8 |.
 ```

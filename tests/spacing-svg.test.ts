@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { rational } from '../src/core/rational.js';
 import { analyze, BRAVURA_METRICS, compile, emitSvg, layoutScore, parse } from '../src/index.js';
-import { computeIdealSpace, computeSMin, resolveScoreDMin } from '../src/layout/spacing.js';
+import {
+  buildBarlineShapes,
+  buildConnectedBarlineShapes,
+  computeIdealSpace,
+  computeSMin,
+  resolveScoreDMin,
+} from '../src/layout/spacing.js';
+import type { BarlineKind } from '../src/dsl/ast.js';
 import type { GlyphBox } from '../src/layout/types.js';
 
 describe('Horizontal Spacing and SVG Emitter (SPC-01..05, ARCH-06)', () => {
@@ -77,5 +84,60 @@ describe('Horizontal Spacing and SVG Emitter (SPC-01..05, ARCH-06)', () => {
 
     const glyphs = res1.layout.items.filter((i): i is GlyphBox => i.kind === 'glyph');
     expect(glyphs.length).toBeGreaterThan(0);
+  });
+
+  it('produces exact expected barline geometry and maintains parity with buildConnectedBarlineShapes for all 6 kinds', () => {
+    const { thinBarlineThickness, thickBarlineThickness, barlineSeparation, repeatBarlineDotSeparation, staffLineThickness } =
+      BRAVURA_METRICS.engravingDefaults;
+    const halfSpan = 2 + staffLineThickness / 2;
+    const x0 = 12.5;
+    const kinds: readonly BarlineKind[] = ['|', '||', '|.', '|:', ':|', ':|:'];
+    for (const kind of kinds) {
+      const single = buildBarlineShapes(kind, x0, BRAVURA_METRICS);
+      const connected = buildConnectedBarlineShapes(kind, x0, [0], BRAVURA_METRICS);
+      expect(single).toEqual(connected);
+      expect(single.totalWidth).toBeGreaterThan(0);
+      expect(single.rightEdgeX).toBeGreaterThan(x0);
+      for (const l of single.shapes) {
+        expect(l.y1).toBeCloseTo(-halfSpan, 6);
+        expect(l.y2).toBeCloseTo(halfSpan, 6);
+        expect(l.role).toBe('barline');
+      }
+      for (const d of single.dots) {
+        expect(d.glyphName).toBe('repeatDot');
+        expect(d.role).toBe('repeatDot');
+        expect(Math.abs(d.y)).toBe(0.5);
+      }
+    }
+
+    const bar = buildBarlineShapes('|', x0, BRAVURA_METRICS);
+    expect(bar.shapes).toHaveLength(1);
+    expect(bar.dots).toHaveLength(0);
+
+    const dbl = buildBarlineShapes('||', x0, BRAVURA_METRICS);
+    expect(dbl.shapes).toHaveLength(2);
+    expect(dbl.dots).toHaveLength(0);
+    expect(dbl.shapes[1]!.x1 - dbl.shapes[0]!.x1).toBeCloseTo(thinBarlineThickness + barlineSeparation, 6);
+
+    const fin = buildBarlineShapes('|.', x0, BRAVURA_METRICS);
+    expect(fin.shapes).toHaveLength(2);
+    expect(fin.dots).toHaveLength(0);
+    expect(fin.shapes[0]!.thickness).toBe(thinBarlineThickness);
+    expect(fin.shapes[1]!.thickness).toBe(thickBarlineThickness);
+
+    const repStart = buildBarlineShapes('|:', x0, BRAVURA_METRICS);
+    expect(repStart.shapes).toHaveLength(2);
+    expect(repStart.dots).toHaveLength(2);
+    expect(repStart.dots[0]!.x).toBeGreaterThan(repStart.shapes[1]!.x1);
+
+    const repEnd = buildBarlineShapes(':|', x0, BRAVURA_METRICS);
+    expect(repEnd.shapes).toHaveLength(2);
+    expect(repEnd.dots).toHaveLength(2);
+    expect(repEnd.dots[0]!.x).toBeLessThan(repEnd.shapes[0]!.x1);
+
+    const repBoth = buildBarlineShapes(':|:', x0, BRAVURA_METRICS);
+    expect(repBoth.shapes).toHaveLength(3);
+    expect(repBoth.dots).toHaveLength(4);
+    expect(repeatBarlineDotSeparation).toBeGreaterThan(0);
   });
 });

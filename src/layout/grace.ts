@@ -2,16 +2,21 @@ import type { BaseDurationDen, ClefName } from '../dsl/ast.js';
 import type { GraceEventIR, PitchIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { layoutChordAccidentals } from './accidentals.js';
-import { resolveHighlightColor } from './annotations.js';
+import { collectObstacleBoxes, getItemBBox, resolveHighlightColor } from './annotations.js';
 import { BEAM_CONSTANTS, buildBeamSegmentsFromCounts } from './beaming.js';
 import { diatonicToStaffStep } from './staff.js';
-import { allocateChordDotSteps } from './stems-chords.js';
+import { allocateChordDotSteps, layoutNoteheadParentheses } from './stems-chords.js';
+import { buildVariableBezier, cubicPoint } from './ties-slurs.js';
 import {
   makeGlyphBox,
   shiftItemX,
+  type BBox,
+  type BezierCurveShape,
+  type ColumnLayout,
   type GlyphBox,
   type LayoutItem,
   type LineShape,
+  type Point,
   type PolygonShape,
   type PositionedHead,
 } from './types.js';
@@ -40,23 +45,39 @@ const FLAG_UP_FOR_DEN: Readonly<Partial<Record<BaseDurationDen, SmuflGlyphName>>
 };
 
 function itemHorizontalBounds(item: LayoutItem): { minX: number; maxX: number } {
-  if (item.kind === 'glyph') {
-    return { minX: item.bbox.minX, maxX: item.bbox.maxX };
-  }
   if (item.kind === 'line') {
     const padX = Math.abs(item.y2 - item.y1) > 1e-6 ? item.thickness / 2 : 0;
     return { minX: Math.min(item.x1, item.x2) - padX, maxX: Math.max(item.x1, item.x2) + padX };
   }
-  if (item.kind === 'polygon') {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    for (const pt of item.points) {
-      if (pt.x < minX) minX = pt.x;
-      if (pt.x > maxX) maxX = pt.x;
-    }
-    return { minX, maxX };
+  return getItemBBox(item);
+}
+
+function expandBoundsX(
+  items: readonly LayoutItem[],
+  initMin = Infinity,
+  initMax = -Infinity
+): { minX: number; maxX: number } {
+  let minX = initMin;
+  let maxX = initMax;
+  for (const it of items) {
+    const b = itemHorizontalBounds(it);
+    minX = Math.min(minX, b.minX);
+    maxX = Math.max(maxX, b.maxX);
   }
-  return { minX: 0, maxX: 0 };
+  return { minX, maxX };
+}
+
+function resolveSharedGraceHighlight(
+  events: readonly GraceEventIR[],
+  palette?: Readonly<Record<string, string>>
+): { tag?: string; color?: string } {
+  const first = events[0]?.notes[0]?.highlight ?? events[0]?.highlight;
+  const tag =
+    first !== undefined &&
+    events.every((e) => e.notes.every((p) => (p.highlight ?? e.highlight) === first))
+      ? first
+      : undefined;
+  return { tag, color: resolveHighlightColor(tag, palette) };
 }
 
 function buildScaledLedgers(
@@ -111,9 +132,19 @@ function buildScaledLedgers(
   return lines;
 }
 
+export interface AcciaccaturaSlurSource {
+  readonly x: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly parenMinY?: number;
+  readonly color?: string;
+  readonly highlightTag?: string;
+}
+
 export interface GraceLayoutResult {
   readonly items: readonly LayoutItem[];
   readonly leftExtent: number;
+  readonly acciaccaturaSlurSource?: AcciaccaturaSlurSource;
 }
 
 export function layoutGracePrefix(
@@ -177,7 +208,8 @@ export function layoutGracePrefix(
     }
   }
 
-  const mkSlash = (
+  const mkLine = (
+    role: 'stem' | 'graceSlash',
     x1: number,
     y1: number,
     x2: number,
@@ -191,8 +223,8 @@ export function layoutGracePrefix(
     y1,
     x2,
     y2,
-    thickness: GRACE_CONSTANTS.slashThickness,
-    role: 'graceSlash',
+    thickness: role === 'stem' ? stemT : GRACE_CONSTANTS.slashThickness,
+    role,
     color,
     highlightTag,
     sourceId,
@@ -208,13 +240,18 @@ export function layoutGracePrefix(
     readonly rightExt: number;
     readonly sharedColor?: string;
     readonly sharedTag?: string;
+    readonly lowestHead?: GlyphBox;
+    readonly lowestParenMinY?: number;
   }
 
   const localCols: LocalGraceCol[] = graceEvents.map((ev, colIdx) => {
     const nhName = NOTEHEAD_FOR_DEN[ev.baseDen];
     const headM = metrics.glyphs[nhName];
     const sorted = ev.notes
-      .map((pitch) => ({ pitch, step: diatonicToStaffStep(pitch.diatonicPitch, clef) }))
+      .map((pitch) => ({
+        pitch,
+        step: diatonicToStaffStep(pitch.diatonicPitch - 7 * (ev.ottavaShift ?? 0), clef),
+      }))
       .sort((a, b) => a.step - b.step);
 
     const displaced = new Array<boolean>(sorted.length).fill(false);
@@ -248,15 +285,9 @@ export function layoutGracePrefix(
       };
     });
 
-    const firstTag = sorted[0]?.pitch.highlight ?? ev.highlight;
-    const sharedTag =
-      firstTag !== undefined && sorted.every((n) => (n.pitch.highlight ?? ev.highlight) === firstTag)
-        ? firstTag
-        : undefined;
-    const sharedColor = resolveHighlightColor(sharedTag, palette);
+    const { tag: sharedTag, color: sharedColor } = resolveSharedGraceHighlight([ev], palette);
 
     const ledgers = buildScaledLedgers(heads, metrics, ev.id, sharedColor, sharedTag);
-    const accs = layoutChordAccidentals(sorted, heads, ledgers, metrics, ev.id, sc, palette);
 
     const upAnchor = headM.anchors?.stemUpSE ?? [headM.width, 0.168];
     const stemX = upAnchor[0] * sc - stemT / 2;
@@ -290,7 +321,8 @@ export function layoutGracePrefix(
           ) {
             const sw = flagM.anchors.graceNoteSlashSW;
             const ne = flagM.anchors.graceNoteSlashNE;
-            slash = mkSlash(
+            slash = mkLine(
+              'graceSlash',
               fx + sw[0] * sc,
               fy + sw[1] * sc,
               fx + ne[0] * sc,
@@ -303,22 +335,12 @@ export function layoutGracePrefix(
         }
       }
 
-      stem = {
-        kind: 'line',
-        x1: stemX,
-        y1: startY,
-        x2: stemX,
-        y2: actualEndY,
-        thickness: stemT,
-        role: 'stem',
-        color: sharedColor,
-        highlightTag: sharedTag,
-        sourceId: ev.id,
-      };
+      stem = mkLine('stem', stemX, startY, stemX, actualEndY, sharedColor, sharedTag, ev.id);
 
       if (shouldSlashCol[colIdx] && !slash) {
         const cy = actualEndY - 0.55 * sc;
-        slash = mkSlash(
+        slash = mkLine(
+          'graceSlash',
           stemX - 0.65 * sc,
           cy - 0.55 * sc,
           stemX + 0.75 * sc,
@@ -330,11 +352,33 @@ export function layoutGracePrefix(
       }
     }
 
-    const colItems: LayoutItem[] = [
-      ...ledgers,
-      ...heads.map((h) => h.glyph),
-      ...accs,
-    ];
+    const stemObstacle: BBox | null = stem
+      ? getItemBBox(stem)
+      : runByCol[colIdx] && ev.baseDen !== 1
+        ? {
+            minX: stemX - stemT / 2,
+            maxX: stemX + stemT / 2,
+            minY: minY + upAnchor[1] * sc,
+            maxY: Infinity,
+          }
+        : null;
+    const headsWithParens = layoutNoteheadParentheses(
+      heads,
+      sorted.map((n) => Boolean(n.pitch.parenthesized)),
+      ledgers,
+      stemObstacle,
+      flag,
+      metrics,
+      sc
+    );
+    const accs = layoutChordAccidentals(sorted, headsWithParens, ledgers, metrics, ev.id, sc, palette);
+
+    const colItems: LayoutItem[] = [...ledgers];
+    for (const h of headsWithParens) {
+      colItems.push(h.glyph);
+      if (h.parentheses) colItems.push(h.parentheses[0], h.parentheses[1]);
+    }
+    colItems.push(...accs);
     if (stem) colItems.push(stem);
     if (flag) colItems.push(flag);
     if (slash) colItems.push(slash);
@@ -342,7 +386,12 @@ export function layoutGracePrefix(
     if (ev.dots > 0) {
       const sortedDesc = [...sorted].sort((a, b) => b.step - a.step);
       let maxRightInk = stem ? stem.x1 + stem.thickness / 2 : -Infinity;
-      for (const h of heads) maxRightInk = Math.max(maxRightInk, h.glyph.bbox.maxX);
+      for (const h of headsWithParens) {
+        maxRightInk = Math.max(maxRightInk, h.glyph.bbox.maxX);
+        if (h.parentheses) {
+          maxRightInk = Math.max(maxRightInk, h.parentheses[0].bbox.maxX, h.parentheses[1].bbox.maxX);
+        }
+      }
 
       const dotSteps = allocateChordDotSteps(sortedDesc.map((n) => n.step));
       const dotM = metrics.glyphs.augmentationDot;
@@ -381,15 +430,25 @@ export function layoutGracePrefix(
       }
     }
 
-    let leftExt = runByCol[colIdx] ? stemX - stemT / 2 : Infinity;
-    let rightExt = runByCol[colIdx] ? stemX + stemT / 2 : -Infinity;
-    for (const it of colItems) {
-      const b = itemHorizontalBounds(it);
-      leftExt = Math.min(leftExt, b.minX);
-      rightExt = Math.max(rightExt, b.maxX);
-    }
+    const { minX: leftExt, maxX: rightExt } = expandBoundsX(
+      colItems,
+      runByCol[colIdx] ? stemX - stemT / 2 : Infinity,
+      runByCol[colIdx] ? stemX + stemT / 2 : -Infinity
+    );
 
-    return { ev, items: colItems, stemX, minY, maxY, leftExt, rightExt, sharedColor, sharedTag };
+    return {
+      ev,
+      items: colItems,
+      stemX,
+      minY,
+      maxY,
+      leftExt,
+      rightExt,
+      sharedColor,
+      sharedTag,
+      lowestHead: headsWithParens[0]?.glyph,
+      lowestParenMinY: headsWithParens[0]?.parentheses?.[0].bbox.minY,
+    };
   });
 
   // Position local grace columns relative to grace origin 0
@@ -438,29 +497,15 @@ export function layoutGracePrefix(
         const gc = run[k]!;
         const sx = runStemXs[k]!;
         const topY = outerY0 + slope * (sx - x0);
-        localGroupItems.push({
-          kind: 'line',
-          x1: sx,
-          y1: gc.minY + anchorY,
-          x2: sx,
-          y2: topY - bThick / 2,
-          thickness: stemT,
-          role: 'stem',
-          color: gc.sharedColor,
-          highlightTag: gc.sharedTag,
-          sourceId: gc.ev.id,
-        });
+        localGroupItems.push(
+          mkLine('stem', sx, gc.minY + anchorY, sx, topY - bThick / 2, gc.sharedColor, gc.sharedTag, gc.ev.id)
+        );
       }
 
-      const firstRunTag = run[0]?.ev.notes[0]?.highlight ?? run[0]!.ev.highlight;
-      const beamSharedTag =
-        firstRunTag !== undefined &&
-        run.every((gc) =>
-          gc.ev.notes.every((p) => (p.highlight ?? gc.ev.highlight) === firstRunTag)
-        )
-          ? firstRunTag
-          : undefined;
-      const beamSharedColor = resolveHighlightColor(beamSharedTag, palette);
+      const { tag: beamSharedTag, color: beamSharedColor } = resolveSharedGraceHighlight(
+        run.map((gc) => gc.ev),
+        palette
+      );
 
       const segments = buildBeamSegmentsFromCounts(
         run.map((c) => c.ev.beamCount),
@@ -488,7 +533,8 @@ export function layoutGracePrefix(
 
       if (runSpec.slash) {
         localGroupItems.push(
-          mkSlash(
+          mkLine(
+            'graceSlash',
             x0 - 0.5 * sc,
             outerY0 - 1.1 * sc,
             x0 + 0.9 * sc,
@@ -502,10 +548,7 @@ export function layoutGracePrefix(
   }
 
   // Pre-shift full ink bounds across ALL emitted items (stems, slashes, dots, flags, beamlets)
-  let groupRight = -Infinity;
-  for (const item of localGroupItems) {
-    groupRight = Math.max(groupRight, itemHorizontalBounds(item).maxX);
-  }
+  const groupRight = expandBoundsX(localGroupItems).maxX;
   const shiftToHost = hostLeftInkX - GRACE_CONSTANTS.toHostGap - groupRight;
 
   const items: LayoutItem[] = [];
@@ -516,5 +559,183 @@ export function layoutGracePrefix(
     minLeft = Math.min(minLeft, itemHorizontalBounds(shifted).minX);
   }
 
-  return { items, leftExtent: minLeft };
+  // GRC-04: Locate final acciaccatura block's first grace column for automatic slur anchoring
+  let lastAccIdx = -1;
+  for (let i = graceEvents.length - 1; i >= 0; i--) {
+    if (graceEvents[i]!.acciaccatura) {
+      lastAccIdx = i;
+      break;
+    }
+  }
+  let acciaccaturaSlurSource: AcciaccaturaSlurSource | undefined;
+  if (lastAccIdx >= 0) {
+    const lastEv = graceEvents[lastAccIdx]!;
+    const targetBlockId = lastEv.graceBlockId;
+    let firstIdx = lastAccIdx;
+    while (firstIdx > 0) {
+      const prev = graceEvents[firstIdx - 1]!;
+      if (!prev.acciaccatura) break;
+      if (targetBlockId !== undefined || prev.graceBlockId !== undefined) {
+        if (prev.graceBlockId !== targetBlockId) break;
+      } else if (prev.graceBeamGroup !== lastEv.graceBeamGroup) {
+        break;
+      }
+      firstIdx -= 1;
+    }
+    const firstCol = localCols[firstIdx]!;
+    if (firstCol.lowestHead) {
+      const gx = xs[firstIdx]! + shiftToHost;
+      const minX = firstCol.lowestHead.bbox.minX + gx;
+      const maxX = firstCol.lowestHead.bbox.maxX + gx;
+      acciaccaturaSlurSource = {
+        x: (minX + maxX) / 2,
+        minY: firstCol.lowestHead.bbox.minY,
+        maxY: firstCol.lowestHead.bbox.maxY,
+        ...(firstCol.lowestParenMinY !== undefined ? { parenMinY: firstCol.lowestParenMinY } : {}),
+        color: firstCol.sharedColor,
+        highlightTag: firstCol.sharedTag,
+      };
+    }
+  }
+
+  return {
+    items,
+    leftExtent: minLeft,
+    ...(acciaccaturaSlurSource ? { acciaccaturaSlurSource } : {}),
+  };
+}
+
+/**
+ * GRC-04: Automatic grace-to-host slurs for \acciaccatura blocks (curved below, dir = -1).
+ */
+export function layoutAcciaccaturaSlurs(
+  staffCols: ReadonlyArray<{ readonly col: ColumnLayout; readonly x: number }>,
+  existingItems: readonly LayoutItem[],
+  metrics: SmuflMetrics
+): BezierCurveShape[] {
+  const candidates = staffCols.filter((c) => c.col.acciaccaturaSlurSource && c.col.heads.length > 0);
+  if (candidates.length === 0) return [];
+
+  const endT = metrics.engravingDefaults.slurEndpointThickness * 0.85;
+  const midT = metrics.engravingDefaults.slurMidpointThickness * 0.85;
+  const endHalfT = endT / 2;
+  const ctrlHalfT = (midT - 0.25 * endT) / 1.5;
+  const pad = 0.15;
+  const inRange = (v: number, lo: number, hi: number): boolean => v >= lo && v <= hi;
+
+  const shapes: BezierCurveShape[] = [];
+  for (const { col, x } of candidates) {
+    const src = col.acciaccaturaSlurSource!;
+    const hostHead = col.heads[0]!;
+    let p0: Point = {
+      x: x + src.x,
+      y: (src.parenMinY !== undefined ? Math.min(src.minY, src.parenMinY) : src.minY) - 0.22,
+    };
+    const p3X =
+      x +
+      (col.stemDir === 'down'
+        ? hostHead.glyph.bbox.minX + 0.12
+        : (hostHead.glyph.bbox.minX + hostHead.glyph.bbox.maxX) / 2 - 0.10);
+    if (p3X - p0.x < 0.25) continue;
+    const hostMinY = hostHead.parentheses
+      ? Math.min(hostHead.glyph.bbox.minY, hostHead.parentheses[0].bbox.minY)
+      : hostHead.glyph.bbox.minY;
+    let p3: Point = { x: p3X, y: hostMinY - 0.25 };
+
+    const initSpan = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+    if (!Number.isFinite(initSpan) || initSpan <= 1e-4) continue;
+
+    let lift = (4 / 3) * Math.max(0.45, Math.min(1.15, 0.35 + 0.14 * initSpan));
+    const makeCtrls = (a: Point, b: Point, l: number): [Point, Point, number, number, number] => {
+      const vx = b.x - a.x;
+      const vy = b.y - a.y;
+      const sp = Math.hypot(vx, vy);
+      const nx = vy / sp;
+      const ny = -vx / sp;
+      return [
+        { x: a.x + vx * 0.28 + nx * l, y: a.y + vy * 0.28 + ny * l },
+        { x: a.x + vx * 0.72 + nx * l, y: a.y + vy * 0.72 + ny * l },
+        nx,
+        ny,
+        sp,
+      ];
+    };
+    let [p1, p2, nx, ny, span] = makeCtrls(p0, p3, lift);
+
+    const xLo = p0.x - 0.05;
+    const xHi = p3.x + 0.05;
+    const matchesOwnId = (it: { readonly sourceId?: string; readonly sourceIds?: readonly string[] }): boolean =>
+      it.sourceId === col.event.id || (it.sourceIds?.includes(col.event.id) ?? false);
+    const activeObs = collectObstacleBoxes(
+      existingItems.filter((item) => {
+        if (item.kind === 'line') {
+          if (item.role === 'staffLine' || item.role === 'barline') return false;
+          if (item.role === 'stem' && matchesOwnId(item)) return false;
+        } else if (item.kind === 'glyph' && item.role === 'notehead') {
+          if (item.scale >= 1) {
+            if (matchesOwnId(item)) return false;
+          } else if (
+            Math.abs((item.bbox.minX + item.bbox.maxX) / 2 - p0.x) < 0.05 &&
+            Math.abs(item.bbox.minY - src.minY) < 0.05
+          ) {
+            return false;
+          }
+        }
+        if (item.kind === 'bezierPath') return true;
+        const b = getItemBBox(item);
+        return b.maxX >= xLo && b.minX <= xHi;
+      })
+    ).filter((obs) => obs.maxX >= xLo && obs.minX <= xHi);
+
+    if (activeObs.length > 0) {
+      const steps = Math.max(48, Math.ceil(span * 24));
+      for (let iter = 0; iter < 12; iter++) {
+        let maxDeficit = 0;
+        let leftDeficit = 0;
+        let rightDeficit = 0;
+        let midDeficit = 0;
+        const nyScale = Math.max(0.35, -ny);
+        for (let s = 1; s < steps; s++) {
+          const t = s / steps;
+          const u = 1 - t;
+          const pt = cubicPoint(p0, p1, p2, p3, t);
+          const halfT = endHalfT * (u * u * u + t * t * t) + ctrlHalfT * (3 * u * t);
+          const innerX = pt.x - nx * halfT;
+          if (!inRange(pt.x, xLo, xHi) && !inRange(innerX, xLo, xHi)) continue;
+          const upperY = pt.y - ny * halfT;
+          const lowerY = pt.y + ny * halfT;
+          for (const obs of activeObs) {
+            if (!inRange(pt.x, obs.minX - 0.05, obs.maxX + 0.05) && !inRange(innerX, obs.minX - 0.05, obs.maxX + 0.05)) {
+              continue;
+            }
+            if (obs.maxY >= lowerY - pad && obs.minY < upperY + pad) {
+              const deficit = upperY + pad - obs.minY;
+              if (deficit > 0) {
+                if (deficit > maxDeficit) maxDeficit = deficit;
+                if (t <= 0.22 && deficit > leftDeficit) leftDeficit = deficit;
+                if (t >= 0.78 && deficit > rightDeficit) rightDeficit = deficit;
+                if (t > 0.12 && t < 0.88 && deficit > midDeficit) midDeficit = deficit;
+              }
+            }
+          }
+        }
+        if (maxDeficit <= 0.004) break;
+        if (leftDeficit > 0) p0 = { x: p0.x, y: p0.y - leftDeficit * 0.85 };
+        if (rightDeficit > 0) p3 = { x: p3.x, y: p3.y - rightDeficit * 0.85 };
+        if (midDeficit > 0) {
+          lift += (midDeficit * 1.35) / nyScale;
+        } else if (leftDeficit === 0 && rightDeficit === 0) {
+          lift += maxDeficit;
+        }
+        [p1, p2, nx, ny, span] = makeCtrls(p0, p3, lift);
+      }
+    }
+
+    const curve = buildVariableBezier(p0, p1, p2, p3, -1, endT, midT);
+    if (curve) {
+      shapes.push({ ...curve, role: 'slur', color: src.color, highlightTag: src.highlightTag });
+    }
+  }
+
+  return shapes;
 }

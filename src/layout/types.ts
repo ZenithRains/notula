@@ -19,6 +19,7 @@ export type GlyphRole =
   | 'keyAccidental'
   | 'timeSig'
   | 'notehead'
+  | 'noteheadParenthesis'
   | 'flag'
   | 'rest'
   | 'accidental'
@@ -26,10 +27,16 @@ export type GlyphRole =
   | 'tupletDigit'
   | 'repeatDot'
   | 'articulation'
+  | 'ornament'
   | 'dynamic'
   | 'fingering'
   | 'figbass'
   | 'tempoGlyph'
+  | 'ottava'
+  | 'pedal'
+  | 'arpeggio'
+  | 'breathMark'
+  | 'tremolo'
   | 'microNote'
   | 'microRest';
 
@@ -39,6 +46,7 @@ export interface GlyphBox {
   readonly x: number;     // sp, glyph origin X
   readonly y: number;     // sp, glyph origin Y (Y-up)
   readonly scale: number; // default 1.0
+  readonly rotateDeg?: -90 | 90;
   readonly bbox: BBox;    // absolute sp bbox in LayoutTree
   readonly role: GlyphRole;
   readonly color?: string;
@@ -62,7 +70,11 @@ export interface LineShape {
     | 'tupletBracket'
     | 'graceSlash'
     | 'microLine'
-    | 'hairpin';
+    | 'hairpin'
+    | 'voltaBracket'
+    | 'ottavaBracket'
+    | 'analysisBracket';
+  readonly dashArray?: readonly [number, number]; // sp
   readonly color?: string;
   readonly highlightTag?: string;
   readonly sourceId?: string;
@@ -72,7 +84,7 @@ export interface LineShape {
 export interface PolygonShape {
   readonly kind: 'polygon';
   readonly points: readonly Point[];
-  readonly role: 'beam';
+  readonly role: 'beam' | 'degreeCaret';
   readonly color?: string;
   readonly highlightTag?: string;
 }
@@ -104,7 +116,16 @@ export interface TextBox {
   readonly y: number; // sp (Y-up baseline Y)
   readonly fontSizeSp: number;
   readonly align: 'start' | 'center' | 'end';
-  readonly role: 'analysisAbove' | 'analysisBelow' | 'romanRoot' | 'romanFigure' | 'tempoText' | 'microText';
+  readonly role:
+    | 'analysisAbove'
+    | 'analysisBelow'
+    | 'romanRoot'
+    | 'romanFigure'
+    | 'tempoText'
+    | 'microText'
+    | 'voltaLabel'
+    | 'chordSymbol'
+    | 'analysisBracketLabel';
   readonly italic?: boolean;
   readonly bold?: boolean;
   readonly color?: string;
@@ -172,9 +193,18 @@ export interface PositionedHead {
   readonly dx: number;
   readonly y: number;
   readonly glyph: GlyphBox;
+  readonly parentheses?: readonly [GlyphBox, GlyphBox];
 }
 
 export interface BelowLabelSpec {
+  readonly items: readonly LayoutItem[];
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+export interface ChordSymbolLocalSpec {
   readonly items: readonly LayoutItem[];
   readonly minX: number;
   readonly maxX: number;
@@ -206,13 +236,25 @@ export interface ColumnLayout {
   readonly heads: readonly PositionedHead[];
   readonly ledgerLines: readonly LineShape[];
   readonly accidentals: readonly GlyphBox[];
+  readonly arpeggios: readonly GlyphBox[];
   readonly dots: readonly GlyphBox[];
   readonly restGlyph: GlyphBox | null;
+  readonly breathGlyph: GlyphBox | null;
+  readonly tremoloGlyph: GlyphBox | null;
   readonly unisonMergedIntoV1?: boolean;
   readonly unBeamedStem: LineShape | null;
   readonly unBeamedFlag: GlyphBox | null;
   readonly graceItems: readonly LayoutItem[];
+  readonly acciaccaturaSlurSource?: {
+    readonly x: number;
+    readonly minY: number;
+    readonly maxY: number;
+    readonly parenMinY?: number;
+    readonly color?: string;
+    readonly highlightTag?: string;
+  };
   readonly belowLabelLocal?: BelowLabelSpec | null;
+  readonly chordSymbolLocal?: ChordSymbolLocalSpec | null;
   readonly dynamicLocal?: DynamicLocalSpec | null;
   readonly leftExtent: number;
   readonly rightExtent: number;
@@ -228,21 +270,43 @@ export function makeGlyphBox(
   scale = 1,
   sourceId?: string,
   color?: string,
-  highlightTag?: string
+  highlightTag?: string,
+  rotateDeg?: -90 | 90
 ): GlyphBox {
   const m = metrics.glyphs[glyphName];
+  const [swX, swY] = m.bBoxSW;
+  const [neX, neY] = m.bBoxNE;
+  let bbox: BBox;
+  if (rotateDeg === -90) {
+    bbox = {
+      minX: x - neY * scale,
+      minY: y + swX * scale,
+      maxX: x - swY * scale,
+      maxY: y + neX * scale,
+    };
+  } else if (rotateDeg === 90) {
+    bbox = {
+      minX: x + swY * scale,
+      minY: y - neX * scale,
+      maxX: x + neY * scale,
+      maxY: y - swX * scale,
+    };
+  } else {
+    bbox = {
+      minX: x + swX * scale,
+      minY: y + swY * scale,
+      maxX: x + neX * scale,
+      maxY: y + neY * scale,
+    };
+  }
   return {
     kind: 'glyph',
     glyphName,
     x,
     y,
     scale,
-    bbox: {
-      minX: x + m.bBoxSW[0] * scale,
-      minY: y + m.bBoxSW[1] * scale,
-      maxX: x + m.bBoxNE[0] * scale,
-      maxY: y + m.bBoxNE[1] * scale,
-    },
+    ...(rotateDeg !== undefined ? { rotateDeg } : {}),
+    bbox,
     role,
     color,
     highlightTag,

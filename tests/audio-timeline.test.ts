@@ -1623,4 +1623,857 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(nhrGraces).toHaveLength(2);
     expect(nhrGraces[1]!.velocity).toBeCloseTo(0.72 * 0.76, 6);
   });
+
+  it('AUD-07: expands two-pass volta 1/2 endings, respects :|: after ending 2, and guards nested repeats', () => {
+    // 1. Classic [0, 1, 0, 2] volta sequence + expandRepeats: false linear [0, 1, 2]
+    const vSimple = analyze(
+      parse("\\clef treble \\time 4/4 |: c'1 | \\volta 1 d'1 :| \\volta 2 e'1 ||")
+    );
+    expect(vSimple.hasInvalidRepeats).toBeUndefined();
+    expect(vSimple.voltas).toHaveLength(1);
+    const tlVolta = buildPlaybackTimeline(vSimple, { bpm: 120, expandRepeats: true });
+    expect(tlVolta.events.map((e) => e.midi)).toEqual([60, 62, 60, 64]);
+    expect(tlVolta.events.map((e) => e.startSec)).toEqual([0, 2, 4, 6]);
+    expect(tlVolta.totalDurationSec).toBeCloseTo(8.0, 6);
+
+    const tlLinear = buildPlaybackTimeline(vSimple, { bpm: 120, expandRepeats: false });
+    expect(tlLinear.events.map((e) => e.midi)).toEqual([60, 62, 64]);
+    expect(tlLinear.totalDurationSec).toBeCloseTo(6.0, 6);
+
+    // 2. Multi-bar endings + :|: on ending2End opening a new repeat
+    const vMulti = analyze(
+      parse(
+        "\\clef treble \\time 4/4 c'1 |: d'1 | e'1 | \\volta 1 f'1 | g'1 :| \\volta 2 a'1 | b'1 :|: c''1 :|"
+      )
+    );
+    const tlMulti = buildPlaybackTimeline(vMulti, { bpm: 120, expandRepeats: true });
+    // [0, 1, 2, 3, 4, 1, 2, 5, 6, 7, 7] -> C4, D4, E4, F4, G4, D4, E4, A4, B4, C5, C5
+    expect(tlMulti.events.map((e) => e.midi)).toEqual([
+      60, 62, 64, 65, 67, 62, 64, 69, 71, 72, 72,
+    ]);
+
+    // 3. Grand Staff volta synchronization across staves
+    const vGrand = analyze(
+      parse(`
+        \\grandStaff {
+          \\staff { \\clef treble \\time 4/4 |: c'1 | \\volta 1 d'1 :| \\volta 2 e'1 || }
+          \\staff { \\clef bass \\time 4/4 |: c1 | g,1 :| c1 || }
+        }
+      `)
+    );
+    const tlGrand = buildPlaybackTimeline(vGrand, { bpm: 120, expandRepeats: true });
+    const rh = tlGrand.events.filter((e) => e.staffId === 's1');
+    const lh = tlGrand.events.filter((e) => e.staffId === 's2');
+    expect(rh.map((e) => e.midi)).toEqual([60, 62, 60, 64]);
+    expect(lh.map((e) => e.midi)).toEqual([48, 43, 48, 48]);
+    expect(lh.map((e) => e.startSec)).toEqual([0, 2, 4, 6]);
+
+    // 4. P1 #1: Nested / overlapping repeats set hasInvalidRepeats -> linear fallback [0 .. N-1]
+    const nested = analyze(parse("\\clef treble \\time 4/4 |: c'1 |: d'1 :| e'1 :|"));
+    expect(nested.hasInvalidRepeats).toBe(true);
+    expect(nested.diagnostics.some((d) => d.code === 'IR_NESTED_REPEAT')).toBe(true);
+    const tlNested = buildPlaybackTimeline(nested, { bpm: 120, expandRepeats: true });
+    expect(tlNested.events.map((e) => e.midi)).toEqual([60, 62, 64]);
+
+    const overlap = analyze(parse("\\clef treble \\time 4/4 |: c'1 :| d'1 :|"));
+    expect(overlap.hasInvalidRepeats).toBe(true);
+    const tlOverlap = buildPlaybackTimeline(overlap, { bpm: 120, expandRepeats: true });
+    expect(tlOverlap.events.map((e) => e.midi)).toEqual([60, 62]);
+  });
+
+  it('AUD-07: isolates dynamics, hairpins, tempos, and ties in skipped ending 1 from ending 2', () => {
+    // 1. Dynamics & hairpins in ending 1 do not leak into pass 2 or ending 2
+    const dynIr = analyze(
+      parse(
+        "\\clef treble \\time 4/4 c'1\\pp |: d'1 | \\volta 1 e'1\\f\\< | f'1\\ff :| \\volta 2 g'1 |."
+      )
+    );
+    const dynTl = buildPlaybackTimeline(dynIr, { bpm: 120 });
+    // [c'(0.34), d'(0.34), e'(0.84->0.94), f'(0.94), d'(0.34), g'(0.34)]
+    expect(dynTl.events.map((e) => e.midi)).toEqual([60, 62, 64, 65, 62, 67]);
+    expect(dynTl.events[0]!.velocity).toBeCloseTo(0.34, 6);
+    expect(dynTl.events[1]!.velocity).toBeCloseTo(0.34, 6);
+    expect(dynTl.events[2]!.velocity).toBeCloseTo(0.84, 6);
+    expect(dynTl.events[3]!.velocity).toBeCloseTo(0.94, 6);
+    expect(dynTl.events[4]!.velocity).toBeCloseTo(0.34, 6);
+    expect(dynTl.events[5]!.velocity).toBeCloseTo(0.34, 6);
+    expect(dynTl.events[5]!.gainContour).toBeUndefined();
+
+    // 2. Hairpin from common measure into ending 1 does not bleed into ending 2 on pass 2
+    const hpCrossIr = analyze(
+      parse("\\clef treble \\time 4/4 |: c'2\\p\\< d'2 | \\volta 1 e'1\\f :| \\volta 2 f'1 |.")
+    );
+    const hpTl = buildPlaybackTimeline(hpCrossIr, { bpm: 120 });
+    // Pass 1: c'2 (0.46, contour), d'2 (contour), e'1 (0.84); Pass 2: c'2 (0.46, no contour), d'2 (0.46), f'1 (0.46)
+    expect(hpTl.events).toHaveLength(6);
+    expect(hpTl.events[0]!.gainContour).toBeDefined();
+    expect(hpTl.events[2]!.velocity).toBeCloseTo(0.84, 6);
+    expect(hpTl.events[3]!.velocity).toBeCloseTo(0.46, 6);
+    expect(hpTl.events[3]!.gainContour).toBeUndefined();
+    expect(hpTl.events[5]!.velocity).toBeCloseTo(0.46, 6);
+    expect(hpTl.events[5]!.gainContour).toBeUndefined();
+
+    // 3. Tempo change inside ending 1 does not leak into pass 2 or ending 2
+    const tempoIr = analyze(
+      parse("\\clef treble \\time 4/4 \\tempo 4 = 120 |: c'1 | \\volta 1 \\tempo 4 = 240 d'1 :| \\volta 2 e'1 ||")
+    );
+    const tempoTl = buildPlaybackTimeline(tempoIr);
+    expect(tempoTl.bpm).toBe(120);
+    // m0 (2.0s), m1 at 240 BPM (1.0s), m0 restored to 120 BPM (2.0s), m2 stays 120 BPM (2.0s)
+    expect(tempoTl.events.map((e) => e.durationSec)).toEqual([2.0, 1.0, 2.0, 2.0]);
+    expect(tempoTl.events.map((e) => e.startSec)).toEqual([0, 2.0, 3.0, 5.0]);
+    expect(tempoTl.totalDurationSec).toBeCloseTo(7.0, 6);
+
+    // 4. Tie from common measure into ending 1 merges on pass 1 only, leaving pass 2 & ending 2 clean
+    const tieIr = analyze(
+      parse("\\clef treble \\time 4/4 |: c'1~ | \\volta 1 c'1 :| \\volta 2 d'1 ||")
+    );
+    const tieTl = buildPlaybackTimeline(tieIr, { bpm: 120 });
+    // Pass 1: c'1~c'1 (4.0s at t=0); Pass 2: c'1 (2.0s at t=4.0), d'1 (2.0s at t=6.0)
+    expect(tieTl.events.map((e) => e.midi)).toEqual([60, 60, 62]);
+    expect(tieTl.events[0]!.startSec).toBeCloseTo(0, 6);
+    expect(tieTl.events[0]!.durationSec).toBeCloseTo(4.0, 6);
+    expect(tieTl.events[1]!.startSec).toBeCloseTo(4.0, 6);
+    expect(tieTl.events[1]!.durationSec).toBeCloseTo(2.0, 6);
+    expect(tieTl.events[2]!.startSec).toBeCloseTo(6.0, 6);
+    expect(tieTl.events[2]!.durationSec).toBeCloseTo(2.0, 6);
+
+    // 5. Opening grace note at pass-2 re-entry uses restored steady velocity, not skipped ending 1 contour
+    const voltaGraceIr = analyze(
+      parse("\\clef treble \\time 4/4 |: \\grace { g'16 } c'1 | \\volta 1 d'4\\f\\< e'4\\ff f'2 :| \\volta 2 g'1 ||")
+    );
+    const vgTl = buildPlaybackTimeline(voltaGraceIr, { bpm: 120 });
+    const vgGraces = vgTl.events.filter((e) => e.isGrace);
+    expect(vgGraces).toHaveLength(2);
+    expect(vgGraces[0]!.velocity).toBeCloseTo(0.72 * 0.76, 6);
+    expect(vgGraces[1]!.velocity).toBeCloseTo(0.72 * 0.76, 6);
+  });
+
+  it('AUD-08: realizes key-aware trill/prall/mordent/turn, chord top-note-only, tied chains, hairpins, and fallbacks', () => {
+    // 1. Key-aware diatonic neighbors: G major e'4\trill (E4 <-> F#4), F major a'4\prall (A4-Bb4-A4),
+    //    C major c'4\mordent (C4-B3-C4), C major e'4\turn (F4-E4-D4-E4)
+    const gTrill = buildPlaybackTimeline(analyze(parse("\\clef treble \\key g \\major \\time 4/4 e'4\\trill r2. |.")), {
+      bpm: 120,
+    });
+    expect(gTrill.events).toHaveLength(8);
+    expect(gTrill.events.map((e) => e.midi)).toEqual([64, 66, 64, 66, 64, 66, 64, 66]);
+    expect(gTrill.events.every((e) => e.eventId === 'ev-1' && e.staffId === 's1' && e.voiceId === 'v1')).toBe(true);
+    expect(gTrill.events[7]!.startSec + gTrill.events[7]!.durationSec).toBeCloseTo(0.5, 9);
+    expect(gTrill.visualSpans).toHaveLength(1);
+    expect(gTrill.visualSpans[0]).toMatchObject({ eventId: 'ev-1', startSec: 0, endSec: 0.5, isGrace: false });
+
+    const fPrall = buildPlaybackTimeline(analyze(parse("\\clef treble \\key f \\major \\time 4/4 a'4\\prall r2. |.")), {
+      bpm: 120,
+    });
+    expect(fPrall.events.map((e) => e.midi)).toEqual([69, 70, 69]);
+    [0.065, 0.065, 0.37].forEach((d, i) => expect(fPrall.events[i]!.durationSec).toBeCloseTo(d, 6));
+
+    const cMordent = buildPlaybackTimeline(analyze(parse("\\clef treble \\key c \\major \\time 4/4 c'4\\mordent r2. |.")), {
+      bpm: 120,
+    });
+    expect(cMordent.events.map((e) => e.midi)).toEqual([60, 59, 60]);
+    [0.065, 0.065, 0.37].forEach((d, i) => expect(cMordent.events[i]!.durationSec).toBeCloseTo(d, 6));
+
+    const cTurn = buildPlaybackTimeline(analyze(parse("\\clef treble \\key c \\major \\time 4/4 e'4\\turn r2. |.")), {
+      bpm: 120,
+    });
+    expect(cTurn.events.map((e) => e.midi)).toEqual([65, 64, 62, 64]);
+    [0.1, 0.1, 0.1, 0.2].forEach((d, i) => expect(cTurn.events[i]!.durationSec).toBeCloseTo(d, 6));
+
+    // 2. Chord top-note-only ornament: <c' e' g'>2\trill sustains C4 & E4 and trills G4 <-> A4
+    const chordTrill = buildPlaybackTimeline(analyze(parse("\\clef treble \\key c \\major \\time 4/4 <c' e' g'>2\\trill r2 |.")), {
+      bpm: 120,
+    });
+    const cNotes = chordTrill.events.filter((e) => e.midi === 60);
+    const eNotes = chordTrill.events.filter((e) => e.midi === 64);
+    const upperTrill = chordTrill.events.filter((e) => e.midi === 67 || e.midi === 69);
+    expect(cNotes).toHaveLength(1);
+    expect(cNotes[0]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(eNotes).toHaveLength(1);
+    expect(eNotes[0]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(upperTrill).toHaveLength(16);
+    expect(upperTrill[0]!.midi).toBe(67);
+    expect(upperTrill[1]!.midi).toBe(69);
+
+    // 3. Tied trill & prall across barline: realized once across full merged chain duration
+    const tiedTrill = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key g \\major \\time 4/4 r2 e'2\\trill~ | e'2 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(tiedTrill.events).toHaveLength(32);
+    expect(tiedTrill.events[0]!.startSec).toBeCloseTo(1.0, 6);
+    expect(tiedTrill.events[31]!.startSec + tiedTrill.events[31]!.durationSec).toBeCloseTo(3.0, 6);
+    expect(tiedTrill.events.every((e) => e.midi === 64 || e.midi === 66)).toBe(true);
+
+    const tiedPrall = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key f \\major \\time 4/4 a'2\\prall~ | a'2 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(tiedPrall.events.map((e) => e.midi)).toEqual([69, 70, 69]);
+    expect(tiedPrall.events[0]!.durationSec).toBeCloseTo(0.065, 6);
+    expect(tiedPrall.events[1]!.durationSec).toBeCloseTo(0.065, 6);
+    expect(tiedPrall.events[2]!.durationSec).toBeCloseTo(1.87, 6);
+
+    // 4. Hairpin gainContour rising smoothly across trill sub-notes
+    const hpTrill = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key g \\major \\time 4/4 d''2\\p\\<\\trill~ | d''4\\f e''4 r2 |.")),
+      { bpm: 120 }
+    );
+    const dTrillNotes = hpTrill.events.filter((e) => e.eventId === 'ev-1');
+    expect(dTrillNotes).toHaveLength(24); // 1.5s / 0.0625s = 24
+    const crescNotes = dTrillNotes.slice(0, 16); // [0, 1.0s] under \p\<..\f
+    for (let i = 1; i < crescNotes.length; i++) {
+      expect(crescNotes[i]!.velocity).toBeGreaterThan(crescNotes[i - 1]!.velocity);
+      expect(crescNotes[i]!.startSec).toBeGreaterThan(crescNotes[i - 1]!.startSec);
+    }
+    for (const ev of crescNotes) {
+      expect(ev.gainContour).toBeDefined();
+      expect(ev.gainContour![0]).toEqual({ offsetSec: 0, multiplier: 1 });
+      expect(ev.gainContour![ev.gainContour!.length - 1]!.multiplier).toBeGreaterThan(1);
+    }
+    const tailNotes = dTrillNotes.slice(16); // [1.0s, 1.5s] steady \f
+    expect(tailNotes.every((e) => Math.abs(e.velocity - 0.84) < 1e-6 && e.gainContour === undefined)).toBe(true);
+
+    // 5. Short-note fallback thresholds (trill < 0.12, prall/mordent < 0.14, turn < 0.16)
+    const shortTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key c \\major \\time 4/4 e'32\\trill a'16\\prall c'16\\mordent e'16\\turn r2 r4 r32 |.")),
+      { bpm: 120 }
+    );
+    expect(shortTl.events.map((e) => e.midi)).toEqual([64, 69, 60, 64]);
+
+    // 6. Monotonic timestamps & exact end alignment under odd greedy remainder
+    const remTl = buildPlaybackTimeline(analyze(parse("\\clef treble \\key c \\major \\time 4/4 e'4\\trill r2. |.")), {
+      bpm: 132,
+    });
+    expect(remTl.events.length).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < remTl.events.length; i++) {
+      expect(remTl.events[i]!.startSec).toBeGreaterThanOrEqual(0);
+      expect(remTl.events[i]!.durationSec).toBeGreaterThan(0);
+      if (i > 0) {
+        expect(remTl.events[i]!.startSec).toBeGreaterThan(remTl.events[i - 1]!.startSec);
+        expect(remTl.events[i]!.startSec).toBeCloseTo(
+          remTl.events[i - 1]!.startSec + remTl.events[i - 1]!.durationSec,
+          9
+        );
+      }
+    }
+    const lastRem = remTl.events[remTl.events.length - 1]!;
+    expect(lastRem.startSec + lastRem.durationSec).toBeCloseTo(60 / 132, 9);
+  });
+
+  it('OTT-01: preserves sounding-pitch playback invariance across 8va, 8vb, trills, ties, and Grand Staff', () => {
+    // 1. \ottava 1 c'''4 plays sounding C6 (MIDI 84), identical to un-ottava'd c'''4
+    const plainHigh = buildPlaybackTimeline(analyze(parse("\\clef treble \\time 4/4 c'''4 r2. |.")), {
+      bpm: 120,
+    });
+    const ottavaHigh = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 \\ottava 1 c'''4 \\ottava 0 r2. |.")),
+      { bpm: 120 }
+    );
+    expect(ottavaHigh.events).toHaveLength(1);
+    expect(ottavaHigh.events[0]!.midi).toBe(84);
+    expect(ottavaHigh.events[0]!.midi).toBe(plainHigh.events[0]!.midi);
+    expect(ottavaHigh.events[0]!.frequencyHz).toBeCloseTo(plainHigh.events[0]!.frequencyHz, 6);
+    expect(ottavaHigh.events[0]!.startSec).toBeCloseTo(plainHigh.events[0]!.startSec, 9);
+    expect(ottavaHigh.events[0]!.durationSec).toBeCloseTo(plainHigh.events[0]!.durationSec, 9);
+
+    // 2. \ottava -1 c,4 plays sounding C2 (MIDI 36)
+    const plainLow = buildPlaybackTimeline(analyze(parse('\\clef bass \\time 4/4 c,4 r2. |.')), {
+      bpm: 120,
+    });
+    const ottavaLow = buildPlaybackTimeline(
+      analyze(parse('\\clef bass \\time 4/4 \\ottava -1 c,4 \\ottava 0 r2. |.')),
+      { bpm: 120 }
+    );
+    expect(ottavaLow.events).toHaveLength(1);
+    expect(ottavaLow.events[0]!.midi).toBe(36);
+    expect(ottavaLow.events[0]!.midi).toBe(plainLow.events[0]!.midi);
+    expect(ottavaLow.events[0]!.frequencyHz).toBeCloseTo(plainLow.events[0]!.frequencyHz, 6);
+
+    // 3. \ottava 1 c'''4\trill in C major alternates sounding C6 <-> D6 (MIDI 84 <-> 86)
+    const ottavaTrill = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key c \\major \\time 4/4 \\ottava 1 c'''4\\trill \\ottava 0 r2. |.")),
+      { bpm: 120 }
+    );
+    expect(ottavaTrill.events).toHaveLength(8);
+    expect(ottavaTrill.events.map((e) => e.midi)).toEqual([84, 86, 84, 86, 84, 86, 84, 86]);
+
+    // 4. Cross-boundary tie \ottava 1 c'''2~ \ottava 0 c'''2 merges cleanly into single tied C6 (2 half notes = 4 quarter beats = 2.0s at 120 BPM)
+    const crossBoundaryTie = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 \\ottava 1 c'''2~ \\ottava 0 c'''2 |.")),
+      { bpm: 120 }
+    );
+    expect(crossBoundaryTie.events).toHaveLength(1);
+    expect(crossBoundaryTie.events[0]!.midi).toBe(84);
+    expect(crossBoundaryTie.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(crossBoundaryTie.events[0]!.durationSec).toBeCloseTo(2.0, 6);
+
+    // 5. Grand Staff with RH \ottava 1 and LH \ottava -1 preserves independent sounding octaves on both staves
+    const gsOttava = buildPlaybackTimeline(
+      analyze(
+        parse(`
+          \\grandStaff {
+            \\staff { \\clef treble \\time 4/4 \\ottava 1 \\grace { d'''16 } c'''2 \\ottava 0 g''2 |. }
+            \\staff { \\clef bass \\time 4/4 \\ottava -1 c,2 \\ottava 0 g,2 |. }
+          }
+        `)
+      ),
+      { bpm: 120 }
+    );
+    const rh = gsOttava.events.filter((e) => e.staffId === 's1');
+    const lh = gsOttava.events.filter((e) => e.staffId === 's2');
+    expect(rh.map((e) => e.midi)).toEqual([86, 84, 79]); // grace D6, C6, G5
+    expect(rh[0]!.isGrace).toBe(true);
+    expect(lh.map((e) => e.midi)).toEqual([36, 43]); // C2, G2
+    expect(rh[1]!.startSec).toBeCloseTo(lh[0]!.startSec, 9);
+    expect(rh[2]!.startSec).toBeCloseTo(lh[1]!.startSec, 9);
+  });
+
+  it('AUD-09: extends damper-pedaled audio events, handles re-pedal/re-strike/Grand Staff/Volta isolation, and keeps visualSpans unchanged', () => {
+    // 1. Basic \sustainOn ... \sustainOff hold across rests/beats + unclosed pedal to timeline end
+    const basicTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn d'4 r4 e'4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    expect(basicTl.events).toHaveLength(3);
+    expect(basicTl.events[0]!.durationSec).toBeCloseTo(1.5, 6);
+    expect(basicTl.events[1]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(basicTl.events[2]!.durationSec).toBeCloseTo(0.5, 6);
+    expect(basicTl.visualSpans.map((s) => s.endSec - s.startSec)).toEqual([0.5, 0.5, 0.5]);
+
+    const openEndTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn r2. |.")),
+      { bpm: 120 }
+    );
+    expect(openEndTl.events[0]!.durationSec).toBeCloseTo(2.0, 6);
+    expect(openEndTl.totalDurationSec).toBeCloseTo(2.0, 6);
+
+    // 2. Implicit \sustainOn -> \sustainOn re-pedal release & re-hold
+    const repedalTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn d'4 e'4\\sustainOn f'4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    expect(repedalTl.events.map((e) => e.durationSec)).toEqual([1.0, 0.5, 0.5, 0.5]);
+
+    // 3. Syncopated \sustainOff\sustainOn clean release & re-hold
+    const syncopatedTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn d'4 e'4\\sustainOff\\sustainOn f'4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    expect(syncopatedTl.events.map((e) => e.durationSec)).toEqual([1.0, 0.5, 0.5, 0.5]);
+
+    // 4. Same-pitch re-strike cap (no overlap across repeated MIDI pitch under sustained pedal)
+    const restrikeTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn d'4 c'4 e'4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    // c'4 at 0s capped at 1.0s by re-struck c'4 at 1.0s; d'4 at 0.5s holds to 1.5s; 2nd c'4 holds 1.0->1.5s
+    expect(restrikeTl.events[0]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(restrikeTl.events[1]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(restrikeTl.events[2]!.durationSec).toBeCloseTo(0.5, 6);
+    expect(restrikeTl.events[3]!.durationSec).toBeCloseTo(0.5, 6);
+
+    // 5. Grand Staff LH \sustainOn ... \sustainOff sustains RH staccato arpeggio while keeping visualSpans unextended
+    const gsTl = buildPlaybackTimeline(
+      analyze(
+        parse(`
+          \\grandStaff {
+            \\staff { \\clef treble \\time 4/4 e'4-. g'4-. c''4-. e''4-. |. }
+            \\staff { \\clef bass \\time 4/4 c4\\sustainOn g4 c'4 g4\\sustainOff |. }
+          }
+        `)
+      ),
+      { bpm: 120 }
+    );
+    const rhEvents = gsTl.events.filter((e) => e.staffId === 's1');
+    const rhVisuals = gsTl.visualSpans.filter((s) => s.staffId === 's1');
+    expect(rhEvents.map((e) => e.startSec + e.durationSec)).toEqual([1.5, 1.5, 1.5, 1.75]);
+    expect(rhVisuals.map((s) => s.endSec - s.startSec)).toEqual([0.25, 0.25, 0.25, 0.25]);
+
+    // Stacked (non-Grand-Staff) keeps pedal isolated per staff
+    const stackedTl = buildPlaybackTimeline(
+      analyze(
+        parse(`
+          \\staff { \\clef treble \\time 4/4 e'4-. g'4-. r2 |. }
+          \\staff { \\clef bass \\time 4/4 c4\\sustainOn g4 c'4\\sustainOff r4 |. }
+        `)
+      ),
+      { bpm: 120 }
+    );
+    const stackedRh = stackedTl.events.filter((e) => e.staffId === 's1');
+    expect(stackedRh.map((e) => e.durationSec)).toEqual([0.25, 0.25]);
+
+    // 6. Volta / repeat restoreOnEntry closes unclosed Ending 1 pedal at repeat boundary
+    const voltaPedalTl = buildPlaybackTimeline(
+      analyze(
+        parse(
+          "\\clef treble \\time 4/4 |: c'4 r2. | \\volta 1 d'4\\sustainOn r2. :| \\volta 2 e'4 r2. ||"
+        )
+      ),
+      { bpm: 120, expandRepeats: true }
+    );
+    // Pass 1: c'4 [0, 0.5], d'4 [2.0, 4.0] (closed at restoreOnEntry=4.0); Pass 2: c'4 [4.0, 4.5], e'4 [6.0, 6.5]
+    expect(voltaPedalTl.events.map((e) => e.midi)).toEqual([60, 62, 60, 64]);
+    expect(voltaPedalTl.events.map((e) => e.durationSec)).toEqual([0.5, 2.0, 0.5, 0.5]);
+  });
+
+  it('AUD-10: rolls arpeggiated chords up/down with bounded stagger, short-chord fallback, ornament/pedal composition, and visualSpans invariance', () => {
+    // 1. Ascending roll for \arpeggio and \arpeggioUp (bounded step <= 0.045s, aligned release at hostEnd)
+    for (const cmd of ['\\arpeggio', '\\arpeggioUp']) {
+      const upTl = buildPlaybackTimeline(
+        analyze(parse(`\\clef treble \\time 4/4 <c' e' g' c''>2${cmd} r2 |.`)),
+        { bpm: 120 }
+      );
+      expect(upTl.events).toHaveLength(4);
+      expect(upTl.events.map((e) => e.midi)).toEqual([60, 64, 67, 72]);
+      [0, 0.045, 0.09, 0.135].forEach((t, i) => expect(upTl.events[i]!.startSec).toBeCloseTo(t, 9));
+      for (const ev of upTl.events) {
+        expect(ev.startSec + ev.durationSec).toBeCloseTo(1.0, 9);
+      }
+    }
+
+    // Proportional step (< 0.045s) on an 8th-note chord (0.25s >= 0.08s -> step = 0.25 * 0.45 / 3 = 0.0375s)
+    const propTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c' e' g' c''>8\\arpeggio r8 r4 r2 |.")),
+      { bpm: 120 }
+    );
+    [0, 0.0375, 0.075, 0.1125].forEach((t, i) => expect(propTl.events[i]!.startSec).toBeCloseTo(t, 9));
+    for (const ev of propTl.events) {
+      expect(ev.startSec + ev.durationSec).toBeCloseTo(0.25, 9);
+    }
+
+    // 2. Descending roll for \arpeggioDown (highest MIDI first, lowest last; enharmonic tie-break by diatonicPitch desc)
+    const downTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c' e' g' c''>2\\arpeggioDown r2 |.")),
+      { bpm: 120 }
+    );
+    expect(downTl.events.map((e) => e.midi)).toEqual([72, 67, 64, 60]);
+    [0, 0.045, 0.09, 0.135].forEach((t, i) => expect(downTl.events[i]!.startSec).toBeCloseTo(t, 9));
+    for (const ev of downTl.events) {
+      expect(ev.startSec + ev.durationSec).toBeCloseTo(1.0, 9);
+    }
+
+    const tieBreakTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <cis' des' e'>2\\arpeggioDown r2 |.")),
+      { bpm: 120 }
+    );
+    expect(tieBreakTl.events.map((e) => e.midi)).toEqual([64, 61, 61]);
+    [0, 0.045, 0.09].forEach((t, i) => expect(tieBreakTl.events[i]!.startSec).toBeCloseTo(t, 9));
+
+    // 3. Short-chord fallback (< 0.08s -> simultaneous onset stepSec = 0)
+    const shortTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c' e' g'>32\\arpeggio r32 r16 r8 r4 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(shortTl.events).toHaveLength(3);
+    for (const ev of shortTl.events) {
+      expect(ev.startSec).toBe(0);
+      expect(ev.durationSec).toBeCloseTo(0.0625, 9);
+    }
+
+    // 4. Rolled chord + \sustainOn ... \sustainOff (AUD-09 holds all staggered pitches until pedal release) + visualSpans invariance
+    const pedalRollTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <ees' g' bes' ees''>2\\arpeggio\\sustainOn r4 r4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    expect(pedalRollTl.events.map((e) => e.midi)).toEqual([63, 67, 70, 75]);
+    [0, 0.045, 0.09, 0.135].forEach((t, i) =>
+      expect(pedalRollTl.events[i]!.startSec).toBeCloseTo(t, 9)
+    );
+    for (const ev of pedalRollTl.events) {
+      expect(ev.startSec + ev.durationSec).toBeCloseTo(1.5, 9);
+    }
+    expect(pedalRollTl.visualSpans).toHaveLength(1);
+    expect(pedalRollTl.visualSpans[0]).toMatchObject({
+      eventId: 'ev-1',
+      startSec: 0,
+      endSec: 1.0,
+      isGrace: false,
+    });
+
+    // 5. Rolled chord + top-note ornament (\trill starts at top note's staggered pitchStartSec over pitchDurSec)
+    const ornRollTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key c \\major \\time 4/4 <c' e' g'>2\\arpeggio\\trill r2 |.")),
+      { bpm: 120 }
+    );
+    expect(ornRollTl.events[0]!.midi).toBe(60);
+    expect(ornRollTl.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(ornRollTl.events[1]!.midi).toBe(64);
+    expect(ornRollTl.events[1]!.startSec).toBeCloseTo(0.045, 9);
+    const trillSlices = ornRollTl.events.slice(2);
+    expect(trillSlices.length).toBeGreaterThanOrEqual(4);
+    expect(trillSlices[0]!.midi).toBe(67);
+    expect(trillSlices[0]!.startSec).toBeCloseTo(0.09, 9);
+    const lastSlice = trillSlices[trillSlices.length - 1]!;
+    expect(lastSlice.startSec + lastSlice.durationSec).toBeCloseTo(1.0, 9);
+    expect(ornRollTl.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+  });
+
+  it('AUD-11: trims release tail for \\breathe and \\caesura on terminal tied notes without double-chopping staccato or altering visualSpans/sync', () => {
+    // 1. \breathe trims terminal beat by bounded [0.06..0.16] s (22% of terminalMappedDur)
+    const breatheQuarter = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\breathe d'4 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(breatheQuarter.events).toHaveLength(2);
+    // 120 BPM quarter = 0.5s -> cut = clamp(0.5 * 0.22, 0.06, 0.16) = 0.11s -> 0.39s
+    expect(breatheQuarter.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(breatheQuarter.events[0]!.durationSec).toBeCloseTo(0.39, 9);
+    expect(breatheQuarter.events[1]!.startSec).toBeCloseTo(0.5, 9);
+    expect(breatheQuarter.events[1]!.durationSec).toBeCloseTo(0.5, 9);
+
+    // Lower & upper bounds for \breathe (16th at 120 BPM = 0.125s -> cut 0.06s; whole at 60 BPM = 4.0s -> cut 0.16s)
+    const breatheMinCut = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'16\\breathe d'16 r8 r4 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(breatheMinCut.events[0]!.durationSec).toBeCloseTo(0.125 - 0.06, 9);
+
+    const breatheMaxCut = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'1\\breathe |.")),
+      { bpm: 60 }
+    );
+    expect(breatheMaxCut.events[0]!.durationSec).toBeCloseTo(4.0 - 0.16, 9);
+
+    // 2. \caesura trims wider [0.14..0.32] s (40% of terminalMappedDur)
+    const caesuraQuarter = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\caesura d'4 r2 |.")),
+      { bpm: 120 }
+    );
+    // 0.5s * 0.40 = 0.20s -> 0.30s; d'4 remains aligned at 0.5s
+    expect(caesuraQuarter.events[0]!.durationSec).toBeCloseTo(0.3, 9);
+    expect(caesuraQuarter.events[1]!.startSec).toBeCloseTo(0.5, 9);
+
+    const caesuraBounds = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'8\\caesura d'8 r4 r2 | c'1\\caesura |.")),
+      { bpm: 120 }
+    );
+    // 8th = 0.25s -> 0.25*0.40=0.10 -> clamped to 0.14s -> 0.11s; whole = 2.0s -> 2.0*0.40=0.80 -> clamped to 0.32s -> 1.68s
+    expect(caesuraBounds.events[0]!.durationSec).toBeCloseTo(0.25 - 0.14, 9);
+    expect(caesuraBounds.events[2]!.durationSec).toBeCloseTo(2.0 - 0.32, 9);
+
+    // 3. Ties: only terminal event's \breathe trims the terminal tail; non-terminal \breathe before tie target does NOT truncate
+    const tieTerminalBreath = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 2/4 c'2~ | c'4\\breathe d'4 |.")),
+      { bpm: 120 }
+    );
+    expect(tieTerminalBreath.events).toHaveLength(2);
+    // priorMappedDur = 1.0s, terminalMappedDur = 0.5s -> cut = 0.11s -> 1.39s
+    expect(tieTerminalBreath.events[0]!.durationSec).toBeCloseTo(1.39, 9);
+    expect(tieTerminalBreath.events[1]!.startSec).toBeCloseTo(1.5, 9);
+
+    const tieNonTerminalBreath = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 2/4 c'2\\breathe~ | c'4 d'4 |.")),
+      { bpm: 120 }
+    );
+    expect(tieNonTerminalBreath.events).toHaveLength(2);
+    expect(tieNonTerminalBreath.events[0]!.durationSec).toBeCloseTo(1.5, 9);
+
+    // 4. Combined with \staccato: no double-chopping when staccato already shortened more than breathCut
+    const staccatoBreath = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4-.\\breathe d'4-.\\caesura r2 |.")),
+      { bpm: 120 }
+    );
+    // Quarter = 0.5s -> staccato gate = 0.25s; breatheCap = 0.39s, caesuraCap = 0.30s -> min preserves 0.25s
+    expect(staccatoBreath.events[0]!.durationSec).toBeCloseTo(0.25, 9);
+    expect(staccatoBreath.events[1]!.durationSec).toBeCloseTo(0.25, 9);
+
+    // 5. Arpeggio & ornament composition share breath phrasing lift cleanly
+    const arpOrnaBreath = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key c \\major \\time 4/4 <c' e' g'>2\\arpeggio\\trill\\breathe r2 |.")),
+      { bpm: 120 }
+    );
+    // Half = 1.0s -> cut = min(0.16, max(0.06, 0.22)) = 0.16s -> durationSec = 0.84s
+    expect(arpOrnaBreath.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(arpOrnaBreath.events[0]!.durationSec).toBeCloseTo(0.84, 9);
+    expect(arpOrnaBreath.events[1]!.startSec).toBeCloseTo(0.045, 9);
+    expect(arpOrnaBreath.events[1]!.durationSec).toBeCloseTo(0.84 - 0.045, 9);
+    const lastTrillSlice = arpOrnaBreath.events[arpOrnaBreath.events.length - 1]!;
+    expect(lastTrillSlice.startSec + lastTrillSlice.durationSec).toBeCloseTo(0.84, 9);
+
+    // 6. Grand Staff polyphony metric alignment & visualSpans invariance (including rest \breathe/\caesura)
+    const gsBreath = buildPlaybackTimeline(
+      analyze(
+        parse(`
+          \\grandStaff {
+            \\staff { \\clef treble \\time 4/4 c'4\\breathe d'4 e'4\\caesura r4\\breathe | f'2 r2 |. }
+            \\staff { \\clef bass \\time 4/4 c4 g,4 c4 g,4 | f,2 r2 |. }
+          }
+        `)
+      ),
+      { bpm: 120 }
+    );
+    const rh = gsBreath.events.filter((e) => e.staffId === 's1');
+    const lh = gsBreath.events.filter((e) => e.staffId === 's2');
+    expect(rh.map((e) => e.startSec)).toEqual([0, 0.5, 1.0, 2.0]);
+    expect(lh.map((e) => e.startSec)).toEqual([0, 0.5, 1.0, 1.5, 2.0]);
+    expect(rh[0]!.durationSec).toBeCloseTo(0.39, 9);
+    expect(rh[2]!.durationSec).toBeCloseTo(0.3, 9);
+    expect(lh.slice(0, 4).every((e) => Math.abs(e.durationSec - 0.5) < 1e-9)).toBe(true);
+    // visualSpans remain full notated duration [0..0.5, 0.5..1.0, 1.0..1.5, 2.0..3.0]
+    const rhVis = gsBreath.visualSpans.filter((s) => s.staffId === 's1');
+    expect(rhVis.map((s) => s.endSec - s.startSec)).toEqual([0.5, 0.5, 0.5, 1.0]);
+    expect(gsBreath.totalDurationSec).toBeCloseTo(4.0, 9);
+  });
+
+  it('AUD-12: subdivides stem tremolos into rapid measured slices with rebound velocity, hairpin tracking, 64-slice cap, and visualSpans invariance', () => {
+    // 1. c'2\tremolo 16 at 120 BPM -> 8 rapid 16th slices over [0..1.0s], stepSec = 0.125s, durationSec = 0.11s
+    const half16 = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'2\\tremolo 16 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(half16.events).toHaveLength(8);
+    half16.events.forEach((ev, k) => {
+      expect(ev.eventId).toBe('ev-1');
+      expect(ev.midi).toBe(60);
+      expect(ev.isGrace).toBe(false);
+      expect(ev.startSec).toBeCloseTo(k * 0.125, 9);
+      expect(ev.durationSec).toBeCloseTo(0.11, 9);
+      if (k === 0) {
+        expect(ev.velocity).toBeCloseTo(0.72, 9);
+      } else {
+        expect(ev.velocity).toBeCloseTo(0.72 * 0.88, 9);
+      }
+    });
+    expect(half16.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+
+    // 2. c'4\tremolo 32 at 120 BPM -> 8 rapid 32nd slices over 0.5s
+    const quarter32 = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\tremolo 32 r4 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(quarter32.events).toHaveLength(8);
+    quarter32.events.forEach((ev, k) => {
+      expect(ev.startSec).toBeCloseTo(k * 0.0625, 9);
+      expect(ev.durationSec).toBeCloseTo(0.0625 * 0.88, 9);
+    });
+
+    // 3. Chord <c' e' g'>2\tremolo 8 at 120 BPM -> 4 slices per pitch (12 total events)
+    const chord8 = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c' e' g'>2\\tremolo 8 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(chord8.events).toHaveLength(12);
+    for (const midi of [60, 64, 67]) {
+      const slices = chord8.events.filter((e) => e.midi === midi);
+      expect(slices).toHaveLength(4);
+      slices.forEach((ev, k) => {
+        expect(ev.eventId).toBe('ev-1');
+        expect(ev.startSec).toBeCloseTo(k * 0.25, 9);
+        expect(ev.durationSec).toBeCloseTo(0.25 * 0.88, 9);
+      });
+    }
+
+    // 4. Hairpin crescendo across c'2\p\<\tremolo 16 c'4\f\! -> increasing velocity across slices & gainContour tracking
+    const crescTrem = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'2\\p\\<\\tremolo 16 c'4\\f\\! r4 |.")),
+      { bpm: 120 }
+    );
+    const tremSlices = crescTrem.events.slice(0, 8);
+    expect(tremSlices).toHaveLength(8);
+    for (let k = 1; k < tremSlices.length; k++) {
+      expect(tremSlices[k]!.velocity).toBeGreaterThan(tremSlices[k - 1]!.velocity);
+      expect(tremSlices[k]!.gainContour).toBeDefined();
+    }
+    expect(tremSlices[0]!.velocity).toBeCloseTo(0.46, 6);
+    expect(crescTrem.events[8]!.velocity).toBeCloseTo(0.84, 6);
+
+    // 5. MAX_TREMOLO_SLICES = 64 cap safety on very long tied/slow notes & tied tremolo inheritance
+    const cappedLong = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 \\tempo 4 = 20 c'1\\tremolo 32~ | c'1~ | c'1 |."))
+    );
+    expect(cappedLong.events).toHaveLength(64);
+    expect(cappedLong.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(cappedLong.events[63]!.startSec + cappedLong.events[63]!.durationSec).toBeLessThanOrEqual(36.0 + 1e-9);
+
+    const tieEndTrem = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'2~ c'4\\tremolo 16 r4 |.")),
+      { bpm: 120 }
+    );
+    expect(tieEndTrem.events).toHaveLength(12);
+    expect(tieEndTrem.events[0]!.eventId).toBe('ev-1');
+  });
+
+  it('TIE-05: merges only per-pitch tied notes inside chords while keeping untied chord tones distinct and preserving visualSpans', () => {
+    // 1. Single bottom-voice partial chord tie: <c'~ e' g'>2 <c' f' a'>2 |. at 120 BPM
+    const singlePitchTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c'~ e' g'>2 <c' f' a'>2 |.")),
+      { bpm: 120 }
+    );
+    expect(singlePitchTl.events).toHaveLength(5);
+    const cNotes = singlePitchTl.events.filter((e) => e.midi === 60);
+    expect(cNotes).toHaveLength(1);
+    expect(cNotes[0]!.startSec).toBeCloseTo(0, 9);
+    expect(cNotes[0]!.durationSec).toBeCloseTo(2.0, 9);
+
+    const eNote = singlePitchTl.events.find((e) => e.midi === 64);
+    const gNote = singlePitchTl.events.find((e) => e.midi === 67);
+    const fNote = singlePitchTl.events.find((e) => e.midi === 65);
+    const aNote = singlePitchTl.events.find((e) => e.midi === 69);
+    expect(eNote?.startSec).toBeCloseTo(0, 9);
+    expect(eNote?.durationSec).toBeCloseTo(1.0, 9);
+    expect(gNote?.startSec).toBeCloseTo(0, 9);
+    expect(gNote?.durationSec).toBeCloseTo(1.0, 9);
+    expect(fNote?.startSec).toBeCloseTo(1.0, 9);
+    expect(fNote?.durationSec).toBeCloseTo(1.0, 9);
+    expect(aNote?.startSec).toBeCloseTo(1.0, 9);
+    expect(aNote?.durationSec).toBeCloseTo(1.0, 9);
+
+    expect(singlePitchTl.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+      { eventId: 'ev-2', startSec: 1.0, endSec: 2.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+
+    // 2. Two per-pitch chord ties: <c'~ e'~ g'>2 <c' e' a'>2 |. -> 4 audio events total
+    const dualPitchTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c'~ e'~ g'>2 <c' e' a'>2 |.")),
+      { bpm: 120 }
+    );
+    expect(dualPitchTl.events).toHaveLength(4);
+    expect(dualPitchTl.events.filter((e) => e.midi === 60)).toHaveLength(1);
+    expect(dualPitchTl.events.filter((e) => e.midi === 64)).toHaveLength(1);
+    expect(dualPitchTl.events.find((e) => e.midi === 60)?.durationSec).toBeCloseTo(2.0, 9);
+    expect(dualPitchTl.events.find((e) => e.midi === 64)?.durationSec).toBeCloseTo(2.0, 9);
+    const gDual = dualPitchTl.events.find((e) => e.midi === 67);
+    const aDual = dualPitchTl.events.find((e) => e.midi === 69);
+    expect(gDual?.startSec).toBeCloseTo(0, 9);
+    expect(gDual?.durationSec).toBeCloseTo(1.0, 9);
+    expect(aDual?.startSec).toBeCloseTo(1.0, 9);
+    expect(aDual?.durationSec).toBeCloseTo(1.0, 9);
+    expect(dualPitchTl.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+      { eventId: 'ev-2', startSec: 1.0, endSec: 2.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+
+    // 3. Cross-barline partial chord tie: \clef treble <f' a' c''>2 <f'~ a' c''>2 | <f' bes' d''>1 |.
+    const crossBarTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble <f' a' c''>2 <f'~ a' c''>2 | <f' bes' d''>1 |.")),
+      { bpm: 120 }
+    );
+    expect(crossBarTl.events).toHaveLength(8);
+    const tiedF = crossBarTl.events.filter((e) => e.midi === 65 && Math.abs(e.startSec - 1.0) < 1e-6);
+    expect(tiedF).toHaveLength(1);
+    expect(tiedF[0]!.durationSec).toBeCloseTo(3.0, 9);
+    const bes = crossBarTl.events.find((e) => e.midi === 70);
+    const d2 = crossBarTl.events.find((e) => e.midi === 74);
+    expect(bes?.startSec).toBeCloseTo(2.0, 9);
+    expect(bes?.durationSec).toBeCloseTo(2.0, 9);
+    expect(d2?.startSec).toBeCloseTo(2.0, 9);
+    expect(d2?.durationSec).toBeCloseTo(2.0, 9);
+    expect(crossBarTl.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+      { eventId: 'ev-2', startSec: 1.0, endSec: 2.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+      { eventId: 'ev-3', startSec: 2.0, endSec: 4.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+  });
+
+  it('preserves MIDI, frequency, and partial chord ties (<c~ e g>2) across octave clef changes (CLEF-04)', () => {
+    const baseIr = analyze(parse('\\clef treble \\time 4/4 c4 e4 g4 c\'4 |.'));
+    const baseTl = buildPlaybackTimeline(baseIr, { bpm: 120 });
+
+    for (const clef of ['treble_8', 'treble^8', 'bass', 'bass_8', 'bass^8', 'alto', 'tenor'] as const) {
+      const tl = buildPlaybackTimeline(
+        analyze(parse(`\\clef ${clef} \\time 4/4 c4 e4 g4 c'4 |.`)),
+        { bpm: 120 },
+      );
+      expect(tl.events.map((e) => [e.midi, e.frequencyHz, e.startSec, e.durationSec])).toEqual(
+        baseTl.events.map((e) => [e.midi, e.frequencyHz, e.startSec, e.durationSec]),
+      );
+    }
+
+    // Partial chord tie <c~ e g>2 across barline & octave clef change (treble_8 -> bass_8)
+    const crossClefIr = analyze(
+      parse('\\clef treble_8 \\time 2/4 <c~ e g>2 | \\clef bass_8 <c f a>2 |.'),
+    );
+    expect(crossClefIr.diagnostics).toHaveLength(0);
+    const tl = buildPlaybackTimeline(crossClefIr, { bpm: 120 });
+    expect(tl.events).toHaveLength(5);
+    const cSustained = tl.events.find((e) => e.midi === 48)!;
+    expect(cSustained.startSec).toBeCloseTo(0, 9);
+    expect(cSustained.durationSec).toBeCloseTo(2.0, 9);
+    expect(cSustained.frequencyHz).toBeCloseTo(midiToFrequency(48), 6);
+    const eNote = tl.events.find((e) => e.midi === 52)!;
+    const gNote = tl.events.find((e) => e.midi === 55)!;
+    const fNote = tl.events.find((e) => e.midi === 53)!;
+    const aNote = tl.events.find((e) => e.midi === 57)!;
+    expect(eNote.durationSec).toBeCloseTo(1.0, 9);
+    expect(gNote.durationSec).toBeCloseTo(1.0, 9);
+    expect(fNote.startSec).toBeCloseTo(1.0, 9);
+    expect(aNote.startSec).toBeCloseTo(1.0, 9);
+  });
+
+  it('CHORD-SYM-01: keeps buildPlaybackTimeline strictly neutral with and without \\ch / ^\\ch', () => {
+    const plain =
+      '\\clef treble \\time 4/4 \\tempo 4 = 108 c\'4 d\'4 <e\' g\' b\'>2 | ' +
+      '<< { c\'\'2 b\'2 } \\\\ { e\'4 f\'4 g\'2 } >> |.';
+    const withChords =
+      '\\clef treble \\time 4/4 \\tempo 4 = 108 c\'4\\ch "Cmaj7" d\'4^\\ch "Dm7/F" <e\' g\' b\'>2\\ch "Em7" | ' +
+      '<< { c\'\'2\\ch "Am7" b\'2\\ch "G7#11" } \\\\ { e\'4 f\'4\\ch "Dm7" g\'2 } >> |.';
+    expect(buildPlaybackTimeline(analyze(parse(withChords)))).toEqual(
+      buildPlaybackTimeline(analyze(parse(plain)))
+    );
+  });
+
+  it('BRK-01: keeps buildPlaybackTimeline strictly neutral with and without \\bracket / \\bracketEnd', () => {
+    const plain =
+      '\\grandStaff {' +
+      '  \\staff { \\clef treble \\time 4/4 c\'4 d\'4 <e\' g\'>2 | << { c\'\'2 b\'2 } \\\\ { e\'4 f\'4 g\'2 } >> |. }' +
+      '  \\staff { \\clef bass \\time 4/4 c2 g,2 | c1 |. }' +
+      '}';
+    const withBrackets =
+      '\\grandStaff {' +
+      '  \\staff { \\clef treble \\time 4/4 c\'4\\bracket "Motif" d\'4 <e\' g\'>2\\bracketEnd | << { c\'\'2^\\bracket "V1" b\'2\\bracketEnd } \\\\ { e\'4_\\bracket "V2" f\'4\\bracketEnd g\'2 } >> |. }' +
+      '  \\staff { \\clef bass \\time 4/4 c2_\\bracket "HC" g,2 | c1\\bracketEnd |. }' +
+      '}';
+    expect(buildPlaybackTimeline(analyze(parse(withBrackets)))).toEqual(
+      buildPlaybackTimeline(analyze(parse(plain)))
+    );
+  });
+
+  it('PAR-01: keeps buildPlaybackTimeline strictly neutral with and without \\parenthesize', () => {
+    const plain =
+      '\\clef treble \\key c \\major \\time 4/4 ' +
+      'c\'\'4( des\'\'?4. <e\'\' f\'\'@primary>8\\arpeggioUp) g\'\'4~ | \\break ' +
+      'g\'\'4 a\'\'8 gis\'\'!8 <cis\'\' c\'\'\'>4. r8 | ' +
+      '\\acciaccatura { f\'\'8 } e\'\'4 << { b\'4 } \\\\ { b\'8 g\'8 } >> r2 |.';
+    const withParens =
+      '\\clef treble \\key c \\major \\time 4/4 ' +
+      '\\parenthesize c\'\'4( \\parenthesize des\'\'?4. <e\'\' \\parenthesize f\'\'@primary>8\\arpeggioUp) g\'\'4~ | \\break ' +
+      '\\parenthesize g\'\'4 a\'\'8 gis\'\'!8 <cis\'\' \\parenthesize c\'\'\'>4. r8 | ' +
+      '\\acciaccatura { \\parenthesize f\'\'8 } \\parenthesize e\'\'4 << { \\parenthesize b\'4 } \\\\ { \\parenthesize b\'8 g\'8 } >> r2 |.';
+    expect(buildPlaybackTimeline(analyze(parse(withParens)), { bpm: 120, expandRepeats: true })).toEqual(
+      buildPlaybackTimeline(analyze(parse(plain)), { bpm: 120, expandRepeats: true })
+    );
+  });
+
+  it('releases volta pass-2 pedal cleanly at ending 2 \\sustainOff and preserves visualSpans', () => {
+    const withPedal =
+      "\\time 4/4 |: c'4\\sustainOn r2. | \\volta 1 d'4\\sustainOff r2. :| \\volta 2 e'4 f'4\\sustainOff r2 |.";
+    const pedalFree =
+      "\\time 4/4 |: c'4 r2. | \\volta 1 d'4 r2. :| \\volta 2 e'4 f'4 r2 |.";
+
+    const ir = analyze(parse(withPedal));
+    expect(ir.diagnostics).toHaveLength(0);
+    const tl = buildPlaybackTimeline(ir, { bpm: 120, expandRepeats: true });
+    const tlFree = buildPlaybackTimeline(analyze(parse(pedalFree)), { bpm: 120, expandRepeats: true });
+
+    expect(tl.visualSpans).toEqual(tlFree.visualSpans);
+
+    const cNotes = tl.events.filter((e) => e.midi === 60);
+    expect(cNotes).toHaveLength(2);
+    expect(cNotes[0]!.startSec).toBeCloseTo(0.0, 6);
+    expect(cNotes[0]!.durationSec).toBeCloseTo(2.0, 6);
+    expect(cNotes[1]!.startSec).toBeCloseTo(4.0, 6);
+    expect(cNotes[1]!.durationSec).toBeCloseTo(2.5, 6);
+
+    const eNotes = tl.events.filter((e) => e.midi === 64);
+    expect(eNotes).toHaveLength(1);
+    expect(eNotes[0]!.startSec).toBeCloseTo(6.0, 6);
+    expect(eNotes[0]!.durationSec).toBeCloseTo(0.5, 6);
+    expect(eNotes[0]!.startSec + eNotes[0]!.durationSec).toBeCloseTo(6.5, 6);
+  });
 });

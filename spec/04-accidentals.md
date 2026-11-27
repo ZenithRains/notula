@@ -47,9 +47,20 @@
       - 第 `c >= 1` 列约束：同时满足不侵入相邻右列左缘与不侵入本列障碍物，`colRightX[c] = min(colLeftX[c-1] - accColumnGap, min_{item in col c}(item.localTargetLeftX - accidentalToNoteGap))`（其中 `accColumnGap = 0.18 sp` `[VERIFY-BOOK]`，`colLeftX[c-1] = min_{item in col c-1}(colRightX[c-1] - item.width)`）。
       - 列内每个记号的放置 X 坐标（右对齐于列右缘）：`glyphX = colRightX[c] - item.bBoxNE[0]`。
 
-### `ACC-04` Bravura `cutOut` 咬合优化（Phase 2 可选增强）`[VERIFY-BOOK]`
-- **出处**：SMuFL Specification (`cutOutNE` / `cutOutSW` anchors) + `Bravura.json`。
-- **定义**：MVP 默认采用严谨的矩形 BBox 错列（`ACC-02` / `ACC-03`），零碰撞风险。Phase 2 可利用 Bravura 已提取的 `cutOut` 锚点将相邻列适度水平嵌合，但必须按字形逐个校验存在哪些锚点（例如 `accidentalNatural` 仅含 `cutOutNE`/`cutOutSW` 而缺失 `cutOutSE`）。
+### `ACC-04` Bravura `cutOut` 咬合优化与禁区扫描 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：SMuFL Specification（`cutOutNE` / `cutOutNW` / `cutOutSE` / `cutOutSW` anchors）、[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`）与 Gould *Behind Bars* p. 80–82。
+- **定义**：
+  1. **常规记号限定与 `ACC-07` 豁免**：`cutOut` 咬合微嵌合仅作用于**无括号常规临时记号**（`!item.cautionary`）；带有括号的提示变音单元（`ACC-07` 三字形原子组）保持完整外包络，不参与 `cutOut` 镂空嵌套，避免括号与相邻变音记号交叉压迫。
+  2. **逐字形实测锚点校验 `[VERIFIED-SMUFL]`**：严禁假设所有变音字形均具备四角 `cutOut` 锚点，必须按字形实时读取 `metrics.glyphs[name].anchors`（以 `BRAVURA_METRICS` 回退）：
+     - `accidentalFlat`（`U+E260`）：`cutOutNE:[0.252, 0.656]`, `cutOutSE:[0.504, -0.476]`；
+     - `accidentalDoubleFlat`（`U+E264`）：`cutOutNE:[0.988, 0.644]`, `cutOutSE:[1.336, -0.396]`；
+     - `accidentalNatural`（`U+E261`）：仅含 `cutOutNE:[0.192, 0.776]`, `cutOutSW:[0.476, -0.828]`（缺失 `cutOutSE`/`cutOutNW`）；
+     - `accidentalSharp`（`U+E262`）：四角均含 `cutOutNE:[0.84, 0.896]`, `cutOutNW:[0.144, 0.568]`, `cutOutSE:[0.84, -0.596]`, `cutOutSW:[0.144, -0.896]`；
+     - `accidentalDoubleSharp`（`U+E263`）：`anchors: null`（回退矩形 BBox 间隙）。
+  3. **Column 0 对齐基线与禁区水平扫描（Forbidden-Interval Sweep）`[VERIFY-BOOK]`**：
+     - 最右侧第 `0` 列仍严格保持对齐符头与加线左侧 `accidentalToNoteGap = 0.28 sp` 基准边界，绝不向符头或加线侧内缩；
+     - 对第 `c >= 1` 列向右侧已放置列 `0..c-1`（以及本列局部障碍）推进时，取 `ACCIDENTAL_CONSTANTS.cutOutMargin = 0.03 sp` 作为垂直/水平安全裕量：沿纵轴分段扫描两相邻记号各自非镂空实心切片与对应 `cutOut` 切口矩形的纵向重叠禁区，求取不侵犯任何实心切片外缘（`+ cutOutMargin`）且不跨越本列 `localTargetLeftX - accidentalToNoteGap` 的最大合法右移量 `colRightX[c]`（或在严格禁止侵入的前提下仅压缩有效 `accColumnGap` 的凹口空余）。
+     - 若相邻字形缺少对应象限 `cutOut` 锚点（如 `accidentalNatural` 下右角或 `accidentalDoubleSharp`），对应象限自动视为满宽实心矩形并退化至 `accColumnGap = 0.18 sp` 安全间距。
 
 ### `ACC-06` 跨小节延音线变音抑制与后续独立提示记号策略 `[STANDARD]` / `[VERIFY-BOOK]`
 - **出处**：Gould *Behind Bars* pp. 80–82、Gardner Read *Music Notation* pp. 136–138。
@@ -88,7 +99,8 @@
   3. 对高音谱号 `<c' e' g' b'>` 全升号（`<cis' eis' gis' bis'>4`，跨度 6 步 = 七度音程）：`bis'`（最高）和 `cis'`（最低）处于**同一最右列**（`maxX` 相同），`eis'` 和 `gis'` 向左错开。
   4. 对 `<ais' b'>4`（朝下符干，`ais'` 向左错位 `dx = -1.06`）：两个临时记号都必须位于 `ais'` 左缘之外（`maxX <= ais'.minX - 0.28`）。
   5. **跨小节同音高延音链（`ACC-06`）**：跨小节延音目标及其同小节延续链的 `displayedAccidental === null`（除非带显式 `!`/`?`），首个未连延音还原恢复音满足 `displayedAccidental !== null && cautionary === true`；各事件 `midi` 与试听音高严格保持不变。
-  6. **括号提示变音单元（`ACC-07`）**：`accidentalParensLeft` + 变音符 + `accidentalParensRight` 以 `0.04 sp * scale` 间距自右向左打包，垂直碰撞与跨声部避让均作用于三字形整体。
+  6. **括号提示变音单元（`ACC-07`）**：`accidentalParensLeft` + 变音符 + `accidentalParensRight` 以 `0.04 sp * scale` 间距自右向左打包，垂直碰撞与跨声部避让均作用于三字形整体，且不参与 `ACC-04` `cutOut` 嵌套。
+  7. **`cutOut` 咬合安全边界（`ACC-04`）**：启用 `cutOut` 咬合的密集和弦（如 `<beses fes'>`、`<ees' bes' g''>`、`<ces' ees' ges' bes'>` 及相隔五/六度双还原和弦）中，第 `0` 列保持 `maxX <= localTargetLeftX - 0.28`，左邻列相对右邻列仅在可用 `cutOut` 切口空区缩进并保证全纵轴实心轮廓间净空 `>= cutOutMargin (0.03 sp)`，绝不触碰符头、加线或实心字形笔画。
 
 ### 黄金测试乐句（Golden Test Snippets）
 ```lilypond
@@ -96,8 +108,8 @@
 \clef treble \time 4/4
 <cis' dis'>4 <cis' eis' gis' bis'>4 <des' f' aes' ces''>4 <ais' b'>4 |
 
-% 2. 含重升/重降与还原号混合和弦
-\clef treble <cisis' ees' feses' g'>4 r2. |
+% 2. 含重升/重降与还原号混合和弦及 ACC-04 cutOut 咬合测试
+\clef treble <cisis' ees' feses' g'>4 <beses fes'>4 <ees' bes' g''>4 <ces' ees' ges' bes'>4 |
 
 % 3. 跨小节延音抑制与恢复括号提示记号（ACC-06 / ACC-07）
 \clef treble \time 4/4 r2 fis'2~ | fis'8~ fis'8 f'4 r2 |

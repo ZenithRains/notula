@@ -1,6 +1,6 @@
-# Spec 14 — 奏法记号、力度记号、延长音与渐变力度连线规范
+# Spec 14 — 奏法记号、装饰音、力度记号、延长音与渐变力度连线规范
 
-本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、力度记号（`DYN-01`–`DYN-03`）与渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟与连续渐变增益包络定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`）。
+本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）、渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）、钢琴延音踏板记号（`PEDAL-01`–`PEDAL-02`）、和弦琶音记号（`ARP-01`–`ARP-02`）、呼吸记号/顿音（`PHR-01`–`PHR-02`）与杆上震音记号（`TREM-01`–`TREM-02`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络、调性感知装饰音、物理踏板延音、琶音滚动发声、呼吸分句缩尾与震音分拍实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`、`AUD-09`、`AUD-10`、`AUD-11`、`AUD-12`）。
 
 ---
 
@@ -210,7 +210,272 @@
 
 ---
 
-## 4. 黄金测试乐句（Golden Test Snippets）
+## 4. 装饰音（Ornaments）
+
+### `ORN-01` DSL 后缀语法、Music IR 归一与诊断码 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法与单事件装饰音语义约束。
+- **定义**：
+  1. **支持种类（4 类 `OrnamentKind`）**：
+     - 无方向（`placement: 'auto'`）：`\trill`（`trill`）、`\prall`（`prall`）、`\mordent`（`mordent`）、`\turn`（`turn`）。
+     - 显式方向（`placement: 'above' | 'below'`）：`^\trill` / `_\trill`、`^\prall` / `_\prall`、`^\mordent` / `_\mordent`、`^\turn` / `_\turn`。
+  2. **宿主约束与诊断码**：
+     - 仅允许附着于音符（`note`）与和弦（`chord`），可与 `~`、`(`、`)`、`[`、`]`、奏法记号、力度记号、`^"..."`、`_"..."`、指法及 `@tag` 任意交错附着；
+     - 休止符（`r<dur>` / `\measureRest`）附着装饰音报 `PARSE_REST_POSTFIX`；
+     - 空白占位符（`s<dur>`）附着装饰音报 `PARSE_SPACER_POSTFIX`；
+     - 孤立装饰音命令报 `PARSE_ORPHAN_POSTFIX`；
+     - 倚音块（`\grace` / `\acciaccatura`）内的装饰音报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  3. **IR 归一（`normalizeOrnament`）**：
+     - 同事件出现多个装饰音时由 `normalizeSingleMark` 归一为单个 `OrnamentIR`（`{ kind, placement }`）存储于 `NoteOrChordEventIR.ornament`：
+       - 若种类冲突，报警告 `IR_CONFLICTING_ORNAMENT` 并保留首次出现的 `kind`；
+       - 若同种类显式方向冲突（`'above'` vs `'below'`），报警告 `IR_CONFLICTING_ORNAMENT` 并保留首次显式方向；
+       - 若 `'auto'` 与显式方向同现，升级为显式方向。
+- **可测不变量（Invariants）**：
+  - `e'4\trill`、`e'4^\prall`、`<c' e' g'>2_\mordent`、`e'4-.->^\trill\fermata^"Cadenza"` 均合法且零诊断。
+  - `r4\trill`、`s4\turn`、独立 `\mordent` 与 `\grace { d'8\trill } c'4` 分别稳定触发 `PARSE_REST_POSTFIX`、`PARSE_SPACER_POSTFIX`、`PARSE_ORPHAN_POSTFIX` 与 `IR_UNSUPPORTED_GRACE_MARK`。
+
+---
+
+### `ORN-02` Bravura 1.482 装饰音度量、堆叠位次与防碰撞排版 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 102`）与 Gould *Behind Bars* p. 122–127。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**：
+
+| `OrnamentKind` | `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `trill` | `ornamentTrill` | `U+E566` | `[0, -0.04]` | `[2.084, 1.56]` | `2.084` | `1.6` |
+| `prall` | `ornamentShortTrill` | `U+E56C` | `[0, 0]` | `[2.9, 0.98]` | `2.9` | `0.98` |
+| `mordent` | `ornamentMordent` | `U+E56D` | `[0.004, -0.292]` | `[2.916, 1.276]` | `2.912` | `1.568` |
+| `turn` | `ornamentTurn` | `U+E567` | `[0, 0]` | `[1.84, 0.872]` | `1.84` | `0.872` |
+
+- **布局常量、侧向规则与垂直堆叠序 `[VERIFY-BOOK]`**：
+  1. **`ornamentGap = 0.50 sp`**：装饰音强制位于五线谱外侧（上方 `minY >= 2 + staffLineThickness / 2 + 0.50 = 2.565 sp`，下方 `maxY <= -2 - staffLineThickness / 2 - 0.50 = -2.565 sp`），并清除所有水平重叠墨迹（符头、加线、符干、符杠、延音线、连音、圆滑线及内/外奏法）至少 `0.50 sp`。
+  2. **侧向选择（`side ∈ {'above', 'below'}`）**：
+     - 优先级：`显式方向 ('above' | 'below') > 复调声部规则 > 单声部默认规则`；
+     - 复调 `v2` 在 `placement === 'auto'` 时自动置下（`'below'`）；单声部与 `v1` 默认置上（`'above'`）。
+  3. **堆叠顺序位次 `3.5`（介于 `accent/marcato` 与 `fermata` 之间）**：
+     - **上方**：`staccato -> tenuto -> slur -> accent/marcato -> ornament -> fermata -> fingering -> above-dynamic -> above-label`
+     - **下方**：`staccato -> tenuto -> slur -> accent/marcato -> ornament -> fermata -> fingering -> below-dynamic -> below-Roman-numerals`
+  4. **SVG / `LayoutTree` 角色契约**：
+     - 产出的 `GlyphBox` 使用 `role: 'ornament'`（`.notula-ornament`），中性不输出 `data-event-id`；支持 `standalone: true` 零字体 `<path>` 导出与 HAST 输出。
+- **可测不变量（Invariants）**：
+  - 四种装饰音 `bBoxSW` / `bBoxNE` / `width` / `height` 与 [spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json) 精确一致。
+  - 当 `e'4-.->^\trill\fermata^"Cadenza"` 同列共存时，垂直位置严格满足 `accent < ornament < fermata < analysisAbove`，且 `ornament` 包围盒严格位于五线谱外 `>= 2.565 sp`。
+  - 复调 `<< { c'2 } \\ { g4\trill a4 } >>` 中 `v2` 的 `\trill` 自动置于 `'below'`；`standalone: true` 下零 `<text class="notula-glyph">` 残留。
+
+---
+
+## 5. 钢琴延音踏板记号（Sustain Pedal: `Ped.` / `*`）
+
+### `PEDAL-01` DSL 后缀语法与 `StaffIR.pedals` 状态机归一 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法与单谱表拍位切片踏板状态机。
+- **定义**：
+  1. **DSL 记法**：支持后缀 `\sustainOn`（`kind: 'on'`）与 `\sustainOff`（`kind: 'off'`），可附着于音符、和弦、休止符 `r<dur>` 与空白占位符 `s<dur>`（支持与其他后缀交错以及同事件连写 `\sustainOff\sustainOn` 切分换踏板）。
+  2. **诊断守卫**：
+     - 显式方向前缀 `^\sustainOn` / `_\sustainOn` / `^\sustainOff` / `_\sustainOff` 报警告 `PARSE_INVALID_PEDAL_PLACEMENT` 并忽略方向，按默认谱表下方踏板处理；
+     - 孤立命令报 `PARSE_ORPHAN_POSTFIX`；倚音块（`\grace` / `\acciaccatura`）内附着踏板命令报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  3. **`StaffIR.pedals`（`PedalMarkIR[]`）归约规则（`resolveStaffPedals`，具反复/Volta 感知）**：
+     - **`resolveScoreRepeats` 之后执行**：`resolveStaffPedals` 在 `resolveScoreRepeats` 产出 `VoltaRegionIR[]` 之后运行；当 `!repeatInfo.hasInvalidRepeats` 时按反复结构追踪踏板踩/抬状态，避免线性扫描将 `\volta 1` 状态错误带入 `\volta 2`：
+       - 常规小节及 `common -> ending 1` 按书写顺序线性推进 `pedalDown` 状态；
+       - 进入各有效 `VoltaRegionIR` 的 `ending2Start` 时，以抬起态（`pedalDown = false`）独立重放该反复区公共段 `[volta.repeatStartMeasure .. volta.ending1Start - 1]` 确立二房入口的真实 `pedalDown` 状态（与 `timeline.ts` 反复展开的入口恢复语义一致）：
+         - 公共段踩下的 `\sustainOn` 可同时合法支撑 `\volta 1` 与 `\volta 2` 两端的 `\sustainOff` 双重释放（零 `IR_PEDAL_UNMATCHED_OFF` 误报）；
+         - 仅在 `\volta 1` 内部踩下的 `\sustainOn` 不会泄漏至 `\volta 2`（二房入口仍视作从公共段继承的状态，孤立 `\sustainOff` 仍触发 `IR_PEDAL_UNMATCHED_OFF`）。
+     - 按 `buildOnsetSlots(measures)` 拍位切片顺次处理各声部（按 `voiceIndex`、`sourceOrder` 稳定排序）：
+       - 同拍位重复相同 `kind` 报警告 `IR_PEDAL_DUPLICATE` 并去重；
+       - 同拍位先踩后抬（`[on, off]`）构成零时长踏板，报警告 `IR_PEDAL_ZERO_DURATION` 并整对丢弃；
+       - 同拍位先抬后踩（`[off, on]`，如 `\sustainOff\sustainOn`）合法保留为先释放再踩下；
+       - 踏板处于抬起状态时的 `\sustainOff` 报警告 `IR_PEDAL_UNMATCHED_OFF` 并忽略；
+       - 允许踩下态再遇 `\sustainOn`（隐式重踩）以及乐曲末尾未显式闭合的开踏板。
+     - 产出的每条 `PedalMarkIR` 记录 `{ id, kind, measureIndex, eventId, beatStart }`。
+- **可测不变量（Invariants）**：
+  - `c'4\sustainOn d'4 e'4\sustainOff\sustainOn f'4\sustainOff` 零诊断产出 `[on, off, on, off]` 序列，且同拍位 `\sustainOff\sustainOn` 严格保留 `off` 在前、`on` 在后。
+  - 首音 `\sustainOff`、同拍位 `\sustainOn\sustainOff` 与重复 `\sustainOn\sustainOn` 分别触发 `IR_PEDAL_UNMATCHED_OFF`、`IR_PEDAL_ZERO_DURATION` 与 `IR_PEDAL_DUPLICATE`。
+  - 公共段踩下 `\sustainOn` 并分别于 `\volta 1` 与 `\volta 2` 各释放一次 `\sustainOff` 时，零诊断完整保留两端释放记号；而仅在 `\volta 1` 踩下 `\sustainOn` 时，`\volta 2` 的 `\sustainOff` 仍报 `IR_PEDAL_UNMATCHED_OFF`（一二房踏板状态严格隔离）。
+
+---
+
+### `PEDAL-02` Bravura 1.482 踏板度量、水平防碰撞与统一下方基线 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 108`，`engravingDefaults.pedalLineThickness = 0.16 sp`）与 Gould *Behind Bars* p. 332–335。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**：
+
+| `PedalKind` | `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `'on'` | `keyboardPedalPed` | `U+E650` | `[0, -0.032]` | `[4.076, 2.22]` | `4.076` | `2.252` |
+| `'off'` | `keyboardPedalUp` | `U+E655` | `[0, 0]` | `[1.8, 1.8]` | `1.8` | `1.8` |
+
+- **布局常量、水平排布与统一基线 `[VERIFY-BOOK]`**：
+  1. **`PEDAL_CONSTANTS`**：`glyphScale = 0.80`、`verticalGap = 0.65 sp`、`floorMaxY = -2.6 sp`、`sameOnsetGap = 0.30 sp`、`minHorizontalGap = 0.35 sp`。
+  2. **水平锚定与单调防碰撞**：
+     - 独立 `'on'` / `'off'` 记号水平光学居中于宿主列 `anchorX`（`gx = anchorX - ((bBoxSW[0] + bBoxNE[0]) / 2) * scale`），且左墨迹夹紧至 `minX >= staffStartX`；
+     - 同拍位 `[off, on]` 切分换踏板组：`Ped.` 左墨迹锚于 `onLeftInk = anchorX - 0.35 * onWidth`，`*` 右墨迹紧邻其左保留 `sameOnsetGap = 0.30 sp`（`offRightInk = onLeftInk - 0.30`）；若 `*` 左缘小于 `staffStartX`，整对右移确保不越过系统左界；
+     - 系统内全部踏板组按时序从左至右强制维持相邻墨迹间距 `groupMinX >= prevGlyphMaxX + minHorizontalGap (0.35 sp)`。
+  3. **统一下方基线与流水线层级**：
+     - `layoutSystemPedals` 运行于 `layoutTextAnnotations` 之后、`layoutSystemVoltas` 与 `measureItemsVerticalEnvelope` / `GRAND-02` / `computeItemsFullBBox` 之前；
+     - 对同 `(staff, system)` 扫描所有踏板组在水平重叠区间（±`0.1 sp`）上的全部谱表已有墨迹（含谱面、加线、圆滑线、奏法、指法、力度、渐变连线、八度线及罗马数字/数字低音），求解统一水平基线 `baselineY`，使全组满足 `maxY <= -2.6 sp` 且清除重叠最底墨迹至少 `verticalGap = 0.65 sp`；
+     - 产出的 `GlyphBox` 使用 `role: 'pedal'`（`.notula-pedal`）、`scale: 0.80`、不设置 `sourceId`（严禁输出 `data-event-id`），支持 Font 与 Standalone `<path>` 渲染并联动 `GRAND-02` 大谱表距与全图边界。
+- **可测不变量（Invariants）**：
+  - 同 `(staff, system)` 内所有踏板 `GlyphBox` 严格对齐同一 `baselineY`（`|y_i - y_j| <= 0.001 sp`），与上方最底重叠墨迹净空 `>= 0.65 sp` 且 `maxY <= -2.6 sp`。
+  - `\sustainOff\sustainOn` 同拍位组间距 `>= 0.30 sp`；相邻踏板组水平间距 `>= 0.35 sp`；首音踏板左缘 `minX >= staffStartX`；`.notula-pedal` 不携带 `data-event-id`；`standalone: true` 下产出 `path.notula-glyph.notula-pedal`。
+
+---
+
+## 6. 琶音记号（Chord Arpeggios: `\arpeggio` / `\arpeggioUp` / `\arpeggioDown`）
+
+### `ARP-01` DSL 后缀语法、Music IR 归一与诊断码 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法与单事件和弦琶音语义约束。
+- **定义**：
+  1. **支持种类（3 类 `ArpeggioKind`）**：
+     - `\arpeggio`（`'normal'`，无方向箭头波浪线，试听按由低到高滚奏）；
+     - `\arpeggioUp`（`'up'`，顶部带向上箭头波浪线）；
+     - `\arpeggioDown`（`'down'`，底部带向下箭头波浪线）。
+  2. **宿主约束与诊断码**：
+     - 仅允许附着于音符/和弦语法节点（可与 `~`、`(`、`)`、奏法、力度、踏板、装饰音、文本标注及 `@tag` 交错附着）；
+     - 休止符（`r<dur>` / `\measureRest`）附着报 `PARSE_REST_POSTFIX`；空白占位符（`s<dur>`）附着报 `PARSE_SPACER_POSTFIX`；孤立命令报 `PARSE_ORPHAN_POSTFIX`；
+     - 显式方向前缀（`^\arpeggio` / `_\arpeggio` 等）报警告 `PARSE_INVALID_ARPEGGIO_PLACEMENT` 并忽略方向按普通后缀处理；
+     - 倚音块（`\grace` / `\acciaccatura`）内附着报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  3. **IR 归一（`normalizeArpeggio`）**：
+     - 同事件多琶音冲突时，若种类不同报警告 `IR_CONFLICTING_ARPEGGIO` 并保留首个种类；
+     - 在和弦同音高去重（`IR_DUPLICATE_PITCH`）之后检查音高数量：若 `notes.length < 2`（单音或去重后仅剩 1 音的和弦如 `<c' c'>`），报警告 `IR_ARPEGGIO_SINGLE_NOTE` 并丢弃琶音；否则写入 `NoteOrChordEventIR.arpeggio: ArpeggioKind`。
+- **可测不变量（Invariants）**：
+  - `<c' e' g'>2\arpeggio`、`<c' e' g'>2\arpeggioUp`、`<c' e' g'>2\arpeggioDown` 均合法且零诊断。
+  - `c'4\arpeggio` 与 `<c' c'>4\arpeggio` 触发 `IR_ARPEGGIO_SINGLE_NOTE` 且 `ev.arpeggio === undefined`；`r4\arpeggio`、`s4\arpeggio`、独立 `\arpeggioUp`、`^\arpeggio` 与 `\grace { c'8\arpeggio }` 分别稳定触发对应诊断码。
+
+---
+
+### `ARP-02` Bravura 1.482 琶音度量、`-90°` 旋转 BBox 与垂直拼贴排版 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 112`）与 Gould *Behind Bars* p. 129–130。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**：
+
+| `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) | `advanceWidth` (`sp`) | `anchors.repeatOffset` (`[x, y]`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `wiggleArpeggiatoUp` | `U+EAA9` | `[-0.132, 0]` | `[1.168, 0.476]` | `1.3` | `0.476` | `1.02` | `[1.02, 0]` |
+| `wiggleArpeggiatoDown` | `U+EAAA` | `[-0.132, 0]` | `[1.168, 0.476]` | `1.3` | `0.476` | `1.02` | `[1.02, 0]` |
+| `wiggleArpeggiatoUpArrow` | `U+EAAD` | `[-0.148, -0.232]` | `[2.104, 0.708]` | `2.252` | `0.94` | `2.104` | `[2.064, 0]` |
+| `wiggleArpeggiatoDownArrow` | `U+EAAE` | `[-0.036, -0.172]` | `[2.216, 0.768]` | `2.252` | `0.94` | `2.064` | `[2.064, 0]` |
+
+- **SVG `-90°`（Y-up `+90°` 逆时针）旋转几何与 BBox 变换 `[STANDARD]`**：
+  - SMuFL 琶音波浪与箭头字形在字体原点坐标系下水平向右铺排；垂直竖放时 `GlyphBox` 携带 `rotateDeg: -90`（`makeGlyphBox` 同步支持 `rotateDeg?: -90 | 90`），`emitter.ts` 在 `standalone` 模式下发射 `transform="translate(gx,gy) rotate(-90) scale(s)"`、在 `font` 模式下发射 `x="0" y="0" transform="translate(gx,gy) rotate(-90)"`。
+  - 对本地未旋转角点 `(u, v) ∈ [bBoxSW[0], bBoxNE[0]] × [bBoxSW[1], bBoxNE[1]]`，SVG `-90°`（即 Y-up `+90°` 逆时针变换 $(u, v) \mapsto (-v, u)$）缩放 `scale` 后的精确 Y-up 包围盒为：
+    $$\min X = x - \text{bBoxNE}[1] \cdot s,\quad \max X = x - \text{bBoxSW}[1] \cdot s$$
+    $$\min Y = y + \text{bBoxSW}[0] \cdot s,\quad \max Y = y + \text{bBoxNE}[0] \cdot s$$
+    （对应 `rotateDeg === 90` 顺时针 $(u, v) \mapsto (v, -u)$：$\min X = x + \text{bBoxSW}[1] \cdot s,\; \max X = x + \text{bBoxNE}[1] \cdot s,\; \min Y = y - \text{bBoxNE}[0] \cdot s,\; \max Y = y - \text{bBoxSW}[0] \cdot s$）。
+- **布局常量、垂直拼贴与多声部防碰撞 `[VERIFY-BOOK]`**：
+  1. **`ARPEGGIO_CONSTANTS`**：`scale = 1.0`、`toObstacleGap = 0.35 sp`、`verticalOverhang = 0.45 sp`。
+  2. **垂直拼贴与居中对齐**：
+     - 令最底与最高符头中心为 `botY = heads[0].y`、`topY = heads[last].y`，覆盖目标范围 `[botY - 0.45, topY + 0.45]`（跨度 `targetSpan = (topY - botY) + 0.90 sp`），令拼贴总序列垂直中点对齐 `(botY + topY) / 2`；
+     - 波浪步距 `repeatW = gmUp.anchors?.repeatOffset?.[0] ?? gmUp.advanceWidth`（`1.02 sp`）：
+       - `'normal'`：`nW = max(2, ceil(targetSpan / repeatW))` 段 `wiggleArpeggiatoUp` 依次向上间隔 `+repeatW`；
+       - `'up'`：`arrowLen = gmUpArrow.bBoxNE[0]`（`2.104 sp`），`nW = max(0, ceil((targetSpan - arrowLen) / repeatW))` 段 `wiggleArpeggiatoUp` 接顶部 `wiggleArpeggiatoUpArrow`；
+       - `'down'`：`arrowAdv = gmDownArrow.anchors?.repeatOffset?.[0] ?? gmDownArrow.advanceWidth`（`2.064 sp`），底部 `wiggleArpeggiatoDownArrow` 接 `nW = max(0, ceil((targetSpan - arrowAdv) / repeatW))` 段 `wiggleArpeggiatoDown`。
+  3. **水平净空、Gourlay 列扩展与复调防碰撞**：
+     - 扫描垂直重叠 `[spanMinY - 0.1, spanMaxY + 0.1]` 内的全部 `heads`、`ledgerLines` 与已排布 `accidentals` 取最左墨迹 `obsLeftX`，设 `waveMaxX = obsLeftX - 0.35 sp`，并按箭头翼伸出余量 `maxRightOverhang = max(0, max(-bBoxSW[1] * scale))` 求解共线原点 `originX = waveMaxX - maxRightOverhang`，确保所有子字形 `bbox.maxX <= obsLeftX - 0.35 sp`；
+     - 将所有琶音字形纳入 `ColumnLayout.arpeggios` 与 `leftExtent` / `rightExtent`，驱动 Gourlay 水平间距为琶音留出与前音符/小节线之间的宽度；
+     - 在复调 `resolveCrossVoiceAccidentals` 完成后二次校验两声部 `arpeggios` 对双声部 `heads`、`ledgerLines` 与错位后 `accidentals` 的水平净空，若侵入则左移对应声部琶音至 `arpMaxX <= obsMinX - 0.35 sp` 并重算列宽；
+     - 产出的 `GlyphBox` 使用 `role: 'arpeggio'`（`.notula-arpeggio`），不纳入 `PLAYBACK_OWNED_GLYPH_ROLES`（无 `data-event-id`），同时完整保留 `@hl` `data-hl` / `fill` 教学高亮与 `standalone: true` 矢量 `<path>` 渲染。
+- **可测不变量（Invariants）**：
+  - 全部琶音字形旋转后 `bbox` 与理论公式误差 `<= 0.001 sp`，且任何子字形（含箭头翼）右缘均满足 `bbox.maxX <= obsLeftX - 0.35 + 1e-6 sp`。
+  - 含密集临时记号和弦（如 `<cis' eis' gis' b'>2\arpeggioUp`）与跨声部碰撞列中，琶音绝不与升降号、加线或符头重叠，且 `leftExtent` 防止撞击前一小节线或前驱音符。
+  - `.notula-arpeggio` 不携带 `data-event-id`，`font` 与 `standalone` 模式均发射 `rotate(-90)` 且完整支持 `@hl` 着色。
+
+---
+
+## 7. 呼吸记号与顿音（Breath Marks & Caesura: `\breathe` / `\caesura`）
+
+### `PHR-01` DSL 后缀语法、宿主约束与 Music IR 归一 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法与单事件分句呼吸语义约束。
+- **定义**：
+  1. **支持种类（2 类 `BreathMarkKind`）**：
+     - `\breathe`（`kind: 'comma'`，换气逗号 `breathMarkComma`）；
+     - `\caesura`（`kind: 'caesura'`，双斜线顿音 `caesura`）。
+  2. **宿主约束与诊断码**：
+     - 允许作为后缀附着于音符（`note`）、和弦（`chord`）、普通休止符（`r<dur>`）与整小节休止符（`\measureRest`），可与 `~`、`(`、`)`、奏法、力度、渐变连线、踏板、装饰音、琶音、文本标注及 `@tag` 任意交错附着；
+     - 空白占位符（`s<dur>`）附着触发警告 `PARSE_INVALID_BREATH_PLACEMENT` 并忽略；
+     - 显式方向/连字符前缀（`^\breathe` / `_\breathe` / `-\breathe` / `^\caesura` / `_\caesura` / `-\caesura`）保留记号本身并触发警告 `PARSE_INVALID_BREATH_PLACEMENT`（按默认谱表顶沿分句记号处理）；
+     - 孤立命令报 `PARSE_ORPHAN_POSTFIX`；倚音块（`\grace` / `\acciaccatura`）内附着报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  3. **IR 归一（`normalizeBreathMark`）**：
+     - 同事件若附着多种呼吸记号，报警告 `IR_CONFLICTING_BREATH_MARK` 并保留首次出现的种类；
+     - 写入 `NoteOrChordEventIR.breathMark?: BreathMarkKind` 与 `RestEventIR.breathMark?: BreathMarkKind`。
+- **可测不变量（Invariants）**：
+  - `c'4\breathe`、`<c' e'>4\caesura`、`r4\breathe`、`\measureRest\caesura` 均合法且零诊断。
+  - `s4\breathe` 与 `c'4^\breathe` 触发 `PARSE_INVALID_BREATH_PLACEMENT`；`\grace { d'8\breathe } c'4` 触发 `IR_UNSUPPORTED_GRACE_MARK`；`c'4\breathe\caesura` 触发 `IR_CONFLICTING_BREATH_MARK` 并保留 `'comma'`。
+
+---
+
+### `PHR-02` Bravura 1.482 度量、纯 `sp` 排版与多声部去重 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 114`）与 Gould *Behind Bars* p. 166–168。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**：
+
+| `BreathMarkKind` | `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `'comma'` | `breathMarkComma` | `U+E4CE` | `[0.004, 0.008]` | `[0.608, 1.004]` | `0.604` | `0.996` |
+| `'caesura'` | `caesura` | `U+E4D1` | `[0, -0.004]` | `[1.536, 2.128]` | `1.536` | `2.132` |
+
+- **纯 `sp` 定位、水平空间预留与复调去重 `[VERIFY-BOOK]`**：
+  1. **`BREATH_CONSTANTS` 与垂直基准**：
+     - 全部坐标与净空以纯 `sp` 计算：`breathMarkComma` 置于第 5 线（`y = +2.0 sp`）上方外沿，`caesura` 跨第 4–5 线/谱表上沿标准位置放置；
+     - 在水平重叠范围内扫描符杠、符干、高加线、符头及同柱奏法等上方墨迹，必要时向上抬升以保持与高音符杠及高音加线的安全净空（`beam clearance`），垂直包络同步计入 `measureItemsVerticalEnvelope` / `GRAND-02` / `SYS-05`。
+  2. **右缘水平排布与小节线/后继列预留**：
+     - 锚定于宿主列右侧（避开本列符头、符尾、附点、右侧二度假移符头及奏法/弧线端头），通过列/小节水平右延伸预留（`rightExtent` / `barline` 净空）确保字形右缘不与紧邻小节线（含 `:|` / `|:` / `||` / `|.`）或下一拍音符及前导升降号发生碰撞。
+  3. **复调去重与中性 SVG 契约**：
+     - 当双声部 `<< v1 \\ v2 >>` 在同谱表、同小节、同拍位均标注同位置呼吸/顿音时，按拍位去重仅绘制一枚，避免 `v1`/`v2` 叠印重影；
+     - 产出的 `GlyphBox` 使用 `role: 'breathMark'`（`.notula-breath-mark`），不纳入 `PLAYBACK_OWNED_GLYPH_ROLES`（严禁输出 `data-event-id`），同时完整支持 Font `<text>`、Standalone `<path>` 及 `@hl` 着色渲染。
+- **可测不变量（Invariants）**：
+  - `breathMarkComma` 与 `caesura` 的 `bbox` 严格符合 `spec/smufl-mvp-metrics.json` 实测边界，且全部图形不撞击宿主符头/附点/符杠与后续小节线/音符。
+  - 双声部同拍位同时含 `\breathe` 时仅输出 1 枚 `breathMarkComma`；`.notula-breath-mark` 不携带 `data-event-id`。
+
+---
+
+## 8. 杆上震音记号（Stem Tremolos: `\tremolo 8 | 16 | 32`）
+
+### `TREM-01` DSL 后缀语法、斜杠减算规则与 Music IR 归一 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法；Gould *Behind Bars* p. 224–226。
+- **定义**：
+  1. **DSL 记法（`TremoloDiv = 8 | 16 | 32`）**：
+     - 支持作为后缀附着于音符（`note`）与和弦（`chord`）：`\tremolo 8`、`\tremolo 16`、`\tremolo 32`（可与 `~`、`(`、`)`、`[`、`]`、奏法、力度、渐变连线、踏板、装饰音、呼吸记号、文本标注及 `@tag` 任意交错附着）。
+  2. **宿主约束与诊断码**：
+     - 参数缺失或非 `8 | 16 | 32` 报 `PARSE_INVALID_TREMOLO`；
+     - 显式方向前缀 `^\tremolo` / `_\tremolo` / `-\tremolo` 报警告 `PARSE_INVALID_TREMOLO_PLACEMENT` 并忽略方向；
+     - 休止符（`r<dur>` / `\measureRest`）附着报 `PARSE_REST_POSTFIX`；空白占位符（`s<dur>`）附着报 `PARSE_SPACER_POSTFIX`；孤立命令报 `PARSE_ORPHAN_POSTFIX`；
+     - 倚音块（`\grace` / `\acciaccatura`）内附着报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略；
+     - 同事件多处 `\tremolo` 冲突报警告 `IR_CONFLICTING_TREMOLO` 并保留首个合法分拍值。
+  3. **斜杠减算规则（`tremoloStrokeCount(baseDen, div)`）与 coarse 守卫**：
+     - 目标总横杠数 `target = (div === 8 ? 1 : div === 16 ? 2 : 3)`，减去宿主基础符杠/符尾数 `beamCountForBaseDen(baseDen)`（`1/2/4 -> 0`、`8 -> 1`、`16 -> 2`、`32 -> 3`）：
+       $$\text{strokes} = \text{target} - \text{beamCountForBaseDen}(\text{baseDen})$$
+     - 若 `strokes <= 0`（如 `c'8\tremolo 8` 得 `0`、`c'16\tremolo 8` 得 `-1`），发出警告 `IR_TREMOLO_TOO_COARSE` 并忽略（不写入 `ev.tremolo`）；否则写入 `NoteOrChordEventIR.tremolo: TremoloDiv`（如 `c'8\tremolo 32` 减算为 `3 - 1 = 2` 道斜杠）。
+- **可测不变量（Invariants）**：
+  - `c'1\tremolo 16`、`c'2\tremolo 16`、`c'4\tremolo 32`、`c'8\tremolo 32`（`strokes = 2`）、`<c' e' g'>2\tremolo 8` 均合法且零诊断。
+  - `c'8\tremolo 8` 与 `c'16\tremolo 8` 稳定触发 `IR_TREMOLO_TOO_COARSE` 且 `ev.tremolo === undefined`；`c'4\tremolo 64`、`c'4^\tremolo 16`、`r4\tremolo 16`、独立 `\tremolo 16`、`c'4\tremolo 8\tremolo 16` 与 `\grace { c'8\tremolo 16 }` 分别稳定触发对应诊断码。
+
+---
+
+### `TREM-02` Bravura 1.482 度量、纯 `sp` 符干/全音符定位与 SVG 契约 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 117`）与 Gould *Behind Bars* p. 224–227。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**（全部原点居中于 `(0, 0)`）：
+
+| `strokes` | `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `1` | `tremolo1` | `U+E220` | `[-0.6, -0.372]` | `[0.6, 0.376]` | `1.2` | `0.748` |
+| `2` | `tremolo2` | `U+E221` | `[-0.604, -0.748]` | `[0.596, 0.748]` | `1.2` | `1.496` |
+| `3` | `tremolo3` | `U+E222` | `[-0.6, -1.12]` | `[0.6, 1.112]` | `1.2` | `2.232` |
+
+- **纯 `sp` 定位、符干加长与成杠净空 `[VERIFY-BOOK]`**：
+  1. **`TREMOLO_CONSTANTS`**：`stemTipPad = 0.45 sp`、`headPad = 0.45 sp`、`flagStemExtra = 1.0 sp`、`wholeNoteGap = 0.55 sp`、`scale = 1.0`。
+  2. **独立带干音符/和弦（`!isBeamed && unBeamedStem`）**：
+     - 记 `dirSign = stemDir === 'up' ? 1 : -1`，最外符头外沿 `headOuterY = stemDir === 'up' ? topHeadStep * 0.5 + 0.5 : botHeadStep * 0.5 - 0.5`，最小所需符干跨度 `reqSpan = gH + headPad + stemTipPad + (unBeamedFlag ? flagStemExtra : 0)`；
+     - 若 `|unBeamedStem.y2 - headOuterY| < reqSpan`，自动延长 `unBeamedStem.y2 = headOuterY + dirSign * reqSpan` 并同步垂直平移 `unBeamedFlag`（`y2New - y2Old`）；
+     - 震音中心定位在 `(stemCenterXRel, tremY)`：无符尾音符取 `(headOuterY + unBeamedStem.y2) / 2`，带符尾音符取 `headOuterY + dirSign * (headPad + gH / 2 + 0.15)` 避让符尾墨迹。
+  3. **全音符（`stemDir === null`）**：
+     - 按 `stemRole` 或 `chooseStemDirection(steps)` 决定放置侧 `dirSign`，越过最外符头及对应侧加线 `outerRefY` 留足 `wholeNoteGap = 0.55 sp` 垂直置于 `(headCenterX, outerRefY + dirSign * (wholeNoteGap + gH / 2))`，并将 `tremoloGlyph.bbox` 计入列宽 `leftExtent` / `rightExtent`。
+  4. **成杠音组（`beaming.ts` + `systems.ts`）**：
+     - `layoutMeasureBeams` 对含震音的成杠组提升最小符干总跨度下限：`minStemSpan = Math.max(minStemSpan, 3.0 + maxTrem * 0.55)`；
+     - 符杠斜率与符干确立后，`systems.ts` 按当前音符的 `beamStackH = beamCount * beamThickness + max(0, beamCount - 1) * beamSpacing` 计算最内侧符杠缘 `beamInnerY = bs.y2 - dirSign * beamStackH`，将 `tremolo` 居中于 `(bs.x1, (headOuterY + beamInnerY) / 2)` 并计入障碍供圆滑线/奏法避让。
+  5. **SVG / HAST 溯源与矢量输出**：
+     - `GlyphBox` 使用 `role: 'tremolo'`（`.notula-tremolo`）与 `sourceId: event.id`，在 Font `<text>` 与 Standalone `<path>` 模式下均输出 `data-event-id`（HAST `dataEventId`），支持 `@hl` 着色与实时试听高亮。
+- **可测不变量（Invariants）**：
+  - `tremolo1` / `tremolo2` / `tremolo3` 的本地原点居于字形几何中心 `(0, 0)`，`bbox` 与 `spec/smufl-mvp-metrics.json` 误差 `<= 0.001 sp`。
+  - 四分/二分/独立八分/成杠八分/十六分震音字形与符头、符尾及最内侧符杠均无垂直重叠（全音符清晰清除外侧加线 `>= 0.55 sp`）；`.notula-tremolo` 在 Font 与 Standalone `<path>` 模式下均携带 `data-event-id` 且无 `<text class="notula-glyph">` 残留。
+
+---
+
+## 9. 黄金测试乐句（Golden Test Snippets）
 
 ```lilypond
 % 1. 复合奏法、非豁免圆滑线与延长音同步时钟
@@ -232,4 +497,16 @@
 % 3. 跨系统渐变连线、延音包络与中间 \sfz 避让裁剪（显式 \break 触发跨系统拆分）
 \clef treble \key c \major \time 4/4
 c'2\p\< ~ c'2 ~ | \break c'4 d'4\sfz e'4 f'4\f | g'2\> e'2\! |.
+
+% 4. 大谱表夜曲踏板（Ped. / *、切分换踏板、罗马数字避让与物理延音）
+\grandStaff {
+  \staff { \clef treble \key g \major \time 3/4 b'4(\p\< d''2\trill | g''4\f) r2 |. }
+  \staff { \clef bass \key g \major \time 3/4 g,8\sustainOn_"I" d8 b8 d'8 b8 d8 | c8\sustainOff\sustainOn_"IV" g8 c'8 e'8 c'4\sustainOff |. }
+}
+
+% 5. Eb 大调和弦琶音（上行、下行箭头、密集变音避让、踏板联合延音与滚奏）
+\grandStaff {
+  \staff { \clef treble \key ees \major \time 4/4 <ees' g' bes' ees''>2\arpeggio <bes d' f' aes'>2\arpeggioUp | <ces' ees' ges' bes'>2\arpeggioDown r2 |. }
+  \staff { \clef bass \key ees \major \time 4/4 <ees, bes, ees>2\arpeggio\sustainOn_"I" <bes, f aes>2_"V^7" | <g, d g b>2\arpeggio\sustainOff_"V/vi" <ees, bes, ees>2\arpeggio_"I" |. }
+}
 ```

@@ -10,6 +10,11 @@ export interface NotulaPluginOptions {
   readonly maxWidthSp?: number;
   readonly emPerSp?: number;
   readonly palette?: Readonly<Record<string, string>>;
+  readonly color?: string; // default 'currentColor'
+}
+
+function resolveEmbedColor(color?: string): string {
+  return typeof color === 'string' && color.trim().length > 0 ? color : 'currentColor';
 }
 
 interface ParsedFenceConfig {
@@ -72,6 +77,7 @@ function buildRenderOptions(
     sizeUnit: fenceCfg.mode === 'compact' ? 'em' : 'px',
     emPerSp,
     palette: pluginOpts.palette,
+    color: resolveEmbedColor(pluginOpts.color),
   };
 }
 
@@ -115,6 +121,7 @@ export function notulaMarkdownItPlugin<
   const defaultCodeInline = md.renderer.rules.code_inline;
   const standalone = pluginOpts.standalone ?? true;
   const emPerSp = sanitizeFinite(pluginOpts.emPerSp, 0.25, 0.05, 2);
+  const color = resolveEmbedColor(pluginOpts.color);
 
   md.renderer.rules.fence = (tokens, idx, ...rest) => {
     const tok = tokens[idx];
@@ -127,6 +134,7 @@ export function notulaMarkdownItPlugin<
           const svg = renderMicroToString(tok.content.trim(), {
             standalone: cfg.standalone ?? standalone,
             palette: pluginOpts.palette,
+            color,
           });
           return `<span class="notula-inline">${svg}</span>`;
         }
@@ -145,7 +153,7 @@ export function notulaMarkdownItPlugin<
       const raw = tok.content;
       if (raw.startsWith('notula:')) {
         const expr = raw.slice('notula:'.length).trim();
-        const svg = renderMicroToString(expr, { standalone, palette: pluginOpts.palette });
+        const svg = renderMicroToString(expr, { standalone, palette: pluginOpts.palette, color });
         return `<span class="notula-inline notula-micro-wrap">${svg}</span>`;
       }
       if (raw.startsWith('notula-compact:')) {
@@ -156,6 +164,7 @@ export function notulaMarkdownItPlugin<
           emPerSp,
           standalone,
           palette: pluginOpts.palette,
+          color,
         });
         return `<span class="notula-inline notula-compact-wrap">${svg}</span>`;
       }
@@ -186,6 +195,7 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
   if (!root.children) return root;
   const standalone = pluginOpts.standalone ?? true;
   const emPerSp = sanitizeFinite(pluginOpts.emPerSp, 0.25, 0.05, 2);
+  const color = resolveEmbedColor(pluginOpts.color);
 
   interface Frame {
     readonly source: HastNode;
@@ -223,6 +233,7 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
           const svgHast = compileMicroHast(text.trim(), {
             standalone: cfg.standalone ?? standalone,
             palette: pluginOpts.palette,
+            color,
           });
           top.outChildren.push({
             type: 'element',
@@ -249,6 +260,7 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
         const svgHast = compileMicroHast(text.slice('notula:'.length).trim(), {
           standalone,
           palette: pluginOpts.palette,
+          color,
         });
         top.outChildren.push({
           type: 'element',
@@ -265,6 +277,7 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
           emPerSp,
           standalone,
           palette: pluginOpts.palette,
+          color,
         });
         top.outChildren.push({
           type: 'element',
@@ -314,6 +327,7 @@ export function renderNotulaInElement(
   const maxWidthSp = sanitizeOptionalFinite(options.maxWidthSp, 12, 500);
   const emPerSp = sanitizeFinite(options.emPerSp, 0.25, 0.05, 2);
   const standalone = options.standalone ?? true;
+  const color = resolveEmbedColor(options.color);
 
   const hostMap = new Map<Element, Set<BlockRecord>>();
 
@@ -351,6 +365,7 @@ export function renderNotulaInElement(
       maxWidth: initialMaxW,
       standalone,
       palette: options.palette,
+      color,
     });
   }
 
@@ -364,6 +379,7 @@ export function renderNotulaInElement(
       span.innerHTML = renderMicroToString(raw.slice('notula:'.length).trim(), {
         standalone,
         palette: options.palette,
+        color,
       });
       codeEl.replaceWith(span);
     } else if (raw.startsWith('notula-compact:')) {
@@ -375,6 +391,7 @@ export function renderNotulaInElement(
         emPerSp,
         standalone,
         palette: options.palette,
+        color,
       });
       codeEl.replaceWith(span);
     }
@@ -407,6 +424,7 @@ export function renderNotulaInElement(
             maxWidth: nextMaxW,
             standalone,
             palette: options.palette,
+            color,
           });
         }
       }

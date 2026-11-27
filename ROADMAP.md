@@ -36,11 +36,10 @@
 | **Phase 3** | 同行双声部（SATB）、钢琴大谱表（参数化花括弧/动态谱距）、单页容器响应式折行（DP 均衡换行） | 已完成 (`v0.4.0`) |
 | **Phase 4** | 零字体独立 SVG `<path>` 导出、轻量 Web Audio 试听、npm 打包与 `markdown-it`/`rehype`/Obsidian 插件 | 已完成 (`v0.5.0`) |
 | **Cycles 1–8** | 夜间双 AI 打磨收敛：数值/XML/HAST 加固、`\partial`/`C`/`C\|`、奏法/力度/渐强、实时跟随高亮、调号取消、倚音群与 `\tempo` 时钟、`\measureRest`、98 字形括号提示变音、跨声部同音协调与跨行单音连音延续 | 已完成 (`Cycle 8`) |
+| **Cycles 9–24** | Sprint 2 表达力、乐理排版与微嵌入终章收敛：一二房 Volta 反复括号与两遍隔离、巴洛克装饰音（`\trill`/`\prall`/`\mordent`/`\turn`）及调性试听、`8va`/`8vb` 八度线（106 字形）、钢琴延音踏板 `Ped.`/`*`（108 字形）与物理延音、和弦琶音滚奏（112 字形）、`ACC-04` `cutOut` 变音咬合与 `\breathe`/`\caesura` 呼吸顿音（114 字形）及分句缩尾试听、跨系统复调混合朝向圆滑线精细避让、杆上震音 `\tremolo 8\|16\|32`（117 字形）与快速分拍试听、`MICRO-02` 行内和弦/谱号/拍号/力度/装饰音微嵌入与零参数词法隔离、`TIE-05` 和弦内部单音延音（DSL/IR 选择性匹配、Gould 单音弧向与二度簇避让、分音试听合并与四小节大谱表留音示例）、`EXT-01` 零依赖预打包 Obsidian 社区发行插件（`src/integrations/obsidian.ts` + `scripts/build-obsidian.mjs` -> `dist-obsidian/{main.js,manifest.json,styles.css}`）、`DEG-01` 音级标号上尖括号（`^\deg "#4"` / `_\deg "b6"` 与行内 `\deg{...}` 纯 `sp` 向量山形记号）与 `GRC-04` `\acciaccatura` 短倚音自动双贝塞尔圆滑线、`CLEF-04` 八度移调谱号（`treble_8`/`treble^8`/`bass_8`/`bass^8`，121 字形）、四层 DRY 体积收敛与 `esbuild` -> `terser` 三遍压缩管线（`passes: 3`, `mangle: true`）、Playground 紧凑视口横向滚动预设栏、`CHORD-SYM-01` Display/Compact 实用 Lead-Sheet 和弦标记（`\ch` / `^\ch` 与 `MICRO-02` 共享构造、跨列/跨小节水平 Rod 与 Preset 28 双行和声分析示例）、`BRK-01` 带标签水平曲式与动机分析方括号（`\bracket` / `_\bracket` ... `\bracketEnd`、`1..24` 码点标签、单声部及复调独立配对、DP 最小跨度预留、跨系统无钩续行、大谱表全障碍清障与 Preset 29 示例）、`PAR-01` 括弧音符与编辑/暗示音（`\parenthesize` 前置语法、Bravura 123 字形 `noteheadParenthesisLeft`/`Right`、低到高单调外推放置、变音/琶音/附点/延音线/圆滑线/复调同度合并避让、音频中立与 Preset 30 示例）、以及 Cycle 24 终章加固（Volta 一二房踏板状态隔离与双重释放、`Micro-Inline` 非正 `heightEm` 回退 `1.45 em`、小节线与分析方括号 DRY 合并、Sprint 2 全特性 Grand Staff 集成验收与 Preset 31） | 已完成 (`Cycle 24`) |
 
 ### v1.x 后续演进候选池（严格遵循 `AGENTS.md` 边界）
-- Pre-bundled Obsidian community release (`main.js`) 构建脚本与独立发版工作流
-- Bravura `cutOutNE`/`cutOutSW` 密集双变音记号微嵌合（`ACC-04`）
-- 跨行圆滑线在复调混合朝向下的局部避让微调
+- [x] Pre-bundled Obsidian community release (`main.js`) 构建脚本与独立发版工作流（已于 `Cycle 18` / `EXT-01` 交付）
 
 ---
 

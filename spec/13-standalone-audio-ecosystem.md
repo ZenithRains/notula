@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮与分段速度时钟（`AUD-01`–`AUD-06`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）及后续生态交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音、踏板物理延音、和弦琶音滚动发声、呼吸/顿音分句缩尾与杆上震音快速分拍实现（`AUD-01`–`AUD-12`）、零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）以及预打包 Obsidian 社区发布插件契约（`EXT-01`）。
 
 ---
 
@@ -176,6 +176,157 @@
 
 ---
 
+## AUD-07：一二房（Volta）两遍回放、状态隔离与嵌套反复安全回退
+- **置信度**：`[STANDARD]`
+- **规则出处**：`REP-02` (`ScoreIR.voltas` / `ScoreIR.hasInvalidRepeats`)、`AUD-03` 反复状态快照与 `AUD-06` 分段速度时钟。
+- **数学定义**：
+  1. **线性与嵌套反复守卫**：
+     - `buildMeasureOrder(measures, expandRepeats, voltas, hasInvalidRepeats)` 在 `expandRepeats === false` 或 `hasInvalidRepeats === true`（嵌套或重叠反复小节线触发 `IR_NESTED_REPEAT`）时，一律安全回退为线性顺序 `[0 .. min(measures.length, MAX_PLAYBACK_OCCURRENCES) - 1]`，绝不按错位反复小节线误跳。
+  2. **一二房两遍展开序列**：
+     - 当 `expandRepeats === true` 且 `!hasInvalidRepeats` 时，对每个有效 `VoltaRegionIR`：
+       - **第 1 遍**：按顺序播放公共段 `[repeatStartMeasure .. ending1Start - 1]`，进入并播放一房 `[ending1Start .. ending1End]`（并在 `repeatStartMeasure` 入口设置 `saveOnEntry = true`）；
+       - **回跳与第 2 遍**：在 `ending1End` 的 `:|` 处跳回 `repeatStartMeasure`（设置 `restoreOnEntry = true`），重播公共段 `[repeatStartMeasure .. ending1Start - 1]`，在 `ending1Start - 1` 末尾**跳过整个一房 `[ending1Start .. ending1End]`** 直跳 `ending2Start`，连续播放二房 `[ending2Start .. ending2End]`；
+       - **二房出口与连环双反复**：到达 `ending2End` 后结束当前 Volta 作用域并重置下一反复起点 `repeatStart = ending2End + 1`（因此若 `ending2End` 以 `:|:` 闭合，不回跳原一二房，而是正确开启后续 `ending2End + 1` 的新反复段）。
+  3. **零状态泄漏保证（State Isolation）**：
+     - 第 2 遍重入 `repeatStartMeasure` 时的 `restoreOnEntry = true` 同步复位该谱表稳态力度 `steadyVel`、清除任何未闭合渐强渐弱 `activeHp = null`、并复位 `activeQuarterBpm` 至入段前快照；随后重新演进公共段且完全跳过一房（仅匹配连续相邻小节索引的跨小节 `HairpinIR` 也不在 `[ending1Start - 1 -> ending2Start]` 处误匹配）；
+     - 跨小节延音线查找 `findContiguousNextEntry` 仅在相邻展开出现 `occIdx -> occIdx + 1` 上匹配且禁止跨 `restoreOnEntry` 回跳合并；一房内部的力度记号、渐强渐弱、速度变更、延音线与圆滑线绝不泄漏至第 2 遍或二房。
+- **可测不变量（Invariants）**：
+  - `|: c'1 | \volta 1 d'1 :| \volta 2 e'1 ||` 在 `expandRepeats: true` 下精确播放 `[0, 1, 0, 2]`（`[C4, D4, C4, E4]`），在 `expandRepeats: false` 下播放 `[0, 1, 2]`；含 `:|:` 结尾的二房继续正确展开后续反复段。
+  - `|: c'1 |: d'1 :| e'1 :|`（`hasInvalidRepeats === true`）在 `expandRepeats: true` 下回退播放 `[0, 1, 2]`。
+  - 在 `\volta 1` 内标注 `\f\<` / `\ff`、`\tempo 4 = 240` 或从公共小节延音进入 `\volta 1`（`c'1~ | \volta 1 c'1 :| \volta 2 d'1`）时，第 2 遍与 `\volta 2` 严格恢复公共段入口状态并保持各自音符与时长完全独立。
+
+---
+
+## AUD-08：装饰音（Trill / Prall / Mordent / Turn）调性感知试听实现
+- **置信度**：`[STANDARD]`（步长曲线与短音回退门限为 `[VERIFY-BOOK]`）
+- **规则出处**：`ORN-01` (`NoteOrChordEventIR.ornament`)、`AUD-01` 延音线合并、`AUD-05` 连续渐变包络与 `AUD-06` 分段常值速度时钟。
+- **数学定义**：
+  1. **和弦最高音展开规则**：
+     - 对 `NoteOrChordEventIR` 仅取最高音高（最大 `midi`，同 `midi` 按最大 `diatonicPitch` 及 `alter` 稳定决断）展开 `ev.ornament`；单音取该唯一音高；和弦其余较低音高维持常规单音 `AudioNoteEvent` 全时长发声。
+  2. **延音线链全跨度覆盖**：
+     - 当合并延音线链首音携带 `ev.ornament`（如 `e'2\trill~ | e'2`）时，仅在起音节点实现一次（被 `absorbedTargets` 吸收的后续延续音不再触发），并以完整合并延音时长 `dur` 作为装饰音总展开时长（`trill` 在完整时长上交替震荡；`prall` / `mordent` / `turn` 在起音快速完成装饰并由本音延留剩余时长）。
+  3. **调性感知自然音级邻音**：
+     - 基于当前小节 `MeasureIR.key.fifths` 与主音 `PitchIR.letter`、`octave` 计算自然上邻音与下邻音：
+       - 上邻音音名序号 `upIdx = (LETTER_INDEX[letter] + 1) % 7`（若 `b -> c` 则 `octave + 1`）；
+       - 下邻音音名序号 `dnIdx = (LETTER_INDEX[letter] + 6) % 7`（若 `c -> b` 则 `octave - 1`）；
+       - 邻音升降号查当前小节 `fifths` 调号映射表（如 G 大调 `fifths = +1` 下 `e'` 上邻音为 `f#'` MIDI `66`；F 大调 `fifths = -1` 下 `a'` 上邻音为 `bb'` MIDI `70`；C 大调 `c'` 下邻音为 `b` MIDI `59`）。
+  4. **四种实现模式、短音回退门限与渐变包络采样**：
+     - 当前拍长 `beatSec = 60 / segQuarterBpm` 取自当前展开出现 `occIdx` 于 `ev.beatStart` 命中的 `TempoSegment`。
+     - **`trill`**：主音起音交替序列 `main -> upper -> main -> upper ...`，步长 $\text{stepSec} = \min(0.085,\; \max(0.055,\; \text{beatSec} / 8))$，贪心切分总时长 `dur`（若尾部剩余 `< stepSec * 0.5` 且已有 `>= 2` 子音，则并入末子音使末子音精确止于 `startSec + dur`）；当 `dur < 0.12 s` 时回退为单个未装饰音符。
+     - **`prall`**：`main -> upper -> main`，前两子音时长 $q = \min(0.065,\; 0.22 \cdot \text{dur})$，第三子音延留 $\text{dur} - 2q$；当 `dur < 0.14 s` 时回退为单音。
+     - **`mordent`**：`main -> lower -> main`，前两子音时长 $q = \min(0.065,\; 0.22 \cdot \text{dur})$，第三子音延留 $\text{dur} - 2q$；当 `dur < 0.14 s` 时回退为单音。
+     - **`turn`**：`upper -> main -> lower -> main`，前三子音时长 $q = \min(0.10,\; \text{dur} / 4)$，第四子音延留 $\text{dur} - 3q$；当 `dur < 0.16 s` 时回退为单音。
+     - 所有子音完整保留 `eventId`、`staffId`、`voiceId`（`visualSpans` 保持宿主整段 `[visMinStart, visMaxEnd)` 跟随高亮不变），起止时刻严格非负且单调递增并精确收尾于 `startSec + dur`；在含 hairpin 谱表上对每个子音 `[subStart, subStart + subDur]` 独立采样 `velocity` 与归一化 `gainContour`（夹紧 `[0.01, +inf)`），使渐强/渐弱连线平滑贯穿全部颤音子音。
+- **可测不变量（Invariants）**：
+  - G 大调 `e'4\trill` 严格产出 `64/66` 交替序列，F 大调 `a'4\prall` 产出 `[69, 70, 69]`，C 大调 `c'4\mordent` 产出 `[60, 59, 60]`，`e'4\turn` 产出 `[65, 64, 62, 64]`。
+  - `<c' e' g'>2\trill` 仅对 `G4`（`67`）展开 `67 <-> 69`，而 `C4` 与 `E4` 维持 `1.0 s` 单音；`e'2\trill~ | e'2` 仅展开一次并覆盖完整 `2.0 s`；`d''2\p\<\trill~ | d''4\f` 各颤音子音呈现单调递增的起音力度与上升 `gainContour`。
+  - 低于对应门限（`0.12 / 0.14 / 0.16 s`）的短音符安全回退为单一 `AudioNoteEvent`。
+
+---
+
+## AUD-09：钢琴延音踏板物理延音、重踩截断与大谱表跨谱联动
+- **置信度**：`[STANDARD]` / `[VERIFY-BOOK]`
+- **规则出处**：`PEDAL-01` (`StaffIR.pedals`)、`AUD-03` 共用延长音时钟、`AUD-06` 分段速度时钟与 `AUD-07` Volta 状态隔离。
+- **数学定义**：
+  1. **分谱表踏板区间收集（`[downSec, upSec]`）**：
+     - 遍历展开后的播放小节出现次序 `steps: PlaybackMeasureStep[]` 为每张谱表构建踏板踩下时间区间列表：
+       - **反复/Volta 境界隔离**：遇 `step.restoreOnEntry === true` 时，若当前存在活跃 `pedalDownStart !== null` 且 `occStartSec[occIdx] > pedalDownStart + 1e-12`，立即在 `occStartSec[occIdx]` 处闭合 `[pedalDownStart, occStartSec[occIdx]]` 并重置 `pedalDownStart = null`，确保一房未闭合踏板绝不泄漏至第 2 遍或二房；
+       - 按时序扫描 `staff.pedals` 中归属 `step.mIdx` 的每个 `PedalMarkIR`，以共用速度+延长音时钟计算精确触发时刻 `onsetSec = mapTimeSec(occIdx, mark.beatStart, toNumber(mark.beatStart))`：
+         - `'on'` 且当前抬起：开启 `pedalDownStart = onsetSec`；
+         - `'on'` 且当前已踩下（隐式重踩）：若 `onsetSec > pedalDownStart + 1e-12` 则先闭合 `[pedalDownStart, onsetSec]`，再重开 `pedalDownStart = onsetSec`；
+         - `'off'` 且当前已踩下：若 `onsetSec > pedalDownStart + 1e-12` 则闭合 `[pedalDownStart, onsetSec]`，并置 `pedalDownStart = null`；
+       - 序列末尾若仍处于 `pedalDownStart !== null`，则在全谱原始总时长 `tCursor` 处闭合 `[pedalDownStart, tCursor]`。
+  2. **作用范围（Grand Staff vs 单/独立谱表）**：
+     - 当 `ir.groupKind === 'grandStaff'` 时，合并全部谱表的踏板区间并作用于大谱表内**所有谱表**的音符（真实钢琴制音踏板同时延留左手与右手全部琴弦）；
+     - 其他谱表编组（`'single'` / `'stacked'`）仅将各自 `staff.pedals` 区间应用于同 `staffId` 音符。
+  3. **前置后处理、`visualSpans` 不变性与同音重击截断**：
+     - 在**起首倚音前置平移（`shiftSec`）之前**对 `rawAudioEvents` 执行踏板延音后处理，同时保持 `rawVisualSpans` / `visualSpans` **100% 不变**（跟随高亮仍严格反映记谱与奏法门控时值，不被踏板拉长）；
+     - 对所有（含倚音 `isGrace` 与常规音符）与同作用域内任意 `[downSec, upSec]` 相交（`ev.startSec < upSec - 1e-6 && ev.startSec + ev.durationSec > downSec + 1e-6`）的音符事件，先计算匹配区间并集最大释放边界 `targetEnd = max(evEnd, upSec)`；
+     - **同音高重击截断（Same-Pitch Re-strike Cap）**：若同踏板作用域内存在后续同 MIDI 音高音符起音 `nextStart` 满足 `ev.startSec + 1e-6 < nextStart < targetEnd`，将 `targetEnd` 截断至最早的 `nextStart`（防止踏板期间连续重复同音导致无限重叠共振）；
+     - 最终更新 `durationSec = Math.max(ev.durationSec, targetEnd - ev.startSec)`。
+- **可测不变量（Invariants）**：
+  - `c'4\sustainOn d'4 r4 e'4\sustainOff`（120 BPM）下 `c'4` 与 `d'4` 延音至 `1.5 s`，而 `visualSpans` 保持 `[0, 0.5)` 与 `[0.5, 1.0)` 不变。
+  - 隐式 `\sustainOn -> \sustainOn` 与切分 `\sustainOff\sustainOn` 均在重踩时刻精确截断前序延音并重新开启下一踏板区间；未闭合曲末 `\sustainOn` 延留至 `totalDurationSec`。
+  - 踏板期内同音高重击（如 `c'4\sustainOn d'4 c'4 e'4\sustainOff`）将首音 `c'4` 严格截断至次次 `c'4` 起音处，而 `d'4` 完整延续至 `\sustainOff`。
+  - Grand Staff 下左手 `\sustainOn ... \sustainOff` 同时延留右手跳音旋律，`stacked` 多谱表则互不干涉；`\volta 1` 内未闭合 `\sustainOn` 在 `restoreOnEntry` 处闭合，第 2 遍与 `\volta 2` 保持干净无踏板。
+
+---
+
+## AUD-10：和弦琶音错峰滚动发声（Chord Arpeggio Roll）
+- **置信度**：`[STANDARD]` / `[VERIFY-BOOK]`
+- **规则出处**：`ARP-01` (`NoteOrChordEventIR.arpeggio`)、`AUD-08` 装饰音展开、`AUD-09` 物理延音踏板与 `AUD-04` 视觉跟随高亮。
+- **数学定义**：
+  1. **音高滚动排序（Pitch Ordering）**：
+     - 当 `NoteOrChordEventIR` 携带 `ev.arpeggio`（`'normal' | 'up' | 'down'`）且 `ev.notes.length >= 2` 时，按方向对 `ev.notes` 索引排序分配滚奏序号 `rollIdx ∈ [0, n - 1]`：
+       - `'normal'` / `'up'`：按 `midi` 升序排列（同音高以 `diatonicPitch` 升序及原索引稳定决断）；
+       - `'down'`：按 `midi` 降序排列（同音高以 `diatonicPitch` 降序及原索引稳定决断）。
+  2. **有界错峰步长与极短音回退**：
+     - 基于事件基础记谱时长 `baseDurSec = hostDurSec`（即同一出现内 `mappedEndSec - hostStartSec`）计算每音阶梯偏移：
+       $$\text{stepSec} = \begin{cases} \min\!\left(0.045,\; \dfrac{0.45 \cdot \text{baseDurSec}}{n - 1}\right), & \text{if } \text{baseDurSec} \ge 0.08\text{ s} \\ 0, & \text{otherwise} \end{cases}$$
+     - 对序号为 `rollIdx` 的音高：
+       - 起音时刻：$\text{pitchStartSec} = \text{hostStartSec} + \text{rollIdx} \cdot \text{stepSec}$；
+       - 发声时长：当 $\text{stepSec} > 0$ 时 $\text{pitchDurSec} = \max(0.04,\; \text{durationSec} - \text{rollIdx} \cdot \text{stepSec})$（常规及非极短门控下各音同步收尾于 `hostStartSec + durationSec`）；当 $\text{stepSec} = 0$ 时保留原 `durationSec`（同步齐奏且不破坏 `4 ms` 门控地板）。
+  3. **装饰音、渐变增益、踏板延音与 `visualSpans` 不变性**：
+     - 若顶音同时携带 `ev.ornament`（`pitch === ornamentTargetPitch`），`buildOrnamentSlices` 直接从 `pitchStartSec` 起跨 `pitchDurSec` 展开颤音/波音/回音；
+     - `gainContour` 在 `[pitchStartSec, pitchStartSec + pitchDurSec]` 上独立截取；
+     - `AUD-09` 踏板后处理按实际滚奏 `startSec` 参与 `[downSec, upSec]` 相交判定与同 MIDI 重击截断（`\sustainOn` 下全部错峰音均被延留至 `\sustainOff`）；
+     - `rawVisualSpans` / `visualSpans` 保持 `[hostStartSec, hostStartSec + maxPitchDur]` 不变，确保高亮框自拍点起覆盖整组和弦。
+- **可测不变量（Invariants）**：
+  - 120 BPM 下 `<c' e' g' c''>2\arpeggio` 与 `\arpeggioUp` 按 `[60, 64, 67, 72]` 于 `[0, 0.045, 0.09, 0.135] s` 起音并同止于 `1.0 s`；`<c' e' g' c''>8\arpeggio` 按比例步长 `0.0375 s` 错峰；`\arpeggioDown` 按 `[72, 67, 64, 60]` 自高向低滚奏。
+  - `<c' e' g'>32\arpeggio`（`0.0625 s < 0.08 s`）安全回退为 `stepSec = 0` 齐奏；`<ees' g' bes' ees''>2\arpeggio\sustainOn r4 r4\sustainOff` 中 4 个错峰音全部延留至 `1.5 s`，而 `visualSpans` 保持 `[0, 1.0)` 不变。
+
+---
+
+## AUD-11：呼吸记号与顿音分句缩尾（Breath Mark & Caesura Phrasing）
+- **置信度**：`[STANDARD]` / `[VERIFY-BOOK]`
+- **规则出处**：`PHR-01`（`NoteOrChordEventIR.breathMark` / `RestEventIR.breathMark`）、`AUD-03` 末段门控与延音链映射、`AUD-08` 装饰音、`AUD-10` 琶音滚奏及 `AUD-04` `visualSpans` 不变性。
+- **数学定义**：
+  1. **末段分句缩尾上限（`breathCap`）**：
+     - 在每个发声音符或和弦（含跨小节/同小节延音线链，终止于 `curEntry`）计算完标准门控时长：
+       $$\text{durationSec} = \max(\text{MIN\_NOTE\_DURATION\_SEC},\; \text{priorMappedDur} + \text{terminalMappedDur} \cdot \text{gate})$$
+       之后，检查延音链**终点事件** `curEntry.ev.breathMark`（非终点延音段上的 `breathMark` 不截断整条延音链）：
+     - 若 `curEntry.ev.breathMark === 'comma'`（`\breathe`）：
+       $$\text{cutSec} = \min(0.16,\; \max(0.06,\; \text{terminalMappedDur} \cdot 0.22))$$
+     - 若 `curEntry.ev.breathMark === 'caesura'`（`\caesura`）：
+       $$\text{cutSec} = \min(0.32,\; \max(0.14,\; \text{terminalMappedDur} \cdot 0.40))$$
+     - 计算分句截断上限并与当前门控时长取较小值（避免与 `\staccato` 发生双重削减）：
+       $$\text{breathCap} = \text{priorMappedDur} + \max(\text{MIN\_NOTE\_DURATION\_SEC},\; \text{terminalMappedDur} - \text{cutSec})$$
+       $$\text{durationSec} = \min(\text{durationSec},\; \text{breathCap})$$
+  2. **装饰音、琶音同步继承与时钟/`visualSpans` 不变性**：
+     - 缩尾后的 `durationSec` 直接用于计算 `pitchDurSec`（同时作用于常规和弦音、滚奏琶音音高及顶音装饰音 `buildOrnamentSlices`），使装饰音与琶音在句尾整齐共享同一呼吸离键空隙；
+     - 严禁改变任何小节、声部、大谱表或后续音符的 `startSec` 节拍时钟（休止符上的 `\breathe`/`\caesura` 仅作视觉记号而不漂移节拍对齐），且 `visualSpans` 严格维持完整记谱/奏法跨度不变。
+- **可测不变量（Invariants）**：
+  - 120 BPM 下 `c'4\breathe`（`0.5 s`）产出 `durationSec = 0.39 s`（`cut = 0.11 s`），`c'4\caesura` 产出 `durationSec = 0.30 s`（`cut = 0.20 s`），后继 `d'4` 仍精确于 `0.50 s` 起音；极端短长音符下 `cutSec` 分别稳定夹紧于 `[0.06, 0.16] s` 与 `[0.14, 0.32] s`。
+  - `c'2~ | c'4\breathe` 仅于末段切去 `0.11 s`（总长 `1.39 s`），而 `c'2\breathe~ | c'4` 保持 `1.50 s` 不截断；`c'4-.\breathe` 保留 `\staccato` 的 `0.25 s`（绝不二次减去 `0.11 s`）。
+  - 大谱表多声部在 `\breathe` / `\caesura`（含休止符标记）后所有 `startSec` 严格齐拍，`visualSpans` 保持原始 `[0, 0.5)` 不变。
+
+---
+
+## AUD-12：杆上震音快速分拍试听（Stem Tremolo Subdivision Playback）
+- **置信度**：`[STANDARD]` / `[VERIFY-BOOK]`
+- **规则出处**：`TREM-01`（`NoteOrChordEventIR.tremolo`）、`AUD-01` 延音线合并、`AUD-05` 连续渐变包络、`AUD-06` 分段速度时钟与 `AUD-04` `visualSpans` 不变性。
+- **数学定义**：
+  1. **适用对象与延音线继承**：
+     - 对所有非装饰音目标音高（`!ev.ornament || pitch !== ornamentTargetPitch`）的 `NoteOrChordEventIR`，若起音或延音线末段携带震音标记（`tremDiv = entry.ev.tremolo ?? curEntry.ev.tremolo`，取值 `8 | 16 | 32`），将该音高的发声区间 `[pitchStartSec, pitchStartSec + pitchDurSec]` 拆分为等距快速重复击弦切片。
+  2. **分拍切分与 `MAX_TREMOLO_SLICES = 64` 上限守卫**：
+     - 依据当前拍长 `entry.beatSec` 计算单拍细分基准时长：
+       $$\text{subSec} = \text{entry.beatSec} \cdot \frac{4}{\text{tremDiv}}$$
+       （`8 -> 0.5 * beatSec`、`16 -> 0.25 * beatSec`、`32 -> 0.125 * beatSec`）；
+     - 切片总数：
+       $$\text{sliceCount} = \min\!\left(64,\; \max\!\left(2,\; \left\lfloor\frac{\text{pitchDurSec} + 10^{-6}}{\text{subSec}}\right\rfloor\right)\right)$$
+     - 步长与单音发声时长：
+       $$\text{stepSec} = \frac{\text{pitchDurSec}}{\text{sliceCount}},\qquad \text{sliceDur} = \max(\text{MIN\_NOTE\_DURATION\_SEC},\; \text{stepSec} \cdot 0.88)$$
+     - 第 `k ∈ [0, sliceCount - 1]` 枚切片起音时刻为 $\text{sliceStart} = \text{pitchStartSec} + k \cdot \text{stepSec}$，保留 `eventId: ev.id`、`staffId`、`voiceId`、`midi`、`frequencyHz` 与 `isGrace: false`。
+  3. **轻柔反弹力度、渐强包络追踪与 `visualSpans` 不变性**：
+     - 首击（`k === 0`）采用全起音力度 `velocity`（若存在 `entry.sustainVel` 则仅首击写出 `sustainVelocity`）；
+     - 后续反弹击弦（`k >= 1`）：若所属谱表包含 hairpin（`hasStaffHairpins`），按 `sliceStart` 实时采样连续力度轮廓 $\min(1,\; \text{sampleContourAt}(\text{sliceStart}) \cdot (\text{sustainVel} \neq \text{undefined} ? 1 : \text{attackBoost}))$ 并附带 `[sliceStart, sliceStart + sliceDur]` 切片的 `gainContour`；否则采用轻柔反弹倍率 `velocity * 0.88`；
+     - `visualSpans` 保持宿主完整 `[visMinStart, visMaxEnd)` 不变（绝不因震音切片拆碎实时跟随高亮状态），同时因 `sliceDur = 0.88 * stepSec < stepSec` 自然与 `AUD-09` 延音踏板同音重击截断协调（中间击弦保持颗粒感而末击延留至踏板释放）。
+- **可测不变量（Invariants）**：
+  - `120 BPM` 下 `c'2\tremolo 16` 产出 `8` 枚切片（`stepSec = 0.125 s`、`durationSec = 0.11 s`），`c'4\tremolo 32` 产出 `8` 枚切片（`stepSec = 0.0625 s`），`<c' e' g'>2\tremolo 8` 产出 `3 * 4 = 12` 枚切片，全部携带 `eventId: ev.id` 且 `visualSpans` 保持单段 `[0, 1.0)` 不变。
+  - `c'2\p\<\tremolo 16 c'4\f\!` 呈现单调递增的切片起音 `velocity` 与 `gainContour`；极慢长音（如 `\tempo 4 = 20 c'1\tremolo 32~ | c'1~ | c'1`）严格受限于 `MAX_TREMOLO_SLICES = 64` 上限。
+
+---
+
 ## ECO-01：Markdown / Rehype / 自动渲染与 Obsidian 插件集成契约
 - **置信度**：`[STANDARD]`
 - **设计要求**：
@@ -184,6 +335,7 @@
      - `src/integrations/markdown.ts` 仅从 `../render.js`、`../svg/emitter.js`、`../micro/micro.js` 导入，**严禁导入 `../index.js`**，消除 `index <-> integrations` 循环依赖并确保 `dist-lib/audio.js` 静态闭包绝不拉入排版、字形路径或 Markdown 集成代码。
      - **围栏代码块**：```` ```notula ````（支持 `compact` / `micro` / `maxWidth=64` 等行首参数）默认以 `standalone: true` 同步渲染，避免和 KaTeX `$...$` 数学语法冲突。
      - **行内代码**：`` `notula:<expr>` `` 路由至 `Micro-Inline`（1.2–1.6 em），`` `notula-compact:<dsl>` `` 路由至 `Compact-Inline`（`sizeUnit: 'em'`）。
+     - **深色模式自适应配色（`currentColor` 嵌入默认）**：`NotulaPluginOptions` 提供可选 `color?: string`，在 `notulaMarkdownItPlugin`、`createRehypeNotulaPlugin`、`renderNotulaInElement` 及 `examples/obsidian-plugin` 嵌入适配器中默认透传 `'currentColor'`（自动继承宿主页面深/浅色前景文本颜色），同时保持底层 `emitSvg` / `compileMicro` 独立导出接口的默认颜色 `#18181b` 不变。
   2. **XSS 防护与集成参数校验**：
      - 在 `notulaMarkdownItPlugin` 的 **`fence` 与 `code_inline` 两条异常/降级回退分支**中，必须通过 `escapeHtml` 转义 `&`、`<`、`>`、`"`、`'`，禁止将未转义的用户源码直接拼接进 `<pre><code>...</code></pre>` 或 `<code>...</code>`；
      - 在调用 `renderToString` / `renderToHast` 或换算行宽前，强制校验集成数值选项：`defaultPxPerSp` 夹紧 `[4, 64]`（默认 `12`）、`maxWidthSp` 夹紧 `[12, 500]`（非有限或非法时为 `undefined`）、`emPerSp` 夹紧 `[0.05, 2]`（默认 `0.25`）。
@@ -205,3 +357,27 @@
 
   行内示例：`notula:\rn "V^6_5/V"` 与 `notula-compact:c'4 e'4 g'4`
   ```
+
+---
+
+## EXT-01：零依赖预打包 Obsidian 社区发布插件（Pre-bundled Obsidian Release）
+- **置信度**：`[STANDARD]`
+- **规则出处**：`ECO-01`、`PATH-02`、`AUD-04` 与 Obsidian Community Plugin 产物规范（`main.js` / `manifest.json` / `styles.css`）。
+- **设计要求**：
+  1. **零运行期依赖结构化插件工厂（`src/integrations/obsidian.ts`）**：
+     - 严格禁止从 `'obsidian'` 直接导入任何符号，亦**不得**从 `src/integrations/index.ts` 重导出（避免拉大 `dist-lib/integrations.js` Gzip 体积）；
+     - 仅依赖结构化接口：`ObsidianChildLike`、`ObsidianMarkdownContextLike`、`ObsidianPluginLike`、`ObsidianPluginCtor<T>` 与 `NotulaObsidianOptions`；
+     - 导出 `createNotulaObsidianPluginClass(BasePlugin, opts?)` 返回 `class NotulaObsidianPlugin extends BasePlugin`（通过模块级 `WeakMap` 隔离每实例生命周期状态，兼容 `strict: true`、`noImplicitOverride: true`、`noUncheckedIndexedAccess: true` 与 `declaration: true`）。
+  2. **双处理器路由、深色模式自适应与惰性试听高亮**：
+     - **围栏代码块处理器**（`registerMarkdownCodeBlockProcessor('notula', ...)`）：在 `.notula-obsidian-block.notula-block[data-notula-rendered="1"]` 容器内同步调用 `compile(source, renderOpts)`，默认 `standalone: true` 与 `color: 'currentColor'`（自动继承 Obsidian 浅/深色主题文本前景）；当未显式指定 `maxWidthSp` 时，挂载 `ResizeObserver` 按 `0.5 sp` 量化宽（`Math.floor(Math.max(24, rawW / pxPerSp - 2) * 2) / 2`）重排 `stageEl.innerHTML` 而不破坏工具栏；仅当 `opts.enableAudio !== false` 且乐谱包含发声音符（`ev.kind === 'notes'`）时渲染 `.notula-obsidian-toolbar` 与 `.notula-obsidian-play-btn`（`▶ Play` / `■ Stop`），并在首次点击时**惰性创建** `NotulaPlayer` 与 `attachPlaybackHighlight(stageEl)` 切换 `.notula-playing` 高亮（跨块互斥停止）。
+     - **行内后处理器**（`registerMarkdownPostProcessor`）：跳过已渲染 `.notula-obsidian-block` / `[data-notula-rendered="1"]` 节点，将容器内 `<code>notula:...</code>` 与 `<code>notula-compact:...</code>` 委托给 `renderNotulaInElement(el, { defaultPxPerSp, maxWidthSp, emPerSp, standalone, color, palette, autoResize: true })`。
+     - **双路生命周期清理**：将所有 `ResizeObserver.disconnect()`、`player.stop()`、`highlighter.clear()`/`dispose()` 与 `handle.destroy()` 同时注册到 `ctx.addChild?.({ onunload })`、`this.register(...)` 与插件级 `activeCleanups`，并在 `override onunload()` 中统一释放后调用 `super.onunload?.()`。
+  3. **Vite 虚拟入口 CJS 独立构建（`scripts/build-obsidian.mjs` & `npm run build:obsidian`）**：
+     - 使用仓库既有 `vite`（零新增 `dependencies` / `devDependencies`）通过虚拟入口 `\0virtual:notula-obsidian-entry` 导入 `{ Plugin } from 'obsidian'` 并导出 `createNotulaObsidianPluginClass(Plugin)`，以 `formats: ['cjs']`、`external: ['obsidian']`、`minify: 'esbuild'` 输出至 `.gitignore` 忽略的 `dist-obsidian/`：
+       - `dist-obsidian/main.js`（单文件自包含 CJS，仅保留 `require("obsidian")` 外部引用与 `module.exports`）；
+       - `dist-obsidian/manifest.json`（`id: "notula-scores"`、`name: "Notula Music Scores"`、同步 `package.json` 版本号、`minAppVersion: "1.4.0"`、`isDesktopOnly: false`）；
+       - `dist-obsidian/styles.css`（基于 `--background-*` / `--text-normal` / `--interactive-accent` 的暗黑/浅色主题自适应样式与 `.notula-playing` 高亮规则）。
+- **可测不变量（Invariants）**：
+  - `src/integrations/obsidian.ts` 与 `package.json` 不包含对 `'obsidian'` 的运行期依赖或第三方包引入，且 `dist-lib/integrations.js` 闭包体积不受影响；
+  - `dist-obsidian/main.js` 除 `'obsidian'` 外不存在任何未解析 `require(...)`，经 `new Function('require', 'module', 'exports', code)` 传入 mock `{ Plugin }` 实例化后可正常注册 `'notula'` 与行内后处理器并渲染 `<path class="notula-glyph` 独立矢量 SVG；
+  - `onunload()` 与 `ctx.addChild` 卸载均能幂等断开观察器并停止试听高亮。

@@ -76,6 +76,33 @@ export interface BezierCurveShape {
   - 构造外弧与内弧控制点（沿**同一常值单位法向量 `N`** 双向对称偏移 `±e/2` 与 `±c/2`）。
   - SVG Emitter 输出为单条闭合 `<path d="M P0_out C P1_out P2_out P3_out L P3_in C P2_in P1_in P0_in Z" />`。
 
+### `TIE-05` 和弦内部单音延音（Per-Pitch Partial Chord Ties）与二度错位/内外弧向规则 `[STANDARD]` / `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 64–67（Single tie in a chord & seconds cluster tie clearance）；`TIE-01`–`TIE-03`、`AUD-01`。
+- **DSL 与 IR 选择性匹配语义（`[STANDARD]`）**：
+  - 和弦记号 `<...>` 内的单音允许在 `!`/`?` 后以任意顺序附着 `@highlight` 与局部延音后缀 `~`（如 `<c'~ e' g'>2 <c' f' a'>2`、`<c'~@hl e' g'>2`、`<c'@hl~ e' g'>2`），写入 `AstPitch.tie = true`。
+  - 当 `stmt.kind === 'chord' && !stmt.tie` 且部分音高携带 `AstPitch.tie` 时，`analyze.ts` 生成 `explicitPerPitch = true` 的 `pendingTie`（仅包含带 `~` 的音高）；结算下一主音/和弦时，仅与 `pendingTie.pitches` 同 `(diatonicPitch, alter)` 的音生成 `TieLinkIR` 并获得 `tieKind`（`'sameBar' | 'crossBar'`）。
+  - 若 `explicitPerPitch === true` 且 `matchedTargets < pendingTie.pitches.length`（例如 `<c'~ e'~ g'>2 <c' f' a'>2` 中 `e'` 未命中），已匹配音保留延音同时发出 `IR_UNMATCHED_TIE` 告警；若和弦同时带有和弦级后缀 `~`（`stmt.tie === true`），整和弦匹配语义优先（`explicitPerPitch = false`）。
+- **和弦单音延音弧向规则（`computeTieGroupDirections`，`[VERIFY-BOOK]`）**：
+  - 当两柱间存在多条延音线（`k >= 2`）时沿用 `TIE-02`（上方 `ceil(k / 2)` 条朝上、下方 `floor(k / 2)` 条朝下）。
+  - 当两柱间仅有 `k === 1` 条延音线且起始列为多音和弦（`fromCol.heads.length >= 2`）时：
+    - 若存在复调 `stemRole === 'up' | 'down'`，优先保持 `POLY-02` 极性（`+1` / `-1`）；
+    - 否则记 `hc = fromCol.heads.length`（按 `diatonicPitch` 从低到高排名 `fromRank ∈ [0, hc - 1]`）：
+      - 最高音（`fromRank === hc - 1`）弧朝上（`dir = +1`）；
+      - 最低音（`fromRank === 0`）弧朝下（`dir = -1`）；
+      - 内声部中间音（`0 < fromRank < hc - 1`）按上下半区规则 `dir = fromRank >= hc / 2 ? +1 : -1`。
+  - 单音符（`heads.length === 1`）保留 `TIE-02` 原符干反向及全音符中线规则不变。
+- **二度簇错位与括弧音符外缘清障（`resolveTieHeadEdgeX`，`[VERIFY-BOOK]`）**：
+  - 为避免局部延音线穿过同和弦二度错位邻音符头（`CHORD-01`）或括弧音符装饰字形（`PAR-01`），`layoutTies` 与跨系统半弧 `layoutCrossSystemTieHalf` 共用 `resolveTieHeadEdgeX(entry, head, side)`：
+    - `side === 'left'`：从 `entry.x + head.glyph.bbox.maxX` 起，扫掠同柱所有 `Math.abs(h.staffStep - head.staffStep) <= 1` 的邻音符头及对应 `h.parentheses`（若有）外侧右缘 `max(..., entry.x + h.glyph.bbox.maxX, entry.x + parenRight.bbox.maxX)`，并越过同高度行附点（`Math.abs(d.y - head.y) <= 0.6`）取 `max(..., entry.x + d.bbox.maxX)`；
+    - `side === 'right'`：从 `entry.x + head.glyph.bbox.minX` 起，扫掠同柱所有 `Math.abs(h.staffStep - head.staffStep) <= 1` 的邻音符头及对应 `h.parentheses`（若有）外侧左缘 `min(..., entry.x + h.glyph.bbox.minX, entry.x + parenLeft.bbox.minX)`。
+  - **受装饰延音端点的间距预留（`PAR-01`）**：当延音线起止端点带有 `parentheses`（含跨系统拆分半弧与短跨度相邻延音）时，同步在水平间距求解中为其预留净空，避免短延音线穿过 `noteheadParenthesisLeft` / `noteheadParenthesisRight`。
+- **试听分离（`AUD-01`）**：
+  - `buildPlaybackTimeline` 仅合并存在 `TieLinkIR` 的音高时值，同和弦其余未延音音高各自独立起音且 `visualSpans` 保持原各拍事件高亮区间不变。
+- **可测不变量（Invariants）**：
+  - `<c'~ e' g'>2 <c' f' a'>2 |.`：`0` 诊断、仅 1 条 `TieLinkIR`（`c'`）、`dir = -1`、音频输出 `5` 个事件（`c'` 持续 `2.0 s`）。
+  - `<c' d'~ f'>2 <c' d' g'>2 |.`：`x0 >= displacedNeighborHeadMaxX + 0.25 - 1e-3`。
+  - 跨系统断行 `<c' e' g'~>2 | <d' f' g'>2`：传出与传入半弧均朝上（`outer[1].y > outer[0].y`）。
+
 ---
 
 ## 3. 圆滑线（Slur）语法、弧向与防碰撞算法
@@ -110,6 +137,21 @@ export interface BezierCurveShape {
     - 若存在障碍碰撞，计算所需垂直抬升量 `deficit`：在最多 `maxIter = 8` 次迭代中，更新抬升后的端点/拱高 `h' = h + deficit * 1.35`，**并按最新弦向量 `(P3' - P0')` 重新按 `0.25 / 0.75 + h' * N'` 重建 `P1', P2'`**（绝对不单独垂向拉扯旧 `P1, P2`，从而在陡弦抬升后依然严格满足 `TIE-04` 弦投影单调有序条件！）。
     - 若达到 `maxIter = 8` 仍有轻微碰撞，保留最后一次安全外移轮廓作为有界回退（保证永不死循环）。
 
+### `SLUR-05` 跨系统多障碍避让与复调声部隔离方向判定 `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 113–118；`SYS-04`、`POLY-02`。
+- **定义**：
+  1. **全列非豁免障碍物完备收集（`collectColumnSlurObstacles`）**：
+     - 除符头、加线、未成杠符干与倚音外，同步收集同列 `head.parentheses`（`PAR-01` `noteheadParenthesis` 包围盒）、`accidentals`、`dots`、`unBeamedFlag`、`restGlyph` 与 `breathGlyph` 的实际 `bbox`（全部附带宿主 `eventId`）；短倚音自动圆滑线（`GRC-04`）同样将 `noteheadParenthesis` 包围盒纳入中间障碍清障；
+     - 所有 `beamedStems` 线段障碍亦附带 `eventId: s.sourceId`，且仅当 `exemptId && s.sourceId === exemptId` 时豁免，确保复调对位声部的符干、括弧音符、变音记号、附点、符尾、休止符与呼吸记号在弧线扫掠路径内永不被误豁免。
+  2. **声部过滤混合朝向方向判定（`computeSlurDirection` & `layoutSlurs`）**：
+     - 当圆滑线起止柱带有 `event.voiceId` 或复调 `stemRole`（`'up' | 'down'`）时，在计算 `forcedRole` 与 `noteDirs` 前严格过滤跨度柱列，仅保留与起/止端同声部（`col.event.voiceId === anchorVoiceId`）的柱序列；
+     - 跨系统断行时 `systems.ts` 同样先按 `f.col.event.voiceId` 过滤 `spannedCols` 再调用 `computeSlurDirection`，保证交错拍位的 `v1`（`stemRole: 'up'` -> `dir = +1`）与 `v2`（`stemRole: 'down'` -> `dir = -1`）绝不因夹杂对位声部柱而发生弧向反转。
+  3. **跨系统半弧符杠与连音包络清障（`layoutCrossSystemSlurHalf`）**：
+     - `layoutCrossSystemSlurHalf` 接收尾随参数 `beams: readonly PolygonShape[] = []` 与 `tupletBoxes: readonly BBox[] = []`（由 `systems.ts` 传入当前系统的 `beamPolygons` 与 `tupletRes.boxes`），在开端边缘抬升（`nearLeftOpen` / `nearRightOpen`）及 `liftSlurCurveOverObstacles` 迭代之前将全部符杠多边形包围盒与连音符括弧/数字包围盒注入 `obsList`，确保跨行传出/传入/桥接半弧彻底避开连音数字、括弧与斜向符杠。
+- **可测不变量（Invariants）**：
+  - 跨系统断行的连音符圆滑线（如 `\tuplet 3/2 { g'4( a' b' } | \tuplet 3/2 { c''4 b' a' } g'2)`）在断行两侧与全部连音括弧、连音数字及符杠多边形保持零交叉净空。
+  - 交错拍位的双声部跨小节/跨系统圆滑线（`<< { c''4 d'' e''4( g'' | a''4) b'' c'''2 } \\ { e'2 g'4( c'' | d'4) e' f'2 } >>`）严格维持 `v1` 朝上（`dir = +1`）、`v2` 朝下（`dir = -1`），且弧线避开对位声部的符干、变音记号、休止符与符杠。
+
 ### 可测不变量（Invariants）与黄金测试乐句
 - **不变量**：
   1. 任意 `BezierCurveShape` 在 `t = 0` 与 `t = 1` 处的上下弧欧氏距离严格等于 `0.10 sp ± 1e-4`；在 `t = 0.5` 处严格等于 `0.22 sp ± 1e-4`。
@@ -119,5 +161,6 @@ export interface BezierCurveShape {
 ```lilypond
 % 黄金测试乐句
 \clef treble \time 4/4
-cis'1 ~ | cis'2 cis'2 | c'4( e'8 g'8 c''4 e'4) | <c' e' g'>2 ~ <c' e' g'>4 r4 |.
+cis'1 ~ | cis'2 cis'2 | c'4( e'8 g'8 c''4 e'4) | <c' e' g'>2 ~ <c' e' g'>4 r4 |
+<c'~ e' g'>2 <c' f' a'>2 | <c' d'~ f'>2 <c' d' g'>2 |.
 ```
