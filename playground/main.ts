@@ -396,6 +396,18 @@ d''4\\f e''4 a'4\\turn g'4 |.
 }
 `,
   },
+  {
+    label: '26. Scale Degrees (^1-^7) & Acciaccatura Slurs',
+    wrapWidth: 52,
+    code: `% Tonal scale-degree carets (DEG-01) & automatic acciaccatura slurs (GRC-04)
+\\clef treble \\key c \\major \\time 4/4
+\\tempo "Moderato" 4 = 96
+c'4^\\deg "1"_"I" d'4^\\deg "2" e'4^\\deg "3"_"I^6" fis'4@pivot^\\deg "#4"_"V6/V" |
+\\acciaccatura { a'8 } g'4^\\deg "5"_"V" aes'4@accent_\\deg "b6"_"bVI" \\acciaccatura { b'16 c''16 } d''4^\\deg "2"_"V^7" b'4@leading^\\deg "n7"_"V^7" |
+c''4^\\deg "1"_"I" a'4^\\deg "6"_"vi" f'4^\\deg "4"_"IV" <d' g' b'>4_\\deg "5"_"V" |
+\\acciaccatura { d''8 } c''1^\\deg "1"_"I" |.
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
@@ -468,6 +480,9 @@ function renderProseShowcase(): void {
   const chordBbmaj7D = renderToString('Bbmaj7/D', { mode: 'micro', standalone });
   const dynMf = renderToString('\\mf', { mode: 'micro', standalone });
   const fermata = renderToString('\\fermata', { mode: 'micro', standalone });
+  const deg3 = renderToString('\\deg{3}', { mode: 'micro', standalone });
+  const degSharp4 = renderToString('\\deg{#4}', { mode: 'micro', standalone });
+  const degFlat6 = renderToString('\\deg{b6}', { mode: 'micro', standalone });
   const compactChord = renderToString('\\clef treble <c\' e\' g\' b\'>4', {
     mode: 'compact',
     sizeUnit: 'em',
@@ -489,7 +504,7 @@ function renderProseShowcase(): void {
       In Harmonic Analysis, a compact Cmaj7 chord <span class="notula-compact">${compactChord}</span> or a 4-note turning motif <span class="notula-compact">${compactMotif}</span> embeds inline with automatic time-signature omission and tight margins.
     </p>
     <p>
-      In Lead-Sheet &amp; Theory Notes, inline clefs <span class="notula-micro">${altoClef}</span>, compound meters <span class="notula-micro">${time68}</span>, chord symbols <span class="notula-micro">${chordFsm7}</span> → <span class="notula-micro">${chordBbmaj7D}</span>, dynamics <span class="notula-micro">${dynMf}</span>, and phrasing marks <span class="notula-micro">${fermata}</span> flow smoothly inside prose.
+      In Lead-Sheet &amp; Theory Notes, inline clefs <span class="notula-micro">${altoClef}</span>, compound meters <span class="notula-micro">${time68}</span>, chord symbols <span class="notula-micro">${chordFsm7}</span> → <span class="notula-micro">${chordBbmaj7D}</span>, scale degrees <span class="notula-micro">${deg3}</span> / <span class="notula-micro">${degSharp4}</span> / <span class="notula-micro">${degFlat6}</span>, dynamics <span class="notula-micro">${dynMf}</span>, and phrasing marks <span class="notula-micro">${fermata}</span> flow smoothly inside prose.
     </p>
   `;
 }

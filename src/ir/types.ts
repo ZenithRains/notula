@@ -67,10 +67,17 @@ export interface FingeringIR {
   readonly placement: 'above' | 'below';
 }
 
+export interface ScaleDegreeIR {
+  readonly degree: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  readonly accidental?: '#' | 'b' | 'n';
+  readonly placement: 'above' | 'below';
+}
+
 export interface AnnotationIR {
   readonly above: readonly string[];
   readonly below: readonly string[];
   readonly fingerings: readonly FingeringIR[];
+  readonly scaleDegrees?: readonly ScaleDegreeIR[];
 }
 
 export interface PitchIR {

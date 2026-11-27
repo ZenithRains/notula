@@ -197,8 +197,17 @@ export function layoutRestColumn(
 
   const restCenterX = (restGlyph.bbox.minX + restGlyph.bbox.maxX) / 2;
   const belowLabelLocal =
-    event.annotations && event.annotations.below.length > 0
-      ? buildBelowAnnotationLocalItems(event.annotations.below, restCenterX, undefined, undefined, metrics)
+    event.annotations &&
+    (event.annotations.below.length > 0 ||
+      (event.annotations.scaleDegrees?.some((d) => d.placement === 'below') ?? false))
+      ? buildBelowAnnotationLocalItems(
+          event.annotations.below,
+          restCenterX,
+          undefined,
+          undefined,
+          metrics,
+          event.annotations.scaleDegrees
+        )
       : null;
 
   return {
@@ -603,13 +612,16 @@ export function layoutNoteColumn(
   }
 
   const belowLabelLocal =
-    event.annotations && event.annotations.below.length > 0
+    event.annotations &&
+    (event.annotations.below.length > 0 ||
+      (event.annotations.scaleDegrees?.some((d) => d.placement === 'below') ?? false))
       ? buildBelowAnnotationLocalItems(
           event.annotations.below,
           headCenterX,
           evColor,
           event.highlight,
-          metrics
+          metrics,
+          event.annotations.scaleDegrees
         )
       : null;
 

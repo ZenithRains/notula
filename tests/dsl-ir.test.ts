@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyze, BRAVURA_METRICS, layoutScore, parse } from '../src/index.js';
+import { analyze, BRAVURA_METRICS, buildPlaybackTimeline, layoutScore, parse } from '../src/index.js';
 import { KEY_FLAT_STEPS, KEY_SHARP_STEPS } from '../src/layout/staff.js';
 import type { GlyphBox } from '../src/layout/types.js';
 
@@ -154,5 +154,66 @@ describe('DSL Lexer, Parser, and Music IR (DSL-01..03, IR-01..05)', () => {
     // 6. Per-pitch tie on grace chord warns IR_UNSUPPORTED_GRACE_MARK
     const graceIr = analyze(parse("\\grace { <c'~ e'>8 } d'4 |."));
     expect(graceIr.diagnostics.some((d) => d.code === 'IR_UNSUPPORTED_GRACE_MARK')).toBe(true);
+  });
+
+  it('parses and analyzes scale degrees (DEG-01) while preserving fingering/label compatibility and audio invariance', () => {
+    const ast = parse(
+      '\\clef treble \\time 4/4 c\'4^\\deg "3" d\'4^\\deg "#4" e\'4_\\deg "b6" f\'4_\\deg "n7" | <c\' e\' g\'>2\\deg " 5 " g\'2^3^"^1" |.'
+    );
+    expect(ast.diagnostics).toHaveLength(0);
+
+    const ir = analyze(ast);
+    expect(ir.diagnostics).toHaveLength(0);
+    const m0evs = ir.measures[0]!.events;
+    expect(m0evs[0]!.kind === 'notes' && m0evs[0]!.annotations?.scaleDegrees).toEqual([
+      { degree: 3, placement: 'above' },
+    ]);
+    expect(m0evs[1]!.kind === 'notes' && m0evs[1]!.annotations?.scaleDegrees).toEqual([
+      { degree: 4, accidental: '#', placement: 'above' },
+    ]);
+    expect(m0evs[2]!.kind === 'notes' && m0evs[2]!.annotations?.scaleDegrees).toEqual([
+      { degree: 6, accidental: 'b', placement: 'below' },
+    ]);
+    expect(m0evs[3]!.kind === 'notes' && m0evs[3]!.annotations?.scaleDegrees).toEqual([
+      { degree: 7, accidental: 'n', placement: 'below' },
+    ]);
+
+    const m1evs = ir.measures[1]!.events;
+    expect(m1evs[0]!.kind === 'notes' && m1evs[0]!.annotations?.scaleDegrees).toEqual([
+      { degree: 5, placement: 'above' },
+    ]);
+    expect(m1evs[1]!.kind === 'notes' && m1evs[1]!.annotations).toEqual({
+      above: ['^1'],
+      below: [],
+      fingerings: [{ digit: 3, placement: 'above' }],
+    });
+
+    // Zero audio/MIDI effect
+    const plainIr = analyze(
+      parse('\\clef treble \\time 4/4 c\'4 d\'4 e\'4 f\'4 | <c\' e\' g\'>2 g\'2 |.')
+    );
+    expect(buildPlaybackTimeline(ir).events).toEqual(buildPlaybackTimeline(plainIr).events);
+
+    // Invalid scale degree arguments and invalid host errors
+    for (const bad of ['c\'4^\\deg "8"', 'c\'4\\deg "0"', 'c\'4\\deg "x3"', 'c\'4\\deg 3', 'c\'4\\deg']) {
+      const badAst = parse(bad);
+      expect(badAst.diagnostics.some((d) => d.code === 'PARSE_INVALID_DEGREE')).toBe(true);
+    }
+    expect(parse('r4\\deg "3"').diagnostics.some((d) => d.code === 'PARSE_REST_POSTFIX')).toBe(true);
+    expect(parse('s4_\\deg "3"').diagnostics.some((d) => d.code === 'PARSE_SPACER_POSTFIX')).toBe(true);
+    expect(parse('\\deg "3" c\'4').diagnostics.some((d) => d.code === 'PARSE_ORPHAN_POSTFIX')).toBe(true);
+
+    // Disallowed cleanly in grace blocks
+    const graceDegIr = analyze(parse('\\grace { c\'8\\deg "3" } d\'4 |.'));
+    expect(graceDegIr.diagnostics.some((d) => d.code === 'IR_UNSUPPORTED_GRACE_MARK')).toBe(true);
+
+    // Inherited Object.prototype names never bypass command diagnostics
+    const protoAst = parse("\\constructor c'4");
+    expect(protoAst.diagnostics.some((d) => d.code === 'PARSE_UNKNOWN_COMMAND')).toBe(true);
+    expect(protoAst.statements.every((s) => typeof s.kind === 'string')).toBe(true);
+
+    // Distinct tie diagnostics for pitch mismatch vs trailing tie
+    expect(analyze(parse("c'4~ d'4")).diagnostics[0]?.message).toContain('mismatch');
+    expect(analyze(parse("c'4 d'4~")).diagnostics[0]?.message).toContain('no target');
   });
 });

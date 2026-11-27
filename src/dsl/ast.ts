@@ -84,6 +84,13 @@ export interface FingeringAst {
   readonly span: Span;
 }
 
+export interface ScaleDegreeAst {
+  readonly degree: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  readonly accidental?: '#' | 'b' | 'n';
+  readonly placement: 'above' | 'below';
+  readonly span: Span;
+}
+
 export interface AstPitch {
   readonly letter: PitchLetter;
   readonly alter: Alteration;
@@ -156,6 +163,7 @@ export type AstStatement =
       readonly aboveLabels?: readonly string[];
       readonly belowLabels?: readonly string[];
       readonly fingerings?: readonly FingeringAst[];
+      readonly scaleDegrees?: readonly ScaleDegreeAst[];
       readonly articulations?: readonly ArticulationAst[];
       readonly ornaments?: readonly OrnamentAst[];
       readonly dynamics?: readonly DynamicAst[];
@@ -200,6 +208,7 @@ export type AstStatement =
       readonly aboveLabels?: readonly string[];
       readonly belowLabels?: readonly string[];
       readonly fingerings?: readonly FingeringAst[];
+      readonly scaleDegrees?: readonly ScaleDegreeAst[];
       readonly articulations?: readonly ArticulationAst[];
       readonly ornaments?: readonly OrnamentAst[];
       readonly dynamics?: readonly DynamicAst[];

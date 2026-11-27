@@ -431,3 +431,28 @@
 - **全门禁与包体实测（代码定稿后最终一次全量执行）**：`npm run typecheck && npm run build && npm run build:lib && npm run build:obsidian && npm test` 全通过（**30 文件 / 261 tests passing**，`spec/` `101` 条主章节 Rule ID 0 重复）；`dist-lib` 闭包实测：`Audio` `98,492 B`（`34,680 B` gz `<= 35,840 B`）、`Integrations` `273,879 B`（`96,698 B` gz `<= 97,280 B`）、`Main (index)` `299,776 B`（`106,629 B` gz `<= 107,520 B`）、`All JS` `299,994 B`（`106,815 B` gz `<= 112,640 B`），零 runtime `dependencies`。
 - **真机浏览器回归实拍（`http://localhost:5179`，`ebed8c84`）**：验证 DRY 重构后零回归——`Bravura 1.482 (117 glyphs)` 徽标、`Preset 10` SATB 四部和声与双声部（51 枚 `.notula-notehead` + 13 枚罗马数字标注 `0 issues`）以及 `Preset 24` 在 `Wrap 52 sp` 下的 2 系统折行及 Font / Standalone Paths（104 枚 `path.notula-glyph`）双模切换全绿，截图存档于 `browser_evidence/ebed8c84-7bfd-47fc-bd50-3b2c9889b3c4/final_step_14.png`，Vite 守护进程已关闭。
 - **双轮预防性冷却**：Cycle 17 + Cycle 18 两轮完整闭环均已原子提交，按策略触发 10 分钟（`600 s`）冷却定时，等待自动唤醒进入 Cycle 19 Phase A。
+
+---
+
+## Cycle 19 — 音级标号上尖括号（`DEG-01`）、短倚音自动圆滑线（`GRC-04`）与跨模块 DRY 空间回收
+
+- **时间**：2026-11-27 18:13 – 18:59 CST
+- **分支 / 基线**：`nightly/sprint-2 @ f321a6c`
+- **Swarm 协同**：`scale-degrees`（`DEG-01` 全链路与 Micro-Inline）+ `acciaccatura-slurs`（`GRC-04` 短倚音弧线与清障）+ `dry-layout-svg` & `dry-dsl-ir`（无损跨模块 DRY 重构）+ Coordinator 全门禁、Codex 双轮评审与真机实拍闭环
+
+### 1. 本轮核心交付
+- **调性音级标号与向量上尖括号（`DEG-01` / `EMB-04`：[parser.ts](file:///Users/catoarcus/Scores/src/dsl/parser.ts), [annotations.ts](file:///Users/catoarcus/Scores/src/layout/annotations.ts), [micro.ts](file:///Users/catoarcus/Scores/src/micro/micro.ts)）**：
+  - 在音符/和弦后缀支持 `^\deg "3"` / `^\deg "#4"` / `_\deg "b6"` / `_\deg "n7"` 及默认上方 `\deg "3"`（正则严格校验 `/^([#bn])?([1-7])$/`，错误码 `PARSE_INVALID_DEGREE` / `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX` / `PARSE_ORPHAN_POSTFIX`，同时 100% 保持既有 `^3` 指法与 `^"^1"` 普通文本兼容；`\grace` 内发 `IR_UNSUPPORTED_GRACE_MARK`，对音频时间轴零影响）；
+  - 提取纯 `sp` 共享构造器 `buildScaleDegreeLocalItems`，零新增字体资产复用 Bravura `figbass1`..`figbass7` 与 `figbassSharp`/`figbassFlat`/`figbassNatural` 字形并在数字正上方绘制六点对称向上 `PolygonShape`（`role: 'degreeCaret'`），同步修复 `pushShiftedItems` 包络统计、实现上方叠加避让与下方复调错层堆栈（杜绝 `<< { _\deg "#4" } \\ { _"V" } >>` 与罗马数字重叠）；
+  - 在 `src/micro/micro.ts` 为 `tokenizeMicro` 新增有界 `{...}` 花括号扫描（拦截未闭合 `{`/`"` 回退字面文本）与 `\deg{3}`/`\deg{#4}`/`\deg{b6}` 行内排版（含多边形 `<polygon class="notula-degreeCaret">` 输出与 `heightEm <= 1.45` 约束）。
+- **短倚音自动附着变宽圆滑线（`GRC-04`：[grace.ts](file:///Users/catoarcus/Scores/src/layout/grace.ts), [polyphony.ts](file:///Users/catoarcus/Scores/src/layout/polyphony.ts), [systems.ts](file:///Users/catoarcus/Scores/src/layout/systems.ts)）**：
+  - 仅为每个宿主前**最后一个** `\acciaccatura` 块首列最低符头锚定 `ColumnLayout.acciaccaturaSlurSource`（普通 `\grace` 不生成，且零修改 `toHostGap`、`leftExtent`、`GRC-03` 斜线数量与 `buildPlaybackTimeline` 时序）；
+  - `layoutAcciaccaturaSlurs` 在系统 `slurShapes` 阶段输出 `dir = -1` 变宽双贝塞尔曲线，迭代下推左右端点与控制点以清障陡降音高、宿主临时变音号及中间倚音，并将 `bezierPath`（`role: 'slur'`）真实曲线 `X` 范围纳入 `measureItemsExtent` 宽度包络（消除紧凑模式下大跨度斜线圆滑线裁剪）。
+- **零侵入跨模块 DRY 体积回收与 Playground Showcase（[articulations.ts](file:///Users/catoarcus/Scores/src/layout/articulations.ts), [emitter.ts](file:///Users/catoarcus/Scores/src/svg/emitter.ts), [analyze.ts](file:///Users/catoarcus/Scores/src/ir/analyze.ts), [main.ts](file:///Users/catoarcus/Scores/playground/main.ts)）**：
+  - 跨 `annotations`/`articulations`/`grace`/`ties-slurs`/`systems` 复用 `collectObstacleBoxes`（保留 `includeCrit = false` 的 32 段奏法精度）、`overlapYRangeAtX`、`cubicPoint`、`getItemBBox`，并从 `emitter.ts` 提取共享 SVG 原语节点生成器供 `micro.ts` 复用，同时在 `parser.ts` / `analyze.ts` 折叠重复路径（`analyze` 强化 `Object.hasOwn` 防原型键污染并恢复连音不匹配与尾随区分诊断）；
+  - 新增 Playground Preset `26. Scale Degrees (^1-^7) & Acciaccatura Slurs` 并升级 `INLINE PROSE SHOWCASE` 展示行内 `\deg{3}` / `\deg{#4}` / `\deg{b6}`，同步更新 [08-tuplets-cadenza-grace-repeats.md](file:///Users/catoarcus/Scores/spec/08-tuplets-cadenza-grace-repeats.md)、[09-pedagogy-annotations.md](file:///Users/catoarcus/Scores/spec/09-pedagogy-annotations.md)、[10-embedding-modes.md](file:///Users/catoarcus/Scores/spec/10-embedding-modes.md)、[REVIEW_CHECKLIST.md](file:///Users/catoarcus/Scores/spec/REVIEW_CHECKLIST.md)、[README.md](file:///Users/catoarcus/Scores/README.md) 与 [ROADMAP.md](file:///Users/catoarcus/Scores/ROADMAP.md)。
+
+### 2. 对抗审查、全门禁与真机实拍闭环
+- **Codex 对抗审查与修复闭环（`task-6552` 规划辩论 + `task-6759` 差异审查）**：针对 `task-6759` 指出的 7 项隐患（紧凑模式陡斜短倚音弧裁剪、跨度过大或宿主变音号清障、复调下方音级与罗马数字重叠、`SIMPLE_STMT_MAP` 原型键安全、`Micro-Inline` 未闭合参数、奏法障碍 24 vs 32 段采样偏移及连音诊断消息）逐项修复并补充回归单测，全部通过。
+- **全门禁与包体实测（最终编辑后全量绿灯）**：`npm run typecheck && npm run build && npm run build:lib && npm run build:obsidian && npm test` 全通过（**31 文件 / 272 tests passing**，`spec/` `103` 条主章节 Rule ID 0 重复）；`dist-lib` 闭包实测（较 Cycle 18 在新增双特性下仍全面受控）：`Audio` `94,438 B`（`34,244 B` gz `<= 35,840 B`）、`Integrations` `269,227 B`（`97,048 B` gz `<= 97,280 B`）、`Main (index)` `295,124 B`（`106,980 B` gz `<= 107,520 B`）、`All JS` `295,342 B`（`107,164 B` gz `<= 112,640 B`），`dist-obsidian/main.js` `288,120 B`，零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，`c1a0413a`）**：核验 `Bravura 1.482 (117 glyphs)`、Preset 8（短语+短倚音共 2 条 `.notula-slur` `0` 碰撞）、Preset 16（2 条短倚音自动圆滑线精准避让斜线与 `fis'4` 升号）、Preset 26（`Wrap 52 sp` 2 系统，13 枚 `polygon.notula-degreeCaret` + 3 条 `.notula-slur` + 13 枚 `.notula-romanRoot` `0` 重叠且 `0 issues`，Font 与 Standalone Paths 双模 + `#proseShowcase` `\deg{3}`/`\deg{#4}`/`\deg{b6}` 正常），截图存档于 `browser_evidence/c1a0413a-0e4f-4b1d-b555-12abaa32df3e/final_step_16.png`，Vite 守护进程已关闭。

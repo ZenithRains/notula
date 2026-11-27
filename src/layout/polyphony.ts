@@ -47,6 +47,14 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
     unBeamedStem: optShiftX(col.unBeamedStem, dx),
     unBeamedFlag: optShiftX(col.unBeamedFlag, dx),
     graceItems: mapShiftX(col.graceItems, dx),
+    ...(col.acciaccaturaSlurSource
+      ? {
+          acciaccaturaSlurSource: {
+            ...col.acciaccaturaSlurSource,
+            x: col.acciaccaturaSlurSource.x + dx,
+          },
+        }
+      : {}),
     belowLabelLocal: col.belowLabelLocal
       ? {
           ...col.belowLabelLocal,
@@ -467,8 +475,11 @@ export function resolveVoicePairCollision(
           ? v2.accidentals.map((a) => ({ ...a, sourceIds: mergedIds }))
           : v1.accidentals.map((a) => ({ ...a, sourceIds: mergedIds }));
 
-      const shiftGraceClear = (items: readonly LayoutItem[], avoidBox?: BBox): LayoutItem[] => {
-        if (items.length === 0) return [];
+      const shiftGraceClear = (
+        items: readonly LayoutItem[],
+        avoidBox?: BBox
+      ): { items: LayoutItem[]; dx: number } => {
+        if (items.length === 0) return { items: [], dx: 0 };
         const box = itemsBBox(items);
         let dx = 0;
         if (v1Accidentals.length > 0 && Number.isFinite(box.maxX)) {
@@ -482,13 +493,18 @@ export function resolveVoicePairCollision(
             dx += avoidBox.minX - GRACE_CONSTANTS.colGap - shifted.maxX;
           }
         }
-        return dx === 0 ? [...items] : mapShiftX(items, dx);
+        return { items: dx === 0 ? [...items] : mapShiftX(items, dx), dx };
       };
-      const v1GraceItems = shiftGraceClear(v1.graceItems);
-      const v2GraceItems = shiftGraceClear(
+      const v1GraceRes = shiftGraceClear(v1.graceItems);
+      const v2GraceRes = shiftGraceClear(
         v2.graceItems,
-        v1GraceItems.length > 0 ? itemsBBox(v1GraceItems) : undefined
+        v1GraceRes.items.length > 0 ? itemsBBox(v1GraceRes.items) : undefined
       );
+      const shiftSlurSource = (
+        src: ColumnLayout['acciaccaturaSlurSource'],
+        dx: number
+      ): ColumnLayout['acciaccaturaSlurSource'] =>
+        src && dx !== 0 ? { ...src, x: src.x + dx } : src;
 
       v1 = recomputeColumnExtents({
         ...v1,
@@ -499,14 +515,20 @@ export function resolveVoicePairCollision(
         accidentals: v1Accidentals,
         ledgerLines: v1.ledgerLines.map((l) => ({ ...l, sourceIds: mergedIds })),
         dots: v1.dots.map((d) => ({ ...d, sourceIds: mergedIds })),
-        graceItems: v1GraceItems,
+        graceItems: v1GraceRes.items,
+        ...(v1.acciaccaturaSlurSource
+          ? { acciaccaturaSlurSource: shiftSlurSource(v1.acciaccaturaSlurSource, v1GraceRes.dx) }
+          : {}),
       });
       v2 = recomputeColumnExtents({
         ...v2,
         accidentals: [],
         ledgerLines: [],
         dots: [],
-        graceItems: v2GraceItems,
+        graceItems: v2GraceRes.items,
+        ...(v2.acciaccaturaSlurSource
+          ? { acciaccaturaSlurSource: shiftSlurSource(v2.acciaccaturaSlurSource, v2GraceRes.dx) }
+          : {}),
         unisonMergedIntoV1: true,
       });
     } else {

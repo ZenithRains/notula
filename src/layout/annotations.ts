@@ -1,6 +1,7 @@
 import type { BaseDurationDen } from '../dsl/ast.js';
-import type { TempoMarkIR } from '../ir/types.js';
+import type { ScaleDegreeIR, TempoMarkIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+import { cubicPoint } from './ties-slurs.js';
 import {
   makeGlyphBox,
   shiftItemX,
@@ -206,6 +207,26 @@ function mergeBBox(acc: MutBBox, b: BBox): void {
   acc.maxY = Math.max(acc.maxY, b.maxY);
 }
 
+function makeFlushLeftGlyph(
+  glyphName: SmuflGlyphName,
+  leftX: number,
+  role: GlyphBox['role'],
+  metrics: SmuflMetrics,
+  scale: number,
+  color?: string,
+  highlightTag?: string,
+  flushLeft = true
+): GlyphBox {
+  const ox = flushLeft ? leftX - metrics.glyphs[glyphName].bBoxSW[0] * scale : leftX;
+  return makeGlyphBox(glyphName, ox, 0, role, metrics, scale, undefined, color, highlightTag);
+}
+
+function itemsUnionBBox(items: readonly LayoutItem[]): MutBBox {
+  const box = newMutBBox();
+  for (const it of items) mergeBBox(box, getItemBBox(it));
+  return box;
+}
+
 function pushShiftedItems(
   src: readonly LayoutItem[],
   dx: number,
@@ -217,8 +238,8 @@ function pushShiftedItems(
     let moved = dx !== 0 ? shiftItemX(it, dx) : it;
     if (dy !== 0) moved = shiftItemY(moved, dy);
     dest.push(moved);
-    if (acc && (moved.kind === 'glyph' || moved.kind === 'text')) {
-      mergeBBox(acc, moved.bbox);
+    if (acc) {
+      mergeBBox(acc, getItemBBox(moved));
     }
   }
 }
@@ -263,10 +284,8 @@ export function buildFiguredBassStack(
       const gName = figbassGlyphForChar(ch);
       let it: GlyphBox | TextBox;
       if (gName) {
-        const gm = metrics.glyphs[gName];
-        const originX = first ? -gm.bBoxSW[0] * scale : rx;
-        it = makeGlyphBox(gName, originX, 0, 'figbass', metrics, scale, undefined, color, highlightTag);
-        rx = originX + gm.advanceWidth * scale;
+        it = makeFlushLeftGlyph(gName, rx, 'figbass', metrics, scale, color, highlightTag, first);
+        rx = it.x + metrics.glyphs[gName].advanceWidth * scale;
       } else {
         it = makeTextBox(ch, rx, 0, fontSizeSp, 'start', fallbackTextRole, { color, highlightTag });
         rx = it.bbox.maxX;
@@ -372,32 +391,120 @@ export function buildRomanNumeralItems(
   return { items, width: cursorX, minY: box.minY, maxY: box.maxY };
 }
 
+const SCALE_DEGREE_ACC_GLYPH: Readonly<Record<'#' | 'b' | 'n', SmuflGlyphName>> = {
+  '#': 'figbassSharp',
+  b: 'figbassFlat',
+  n: 'figbassNatural',
+};
+
+export function buildScaleDegreeLocalItems(
+  deg: ScaleDegreeIR,
+  scale: number,
+  metrics: SmuflMetrics,
+  color?: string,
+  highlightTag?: string
+): { items: LayoutItem[]; width: number; minY: number; maxY: number; digitCenterX: number } {
+  const rawItems: LayoutItem[] = [];
+  let digitStartX = 0;
+
+  if (deg.accidental) {
+    const accBox = makeFlushLeftGlyph(
+      SCALE_DEGREE_ACC_GLYPH[deg.accidental],
+      0,
+      'figbass',
+      metrics,
+      scale,
+      color,
+      highlightTag
+    );
+    rawItems.push(accBox);
+    digitStartX = accBox.bbox.maxX + 0.06 * scale;
+  }
+
+  const digit = makeFlushLeftGlyph(
+    `figbass${deg.degree}` as SmuflGlyphName,
+    digitStartX,
+    'figbass',
+    metrics,
+    scale,
+    color,
+    highlightTag
+  );
+  rawItems.push(digit);
+
+  const cx = (digit.bbox.minX + digit.bbox.maxX) / 2;
+  const y0 = digit.bbox.maxY + 0.14 * scale;
+  const halfW = Math.max(0.32 * scale, (digit.bbox.maxX - digit.bbox.minX) * 0.56);
+  const chevronH = 0.34 * scale;
+  const strokeT = 0.11 * scale;
+
+  const caret: PolygonShape = {
+    kind: 'polygon',
+    role: 'degreeCaret',
+    points: [
+      { x: cx - halfW, y: y0 + strokeT },
+      { x: cx, y: y0 + chevronH + strokeT },
+      { x: cx + halfW, y: y0 + strokeT },
+      { x: cx + halfW, y: y0 },
+      { x: cx, y: y0 + chevronH },
+      { x: cx - halfW, y: y0 },
+    ],
+    ...(color !== undefined ? { color } : {}),
+    ...(highlightTag !== undefined ? { highlightTag } : {}),
+  };
+  rawItems.push(caret);
+
+  const rawBox = itemsUnionBBox(rawItems);
+
+  const shiftX = rawBox.minX !== 0 ? -rawBox.minX : 0;
+  const items = shiftX !== 0 ? rawItems.map((it) => shiftItemX(it, shiftX)) : rawItems;
+
+  return {
+    items,
+    width: rawBox.maxX - rawBox.minX,
+    minY: rawBox.minY,
+    maxY: rawBox.maxY,
+    digitCenterX: cx + shiftX,
+  };
+}
+
 export function buildBelowAnnotationLocalItems(
   labels: readonly string[],
   centerRelX: number,
   color: string | undefined,
   highlightTag: string | undefined,
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  scaleDegrees?: readonly ScaleDegreeIR[]
 ): BelowLabelSpec | null {
-  if (labels.length === 0) return null;
+  const belowDegrees = (scaleDegrees ?? []).filter((d) => d.placement === 'below');
+  if (labels.length === 0 && belowDegrees.length === 0) return null;
 
   const items: LayoutItem[] = [];
   const box = newMutBBox();
   let cursorTopY = Infinity;
+  let hasRow = false;
+  const appendRow = (built: { items: LayoutItem[]; minY: number; maxY: number }, anchorX: number): void => {
+    const shiftX = centerRelX - anchorX;
+    const shiftY = !hasRow ? 0 : cursorTopY - built.maxY;
+    pushShiftedItems(built.items, shiftX, shiftY, items, box);
+    cursorTopY = built.minY + shiftY - 0.35;
+    hasRow = true;
+  };
 
-  for (let i = 0; i < labels.length; i++) {
+  for (const label of labels) {
     const built = buildRomanNumeralItems(
-      labels[i]!,
+      label,
       PEDAGOGY_CONSTANTS.belowFontSizeSp,
       metrics,
       color,
       highlightTag,
       'romanRoot'
     );
-    const shiftX = centerRelX - built.width / 2;
-    const shiftY = i === 0 ? 0 : cursorTopY - built.maxY;
-    pushShiftedItems(built.items, shiftX, shiftY, items, box);
-    cursorTopY = built.minY + shiftY - 0.35;
+    appendRow(built, built.width / 2);
+  }
+  for (const deg of belowDegrees) {
+    const built = buildScaleDegreeLocalItems(deg, 1.0, metrics, color, highlightTag);
+    appendRow(built, built.digitCenterX);
   }
 
   return { items, ...box };
@@ -436,7 +543,7 @@ function collectNonStaffBoxes(items: readonly LayoutItem[]): BBox[] {
   return out;
 }
 
-function overlapYRangeAtX(
+export function overlapYRangeAtX(
   boxes: readonly BBox[],
   xMin: number,
   xMax: number,
@@ -499,21 +606,21 @@ export function layoutFingerings(
     let colMaxY = 2.0;
     const eventPlaced: BBox[] = [];
     for (const side of ['above', 'below'] as const) {
-      let cursor = side === 'above' ? -Infinity : Infinity;
+      const isAbove = side === 'above';
+      let cursor = isAbove ? -Infinity : Infinity;
       for (const f of anns.fingerings) {
         if (f.placement !== side) continue;
         const gName = `fingering${f.digit}` as SmuflGlyphName;
         const gm = metrics.glyphs[gName];
         const gx = headCenterX - (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
         const env = overlapYRangeAtX(allBoxes, gx + gm.bBoxSW[0], gx + gm.bBoxNE[0], -2.0, 2.0);
-        const gy =
-          side === 'above'
-            ? Math.max(cursor, env.maxY + PEDAGOGY_CONSTANTS.fingeringGap) - gm.bBoxSW[1]
-            : Math.min(cursor, env.minY - PEDAGOGY_CONSTANTS.fingeringGap) - gm.bBoxNE[1];
+        const gy = isAbove
+          ? Math.max(cursor, env.maxY + PEDAGOGY_CONSTANTS.fingeringGap) - gm.bBoxSW[1]
+          : Math.min(cursor, env.minY - PEDAGOGY_CONSTANTS.fingeringGap) - gm.bBoxNE[1];
         const gb = makeGlyphBox(gName, gx, gy, 'fingering', metrics, 1, col.event.id, color, evHl);
         fingerings.push(gb);
         eventPlaced.push(gb.bbox);
-        if (side === 'above') {
+        if (isAbove) {
           cursor = gb.bbox.maxY + PEDAGOGY_CONSTANTS.fingeringStackGap;
           colMaxY = Math.max(colMaxY, env.maxY, gb.bbox.maxY);
         } else {
@@ -537,9 +644,9 @@ export function layoutTextAnnotations(
   palette: Readonly<Record<string, string>> | undefined,
   metrics: SmuflMetrics,
   minXBound = 0
-): { belowItems: LayoutItem[]; aboveItems: TextBox[] } {
+): { belowItems: LayoutItem[]; aboveItems: LayoutItem[] } {
   const belowItems: LayoutItem[] = [];
-  const aboveItems: TextBox[] = [];
+  const aboveItems: LayoutItem[] = [];
 
   const allBoxes = collectNonStaffBoxes(existingItems);
 
@@ -556,42 +663,71 @@ export function layoutTextAnnotations(
   }
   const yBelow = Math.min(globalLowestInkY, -2.2) - PEDAGOGY_CONSTANTS.belowGap - maxBelowLocalMaxY;
 
+  const placedBelowBoxes: BBox[] = [];
   for (const { col, x } of globalColumns) {
     if (!col.belowLabelLocal) continue;
     const absMinX = x + col.belowLabelLocal.minX;
     const clampDx = absMinX < minXBound ? minXBound - absMinX : 0;
-    pushShiftedItems(col.belowLabelLocal.items, x + clampDx, yBelow, belowItems);
+    const xMin = col.belowLabelLocal.minX + x + clampDx;
+    const xMax = col.belowLabelLocal.maxX + x + clampDx;
+    let rowY = yBelow;
+    for (const prev of placedBelowBoxes) {
+      if (xMax + 0.2 >= prev.minX && xMin <= prev.maxX + 0.2) {
+        rowY = Math.min(rowY, prev.minY - 0.35 - col.belowLabelLocal.maxY);
+      }
+    }
+    const placedBox = newMutBBox();
+    pushShiftedItems(col.belowLabelLocal.items, x + clampDx, rowY, belowItems, placedBox);
+    placedBelowBoxes.push(placedBox);
   }
 
-  // Above analytical labels checking ALL horizontally overlapping placed labels (PED-04)
+  // Above analytical labels & scale degrees checking ALL horizontally overlapping placed items (PED-04, DEG-01)
   const placedAboveBoxes: BBox[] = [];
+  const computeAboveMinY = (xMin: number, xMax: number, eventId: string): number => {
+    const env = overlapYRangeAtX(allBoxes, xMin, xMax, -2.0, 2.0);
+    const fingTop = colFingeringBounds.get(eventId)?.maxY ?? -Infinity;
+    let baseMinY = Math.max(env.maxY, fingTop, 2.0) + PEDAGOGY_CONSTANTS.aboveGap;
+
+    for (const prev of placedAboveBoxes) {
+      if (xMax + 0.2 >= prev.minX && xMin <= prev.maxX + 0.2) {
+        baseMinY = Math.max(baseMinY, prev.maxY + PEDAGOGY_CONSTANTS.aboveStaggerGap);
+      }
+    }
+    return baseMinY;
+  };
+
   for (const { col, x } of globalColumns) {
     const anns = col.event.annotations;
-    if (!anns || anns.above.length === 0) continue;
+    const aboveDegrees = (anns?.scaleDegrees ?? []).filter((d) => d.placement === 'above');
+    if (!anns || (anns.above.length === 0 && aboveDegrees.length === 0)) continue;
 
     const { headCenterX, evHl, color } = colAnnotationContext(col, x, palette);
+    const pushAbove = (
+      builtItems: readonly LayoutItem[],
+      minX: number,
+      maxX: number,
+      minY: number,
+      dx: number
+    ): void => {
+      const baseMinY = computeAboveMinY(minX, maxX, col.event.id);
+      const box = newMutBBox();
+      pushShiftedItems(builtItems, dx, baseMinY - minY, aboveItems, box);
+      placedAboveBoxes.push(box);
+    };
 
     for (const label of anns.above) {
-      let probe = makeTextBox(label, headCenterX, 0, PEDAGOGY_CONSTANTS.aboveFontSizeSp, 'center', 'analysisAbove', {
+      const probe = makeTextBox(label, headCenterX, 0, PEDAGOGY_CONSTANTS.aboveFontSizeSp, 'center', 'analysisAbove', {
         color,
         highlightTag: evHl,
       });
-      if (probe.bbox.minX < minXBound) {
-        probe = shiftItemX(probe, minXBound - probe.bbox.minX);
-      }
-      const env = overlapYRangeAtX(allBoxes, probe.bbox.minX, probe.bbox.maxX, -2.0, 2.0);
-      const fingTop = colFingeringBounds.get(col.event.id)?.maxY ?? -Infinity;
-      let baseMinY = Math.max(env.maxY, fingTop, 2.0) + PEDAGOGY_CONSTANTS.aboveGap;
+      const dx = probe.bbox.minX < minXBound ? minXBound - probe.bbox.minX : 0;
+      pushAbove([probe], probe.bbox.minX + dx, probe.bbox.maxX + dx, probe.bbox.minY, dx);
+    }
 
-      for (const prev of placedAboveBoxes) {
-        if (probe.bbox.maxX + 0.2 >= prev.minX && probe.bbox.minX <= prev.maxX + 0.2) {
-          baseMinY = Math.max(baseMinY, prev.maxY + PEDAGOGY_CONSTANTS.aboveStaggerGap);
-        }
-      }
-
-      const tb = shiftItemY(probe, baseMinY - probe.bbox.minY);
-      aboveItems.push(tb);
-      placedAboveBoxes.push(tb.bbox);
+    for (const deg of aboveDegrees) {
+      const built = buildScaleDegreeLocalItems(deg, 1.0, metrics, color, evHl);
+      const dx = Math.max(minXBound, headCenterX - built.digitCenterX);
+      pushAbove(built.items, dx, dx + built.width, built.minY, dx);
     }
   }
 
@@ -604,7 +740,7 @@ export function layoutAnnotations(
   palette: Readonly<Record<string, string>> | undefined,
   metrics: SmuflMetrics,
   minXBound = 0
-): { fingerings: GlyphBox[]; belowItems: LayoutItem[]; aboveItems: TextBox[] } {
+): { fingerings: GlyphBox[]; belowItems: LayoutItem[]; aboveItems: LayoutItem[] } {
   const { fingerings, colFingeringBounds } = layoutFingerings(
     globalColumns,
     existingItems,
@@ -680,8 +816,7 @@ export function buildTempoMarkLocalItems(
   if (hasMet) {
     const metSc = TEMPO_CONSTANTS.metGlyphScale;
     const pushMetGlyph = (gName: SmuflGlyphName, offsetX: number): void => {
-      const gm = metrics.glyphs[gName];
-      const gb = makeGlyphBox(gName, offsetX - gm.bBoxSW[0] * metSc, 0, 'tempoGlyph', metrics, metSc);
+      const gb = makeFlushLeftGlyph(gName, offsetX, 'tempoGlyph', metrics, metSc);
       items.push(gb);
       cursorX = gb.bbox.maxX;
     };
@@ -695,10 +830,7 @@ export function buildTempoMarkLocalItems(
     items.push(mkText(hasText ? `= ${bpmStr})` : `= ${bpmStr}`, cursorX + 0.22));
   }
 
-  const box = newMutBBox();
-  for (const it of items) {
-    mergeBBox(box, getItemBBox(it));
-  }
+  const box = itemsUnionBBox(items);
 
   return { items, width: box.maxX, relMinY: box.minY, relMaxY: box.maxY };
 }
@@ -724,30 +856,24 @@ function cubicCritParams(v0: number, v1: number, v2: number, v3: number): number
   return out;
 }
 
-export function collectObstacleBoxes(items: readonly LayoutItem[]): BBox[] {
+export function collectObstacleBoxes(items: readonly LayoutItem[], includeCrit = true): BBox[] {
   const boxes: BBox[] = [];
+  const steps = includeCrit ? 24 : 32;
   for (const item of items) {
     if (item.kind === 'line' && item.role === 'staffLine') continue;
     if (item.kind === 'bezierPath') {
       for (const p of [item.outer, item.inner]) {
         const ts: number[] = [];
-        for (let s = 0; s <= 24; s++) ts.push(s / 24);
-        ts.push(...cubicCritParams(p[0].x, p[1].x, p[2].x, p[3].x));
-        ts.push(...cubicCritParams(p[0].y, p[1].y, p[2].y, p[3].y));
-        ts.sort((a, b) => a - b);
-        const evalPt = (t: number) => {
-          const u = 1 - t;
-          const u2 = u * u;
-          const t2 = t * t;
-          return {
-            x: u2 * u * p[0].x + 3 * u2 * t * p[1].x + 3 * u * t2 * p[2].x + t2 * t * p[3].x,
-            y: u2 * u * p[0].y + 3 * u2 * t * p[1].y + 3 * u * t2 * p[2].y + t2 * t * p[3].y,
-          };
-        };
-        let prev = evalPt(0);
+        for (let s = 0; s <= steps; s++) ts.push(s / steps);
+        if (includeCrit) {
+          ts.push(...cubicCritParams(p[0].x, p[1].x, p[2].x, p[3].x));
+          ts.push(...cubicCritParams(p[0].y, p[1].y, p[2].y, p[3].y));
+          ts.sort((a, b) => a - b);
+        }
+        let prev = p[0];
         for (let idx = 1; idx < ts.length; idx++) {
           if (ts[idx]! - ts[idx - 1]! <= 1e-12) continue;
-          const cur = evalPt(ts[idx]!);
+          const cur = cubicPoint(p[0], p[1], p[2], p[3], ts[idx]!);
           boxes.push({
             minX: Math.min(prev.x, cur.x),
             maxX: Math.max(prev.x, cur.x),

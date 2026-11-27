@@ -25,6 +25,7 @@ import type {
   OttavaShift,
   PedalKind,
   PedalMarkAst,
+  ScaleDegreeAst,
   Span,
   TremoloAst,
   TremoloDiv,
@@ -47,15 +48,57 @@ const PEDAL_MAP: Readonly<Record<string, PedalKind>> = { sustainOn: 'on', sustai
 const ARPEGGIO_MAP: Readonly<Record<string, ArpeggioKind>> = { arpeggio: 'normal', arpeggioUp: 'up', arpeggioDown: 'down' };
 const BREATH_MAP: Readonly<Record<string, BreathMarkKind>> = { breathe: 'comma', caesura: 'caesura' };
 const VALID_TREMOLO_DIVS = new Set<TremoloDiv>([8, 16, 32]);
+const TOKEN_HOST_LABELS: Readonly<Record<string, string>> = {
+  tilde: '~',
+  lparen: '(',
+  rparen: ')',
+  lbracket: '[',
+  rbracket: ']',
+};
+const ORPHAN_ARG_TYPE: Readonly<Record<string, Token['type']>> = { tremolo: 'int', deg: 'string' };
+const SIMPLE_STMT_MAP: Readonly<
+  Record<
+    string,
+    | { readonly kind: 'cadenza'; readonly on: boolean }
+    | { readonly kind: 'break' }
+    | { readonly kind: 'voiceDir'; readonly dir: 'up' | 'down' | 'neutral' }
+  >
+> = {
+  cadenzaOn: { kind: 'cadenza', on: true },
+  cadenzaOff: { kind: 'cadenza', on: false },
+  break: { kind: 'break' },
+  voiceOne: { kind: 'voiceDir', dir: 'up' },
+  voiceTwo: { kind: 'voiceDir', dir: 'down' },
+  oneVoice: { kind: 'voiceDir', dir: 'neutral' },
+};
+const TEMPO_STOP_TOKENS = new Set<Token['type']>([
+  'eof',
+  'pitch',
+  'rest',
+  'spacer',
+  'command',
+  'barline',
+  'lbrace',
+  'rbrace',
+  'ldangle',
+  'rdangle',
+  'langle',
+  'lbracket',
+  'rbracket',
+  'doubleBackslash',
+  'hairpin',
+]);
 
-function isSimplePostfixCmd(name: string): boolean {
+function isPostfixCmd(name: string): boolean {
   return (
+    name === 'deg' ||
+    name === 'tremolo' ||
     name === 'fermata' ||
     ALL_DYNAMICS.has(name as DynamicKind) ||
     ALL_ORNAMENTS.has(name as OrnamentKind) ||
-    name in PEDAL_MAP ||
-    name in ARPEGGIO_MAP ||
-    name in BREATH_MAP
+    Object.hasOwn(PEDAL_MAP, name) ||
+    Object.hasOwn(ARPEGGIO_MAP, name) ||
+    Object.hasOwn(BREATH_MAP, name)
   );
 }
 
@@ -97,28 +140,38 @@ export function parse(source: string): AstDocument {
     return endSpan;
   };
   const skipBalancedBraces = (openSpan: Span): Span => skipBalanced('lbrace', 'rbrace', openSpan);
-  const skipBalancedPolyphony = (openSpan: Span): Span => skipBalanced('ldangle', 'rdangle', openSpan);
+  const parsePolyBlock = (
+    open: Token,
+    unclosedMsg: string,
+    bodyFn: () => void
+  ): { endSpan: Span; depthExceeded: boolean } => {
+    nestingDepth += 1;
+    try {
+      if (nestingDepth > MAX_NESTING_DEPTH) {
+        err('PARSE_MAX_NESTING_DEPTH', `Nesting > ${MAX_NESTING_DEPTH}`, open.span);
+        return { endSpan: skipBalanced('ldangle', 'rdangle', open.span), depthExceeded: true };
+      }
+      bodyFn();
+      if (peek().type === 'rdangle') return { endSpan: next().span, depthExceeded: false };
+      err('PARSE_UNCLOSED_POLYPHONY', unclosedMsg, open.span);
+      return { endSpan: peek().span, depthExceeded: false };
+    } finally {
+      nestingDepth -= 1;
+    }
+  };
   const preview = (raw: string): string => (raw.length > 24 ? `${raw.slice(0, 24)}...` : raw);
 
   const parseRoleOrColor = (ctxSpan: Span): { value: string; span: Span } | null => {
     const t = peek();
-    if (t.type === 'ident' || t.type === 'string') {
+    let value: string | undefined;
+    if (t.type === 'ident' || t.type === 'string') value = t.value;
+    else if (t.type === 'pitch' && !t.hasOctaveMarks) value = t.raw;
+    else if (t.type === 'rest' || t.type === 'spacer') value = t.type === 'rest' ? 'r' : 's';
+    if (value !== undefined) {
       next();
-      return { value: t.value, span: t.span };
+      return { value, span: t.span };
     }
-    if (t.type === 'pitch' && !t.hasOctaveMarks) {
-      next();
-      return { value: t.raw, span: t.span };
-    }
-    if (t.type === 'rest') {
-      next();
-      return { value: 'r', span: t.span };
-    }
-    if (t.type === 'spacer') {
-      next();
-      return { value: 's', span: t.span };
-    }
-    err('PARSE_EXPECTED_HIGHLIGHT_ROLE', 'Expected highlight role/color', ctxSpan);
+    err('PARSE_EXPECTED_HIGHLIGHT_ROLE', 'Expected role/color', ctxSpan);
     return null;
   };
 
@@ -140,7 +193,7 @@ export function parse(source: string): AstDocument {
 
       while (peek().type === 'bang' || peek().type === 'question') {
         const extra = next();
-        err('PARSE_MULTIPLE_FORCED_ACCIDENTAL', 'Single "!"/"?" per pitch', extra.span);
+        err('PARSE_MULTIPLE_FORCED_ACCIDENTAL', 'Multiple "!"/"?"', extra.span);
       }
     }
 
@@ -185,7 +238,7 @@ export function parse(source: string): AstDocument {
     if (t.type !== 'int') {
       if (t.type === 'dots') {
         const dt = next();
-        err('PARSE_STRAY_DOTS', 'Dots must follow duration', dt.span);
+        err('PARSE_STRAY_DOTS', 'Stray dots', dt.span);
       }
       return null;
     }
@@ -193,7 +246,7 @@ export function parse(source: string): AstDocument {
     const intTok = next() as Extract<Token, { type: 'int' }>;
     let baseDen: BaseDurationDen = 4;
     if (!VALID_BASE_DENS.has(intTok.value)) {
-      err('PARSE_INVALID_DURATION', `Unsupported duration "${intTok.raw}"`, intTok.span);
+      err('PARSE_INVALID_DURATION', `Invalid duration "${intTok.raw}"`, intTok.span);
     } else {
       baseDen = intTok.value as BaseDurationDen;
     }
@@ -229,6 +282,7 @@ export function parse(source: string): AstDocument {
     aboveLabels: string[];
     belowLabels: string[];
     fingerings: FingeringAst[];
+    scaleDegrees: ScaleDegreeAst[];
     articulations: ArticulationAst[];
     ornaments: OrnamentAst[];
     dynamics: DynamicAst[];
@@ -247,6 +301,7 @@ export function parse(source: string): AstDocument {
     const aboveLabels: string[] = [];
     const belowLabels: string[] = [];
     const fingerings: FingeringAst[] = [];
+    const scaleDegrees: ScaleDegreeAst[] = [];
     const articulations: ArticulationAst[] = [];
     const ornaments: OrnamentAst[] = [];
     const dynamics: DynamicAst[] = [];
@@ -276,66 +331,26 @@ export function parse(source: string): AstDocument {
       articulations.push({ kind, placement, span });
     };
 
-    const pushOrnament = (kind: OrnamentKind, placement: MarkPlacement, span: Span): void => {
-      if (isRestOrSpacer) {
-        pushHostError(`Ornament "${kind}" invalid on ${hostKind}`, span);
+    const parseArgPostfix = <K extends 'int' | 'string'>(
+      tokType: K,
+      label: string,
+      errCode: string,
+      missingMsg: string,
+      cmdSpan: Span,
+      placementOpSpan: Span | undefined,
+      onToken: (tok: Extract<Token, { type: K }>, sp: Span) => void
+    ): void => {
+      const sp0 = placementOpSpan ? mergeSpan(placementOpSpan, cmdSpan) : cmdSpan;
+      if (peek().type !== tokType) {
+        if (isRestOrSpacer) pushHostError(`${label} invalid on ${hostKind}`, sp0);
+        else err(errCode, missingMsg, sp0);
         return;
       }
-      ornaments.push({ kind, placement, span });
-    };
-
-    const pushDynamic = (kind: DynamicKind, placement: MarkPlacement, span: Span): void => {
-      if (isRestOrSpacer && !STEADY_DYNAMICS.has(kind)) {
-        pushHostError(`Dynamic "\\${kind}" invalid on ${hostKind}`, span);
-        return;
-      }
-      dynamics.push({ kind, placement, span });
-    };
-
-    const pushArpeggio = (kind: ArpeggioKind, span: Span): boolean => {
-      if (isRestOrSpacer) {
-        pushHostError(`Arpeggio invalid on ${hostKind}`, span);
-        return false;
-      }
-      arpeggios.push({ kind, span });
-      return true;
-    };
-
-    const pushBreath = (kind: BreathMarkKind, span: Span): boolean => {
-      if (hostKind === 'spacer') {
-        warn('PARSE_INVALID_BREATH_PLACEMENT', 'Breath mark invalid on spacer', span);
-        return false;
-      }
-      breathMarks.push({ kind, span });
-      return true;
-    };
-
-    const parseTremoloPostfix = (cmdSpan: Span, placementOpSpan?: Span): void => {
-      const arg = peek();
-      if (arg.type === 'int') {
-        const intTok = next() as Extract<Token, { type: 'int' }>;
-        endSpan = intTok.span;
-        const sp = mergeSpan(placementOpSpan ?? cmdSpan, intTok.span);
-        if (isRestOrSpacer) {
-          pushHostError(`Tremolo invalid on ${hostKind}`, sp);
-          return;
-        }
-        if (!VALID_TREMOLO_DIVS.has(intTok.value as TremoloDiv)) {
-          err('PARSE_INVALID_TREMOLO', `Invalid tremolo "${intTok.raw}"`, sp);
-          return;
-        }
-        if (placementOpSpan) {
-          warn('PARSE_INVALID_TREMOLO_PLACEMENT', 'Placement ignored on tremolo', sp);
-        }
-        tremolos.push({ kind: intTok.value as TremoloDiv, span: sp });
-        return;
-      }
-      const sp = placementOpSpan ? mergeSpan(placementOpSpan, cmdSpan) : cmdSpan;
-      if (isRestOrSpacer) {
-        pushHostError(`Tremolo invalid on ${hostKind}`, sp);
-      } else {
-        err('PARSE_INVALID_TREMOLO', 'Expected 8, 16, or 32 after \\tremolo', sp);
-      }
+      const tok = next() as Extract<Token, { type: 'int' | 'string' }>;
+      endSpan = tok.span;
+      const sp = mergeSpan(placementOpSpan ?? cmdSpan, tok.span);
+      if (isRestOrSpacer) pushHostError(`${label} invalid on ${hostKind}`, sp);
+      else onToken(tok as Extract<Token, { type: K }>, sp);
     };
 
     const applyPostfixCommand = (
@@ -345,25 +360,73 @@ export function parse(source: string): AstDocument {
       placementOpSpan?: Span
     ): void => {
       const sp = placementOpSpan ? mergeSpan(placementOpSpan, cmdSpan) : cmdSpan;
+      const warnPlacement = (code: string, s: Span): void => {
+        if (placementOpSpan) warn(code, 'Placement ignored', s);
+      };
       if (name === 'fermata') {
         pushArticulation('fermata', placement, sp);
       } else if (name === 'tremolo') {
-        parseTremoloPostfix(cmdSpan, placementOpSpan);
+        parseArgPostfix(
+          'int',
+          'Tremolo',
+          'PARSE_INVALID_TREMOLO',
+          'Expected 8/16/32 after \\tremolo',
+          cmdSpan,
+          placementOpSpan,
+          (intTok, tokSp) => {
+            if (!VALID_TREMOLO_DIVS.has(intTok.value as TremoloDiv)) {
+              err('PARSE_INVALID_TREMOLO', `Invalid tremolo "${intTok.raw}"`, tokSp);
+              return;
+            }
+            warnPlacement('PARSE_INVALID_TREMOLO_PLACEMENT', tokSp);
+            tremolos.push({ kind: intTok.value as TremoloDiv, span: tokSp });
+          }
+        );
+      } else if (name === 'deg') {
+        parseArgPostfix(
+          'string',
+          '\\deg',
+          'PARSE_INVALID_DEGREE',
+          'Expected string after \\deg',
+          cmdSpan,
+          placementOpSpan,
+          (strTok, tokSp) => {
+            const m = !strTok.unclosed ? /^([#bn])?([1-7])$/.exec(strTok.value.trim()) : null;
+            if (!m) {
+              err('PARSE_INVALID_DEGREE', `Invalid \\deg "${strTok.value}"`, tokSp);
+              return;
+            }
+            const accidental = m[1] as ('#' | 'b' | 'n') | undefined;
+            scaleDegrees.push({
+              degree: Number(m[2]) as 1 | 2 | 3 | 4 | 5 | 6 | 7,
+              ...(accidental ? { accidental } : {}),
+              placement: placement === 'below' ? 'below' : 'above',
+              span: tokSp,
+            });
+          }
+        );
       } else if (ALL_ORNAMENTS.has(name as OrnamentKind)) {
-        pushOrnament(name as OrnamentKind, placement, sp);
+        if (isRestOrSpacer) pushHostError(`Ornament "${name}" invalid on ${hostKind}`, sp);
+        else ornaments.push({ kind: name as OrnamentKind, placement, span: sp });
       } else if (name in PEDAL_MAP) {
-        if (placementOpSpan) warn('PARSE_INVALID_PEDAL_PLACEMENT', 'Placement ignored on sustain pedal', sp);
+        warnPlacement('PARSE_INVALID_PEDAL_PLACEMENT', sp);
         pedals.push({ kind: PEDAL_MAP[name]!, span: sp });
       } else if (name in ARPEGGIO_MAP) {
-        if (pushArpeggio(ARPEGGIO_MAP[name]!, sp) && placementOpSpan) {
-          warn('PARSE_INVALID_ARPEGGIO_PLACEMENT', 'Placement ignored on arpeggio', sp);
+        if (isRestOrSpacer) pushHostError(`Arpeggio invalid on ${hostKind}`, sp);
+        else {
+          arpeggios.push({ kind: ARPEGGIO_MAP[name]!, span: sp });
+          warnPlacement('PARSE_INVALID_ARPEGGIO_PLACEMENT', sp);
         }
       } else if (name in BREATH_MAP) {
-        if (pushBreath(BREATH_MAP[name]!, sp) && placementOpSpan) {
-          warn('PARSE_INVALID_BREATH_PLACEMENT', 'Placement ignored on breath mark', sp);
+        if (hostKind === 'spacer') warn('PARSE_INVALID_BREATH_PLACEMENT', 'Breath invalid on spacer', sp);
+        else {
+          breathMarks.push({ kind: BREATH_MAP[name]!, span: sp });
+          warnPlacement('PARSE_INVALID_BREATH_PLACEMENT', sp);
         }
+      } else if (isRestOrSpacer && !STEADY_DYNAMICS.has(name as DynamicKind)) {
+        pushHostError(`Dynamic "\\${name}" invalid on ${hostKind}`, sp);
       } else {
-        pushDynamic(name as DynamicKind, placement, sp);
+        dynamics.push({ kind: name as DynamicKind, placement, span: sp });
       }
     };
 
@@ -386,17 +449,23 @@ export function parse(source: string): AstDocument {
       return true;
     };
 
-    const TOKEN_HOST_LABELS: Record<string, string> = {
-      tilde: '~',
-      lparen: '(',
-      rparen: ')',
-      lbracket: '[',
-      rbracket: ']',
+    const pushFingering = (opSpan: Span, placement: 'above' | 'below', prefix = ''): void => {
+      const intTok = next() as Extract<Token, { type: 'int' }>;
+      endSpan = intTok.span;
+      if (isRestOrSpacer) pushHostError(`Fingering invalid on ${hostKind}`, intTok.span);
+      else if (intTok.value < 0 || intTok.value > 5) err('PARSE_INVALID_FINGERING', `Invalid fingering "${prefix}${intTok.raw}"`, intTok.span);
+      else fingerings.push({ digit: intTok.value as FingeringDigit, placement, span: mergeSpan(opSpan, intTok.span) });
+    };
+
+    const runCmdPostfix = (placement: MarkPlacement, opSpan?: Span): void => {
+      const cmdTok = next() as Extract<Token, { type: 'command' }>;
+      endSpan = cmdTok.span;
+      applyPostfixCommand(cmdTok.name, cmdTok.span, placement, opSpan);
     };
 
     while (true) {
       const t = peek();
-      if (t.type === 'tilde' || t.type === 'lparen' || t.type === 'rparen' || t.type === 'lbracket' || t.type === 'rbracket') {
+      if (t.type in TOKEN_HOST_LABELS) {
         const tok = next();
         endSpan = tok.span;
         if (isRestOrSpacer) {
@@ -434,29 +503,23 @@ export function parse(source: string): AstDocument {
           else if (placement === 'above') aboveLabels.push(strTok.value);
           else belowLabels.push(strTok.value);
         } else if (arg.type === 'int') {
-          const intTok = next() as Extract<Token, { type: 'int' }>;
-          endSpan = intTok.span;
-          if (isRestOrSpacer) pushHostError(`Fingering invalid on ${hostKind}`, intTok.span);
-          else if (intTok.value < 0 || intTok.value > 5) err('PARSE_INVALID_FINGERING', `Invalid fingering "${intTok.raw}"`, intTok.span);
-          else fingerings.push({ digit: intTok.value as FingeringDigit, placement, span: mergeSpan(opTok.span, intTok.span) });
+          pushFingering(opTok.span, placement);
         } else if (parseArticPostfix(opTok.span, placement)) {
           // handled above
-        } else if (arg.type === 'command' && (arg.name === 'tremolo' || isSimplePostfixCmd(arg.name))) {
-          const cmdTok = next() as Extract<Token, { type: 'command' }>;
-          endSpan = cmdTok.span;
-          applyPostfixCommand(cmdTok.name, cmdTok.span, placement, opTok.span);
+        } else if (arg.type === 'command' && isPostfixCmd(arg.name)) {
+          runCmdPostfix(placement, opTok.span);
         } else if (arg.type === 'hairpin') {
           const hpTok = next() as Extract<Token, { type: 'hairpin' }>;
           const combinedSpan = mergeSpan(opTok.span, hpTok.span);
           endSpan = hpTok.span;
           if (hpTok.value === 'stop') {
-            warn('PARSE_INVALID_HAIRPIN_PLACEMENT', 'Placement ignored on "\\!"', combinedSpan);
+            warn('PARSE_INVALID_HAIRPIN_PLACEMENT', 'Placement ignored', combinedSpan);
             hairpins.push({ kind: 'stop', placement: 'auto', span: combinedSpan });
           } else {
             hairpins.push({ kind: hpTok.value, placement, span: combinedSpan });
           }
         } else {
-          err('PARSE_EXPECTED_ANNOTATION', `Expected annotation after "${placement === 'above' ? '^' : '_'}"`, opTok.span);
+          err('PARSE_EXPECTED_ANNOTATION', `Expected postfix after "${placement === 'above' ? '^' : '_'}"`, opTok.span);
         }
         continue;
       }
@@ -466,21 +529,11 @@ export function parse(source: string): AstDocument {
         if (parseArticPostfix(opTok.span, 'auto')) {
           // handled above
         } else if (arg.type === 'int') {
-          const intTok = next() as Extract<Token, { type: 'int' }>;
-          endSpan = intTok.span;
-          if (isRestOrSpacer) pushHostError(`Fingering invalid on ${hostKind}`, intTok.span);
-          else if (intTok.value < 0 || intTok.value > 5) err('PARSE_INVALID_FINGERING', `Invalid fingering "-${intTok.raw}"`, intTok.span);
-          else fingerings.push({ digit: intTok.value as FingeringDigit, placement: 'above', span: mergeSpan(opTok.span, intTok.span) });
-        } else if (arg.type === 'command' && arg.name in BREATH_MAP) {
-          const cmdTok = next() as Extract<Token, { type: 'command' }>;
-          endSpan = cmdTok.span;
-          applyPostfixCommand(cmdTok.name, cmdTok.span, 'auto', opTok.span);
-        } else if (arg.type === 'command' && arg.name === 'tremolo') {
-          const cmdTok = next() as Extract<Token, { type: 'command' }>;
-          endSpan = cmdTok.span;
-          parseTremoloPostfix(cmdTok.span, opTok.span);
+          pushFingering(opTok.span, 'above', '-');
+        } else if (arg.type === 'command' && (arg.name in BREATH_MAP || arg.name === 'tremolo')) {
+          runCmdPostfix('auto', opTok.span);
         } else {
-          err('PARSE_INVALID_POSTFIX', 'Expected articulation or fingering after "-"', opTok.span);
+          err('PARSE_INVALID_POSTFIX', 'Invalid "-" postfix', opTok.span);
         }
         continue;
       }
@@ -490,10 +543,8 @@ export function parse(source: string): AstDocument {
         hairpins.push({ kind: hpTok.value as HairpinKind, placement: 'auto', span: hpTok.span });
         continue;
       }
-      if (t.type === 'command' && (t.name === 'tremolo' || isSimplePostfixCmd(t.name))) {
-        const cmdTok = next() as Extract<Token, { type: 'command' }>;
-        endSpan = cmdTok.span;
-        applyPostfixCommand(cmdTok.name, cmdTok.span, 'auto');
+      if (t.type === 'command' && isPostfixCmd(t.name)) {
+        runCmdPostfix('auto');
         continue;
       }
       break;
@@ -507,6 +558,7 @@ export function parse(source: string): AstDocument {
       aboveLabels,
       belowLabels,
       fingerings,
+      scaleDegrees,
       articulations,
       ornaments,
       dynamics,
@@ -525,14 +577,14 @@ export function parse(source: string): AstDocument {
   ): { body: AstStatement[]; endSpan: Span; depthExceeded?: boolean } => {
     const openBrace = peek();
     if (openBrace.type !== 'lbrace') {
-      err('PARSE_EXPECTED_LBRACE', 'Expected "{" to open block', openContextSpan);
+      err('PARSE_EXPECTED_LBRACE', 'Expected "{"', openContextSpan);
       return { body: [], endSpan: openContextSpan };
     }
     next();
     nestingDepth += 1;
     try {
       if (nestingDepth > MAX_NESTING_DEPTH) {
-        err('PARSE_MAX_NESTING_DEPTH', `Block nesting depth exceeds maximum (${MAX_NESTING_DEPTH})`, openBrace.span);
+        err('PARSE_MAX_NESTING_DEPTH', `Nesting > ${MAX_NESTING_DEPTH}`, openBrace.span);
         const endSpan = skipBalancedBraces(openBrace.span);
         return { body: [], endSpan, depthExceeded: true };
       }
@@ -542,7 +594,7 @@ export function parse(source: string): AstDocument {
         const rb = next();
         return { body, endSpan: rb.span };
       }
-      err('PARSE_UNCLOSED_BLOCK', 'Unclosed block "{" missing "}"', openBrace.span);
+      err('PARSE_UNCLOSED_BLOCK', 'Unclosed "{"', openBrace.span);
       return { body, endSpan: closeBrace.span };
     } finally {
       nestingDepth -= 1;
@@ -560,6 +612,11 @@ export function parse(source: string): AstDocument {
 
   const parseCommand = (out: AstStatement[]): void => {
     const cmd = next() as Extract<Token, { type: 'command' }>;
+    const simple = Object.hasOwn(SIMPLE_STMT_MAP, cmd.name) ? SIMPLE_STMT_MAP[cmd.name] : undefined;
+    if (simple) {
+      out.push({ ...simple, span: cmd.span } as AstStatement);
+      return;
+    }
     switch (cmd.name) {
       case 'clef': {
         const arg = peek();
@@ -575,7 +632,7 @@ export function parse(source: string): AstDocument {
             err('PARSE_UNKNOWN_CLEF', `Unknown clef "${val}"`, arg.span);
           }
         } else {
-          err('PARSE_EXPECTED_CLEF', 'Expected clef after \\clef', cmd.span);
+          err('PARSE_EXPECTED_CLEF', 'Expected clef', cmd.span);
         }
         break;
       }
@@ -583,7 +640,7 @@ export function parse(source: string): AstDocument {
       case 'key': {
         const pitchTok = peek();
         if (pitchTok.type !== 'pitch') {
-          err('PARSE_EXPECTED_KEY_TONIC', 'Expected tonic after \\key', cmd.span);
+          err('PARSE_EXPECTED_KEY_TONIC', 'Expected tonic', cmd.span);
           break;
         }
         next();
@@ -639,7 +696,7 @@ export function parse(source: string): AstDocument {
 
         const numTok = firstTok;
         if (numTok.type !== 'int') {
-          err('PARSE_EXPECTED_TIME_NUM', 'Expected numerator after \\time', numTok.span);
+          err('PARSE_EXPECTED_TIME_NUM', 'Expected numerator', numTok.span);
           break;
         }
         next();
@@ -683,7 +740,7 @@ export function parse(source: string): AstDocument {
         const durTok = peek();
         if (durTok.type !== 'int') {
           if (durTok.type === 'dots') next();
-          err('PARSE_INVALID_PARTIAL_DURATION', 'Expected duration after \\partial', durTok.type === 'eof' ? cmd.span : durTok.span);
+          err('PARSE_INVALID_PARTIAL_DURATION', 'Expected duration', durTok.type === 'eof' ? cmd.span : durTok.span);
           break;
         }
         const intTok = next() as Extract<Token, { type: 'int' }>;
@@ -697,7 +754,7 @@ export function parse(source: string): AstDocument {
           else dots = dotsTok.count as 1 | 2;
         }
         if (!VALID_BASE_DENS.has(intTok.value) || dotsInvalid) {
-          err('PARSE_INVALID_PARTIAL_DURATION', `Invalid \\partial duration "${intTok.raw}"`, mergeSpan(intTok.span, endSpan));
+          err('PARSE_INVALID_PARTIAL_DURATION', `Invalid \\partial "${intTok.raw}"`, mergeSpan(intTok.span, endSpan));
           break;
         }
         out.push({
@@ -711,7 +768,7 @@ export function parse(source: string): AstDocument {
       case 'bar': {
         const arg = peek();
         if (arg.type !== 'string') {
-          err('PARSE_EXPECTED_BAR_STRING', 'Expected barline string after \\bar', cmd.span);
+          err('PARSE_EXPECTED_BAR_STRING', 'Expected barline', cmd.span);
           break;
         }
         next();
@@ -793,16 +850,6 @@ export function parse(source: string): AstDocument {
         break;
       }
 
-      case 'cadenzaOn': {
-        out.push({ kind: 'cadenza', on: true, span: cmd.span });
-        break;
-      }
-
-      case 'cadenzaOff': {
-        out.push({ kind: 'cadenza', on: false, span: cmd.span });
-        break;
-      }
-
       case 'hl': {
         const role = parseRoleOrColor(cmd.span);
         const { body, endSpan } = parseBlock(cmd.span);
@@ -819,55 +866,41 @@ export function parse(source: string): AstDocument {
         break;
       }
 
-      case 'break': {
-        out.push({ kind: 'break', span: cmd.span });
-        break;
-      }
-
       case 'volta': {
-        let endSpan = cmd.span;
-        let ending: 0 | 1 | 2 | null = null;
-        if (peek().type === 'int') {
-          const intTok = next() as Extract<Token, { type: 'int' }>;
-          endSpan = intTok.span;
-          const floatEnd = consumeTrailingFloatTokens(intTok.span);
-          if (floatEnd) {
-            endSpan = floatEnd;
-            err('PARSE_INVALID_VOLTA', '\\volta requires integer 0, 1, or 2', mergeSpan(intTok.span, endSpan));
-          } else if (intTok.value === 0 || intTok.value === 1 || intTok.value === 2) {
-            ending = intTok.value;
-          } else {
-            err('PARSE_INVALID_VOLTA', `\\volta expects 0, 1, or 2; got ${intTok.value}`, intTok.span);
-          }
-        } else {
+        if (peek().type !== 'int') {
           err('PARSE_INVALID_VOLTA', '\\volta requires 0, 1, or 2', cmd.span);
+          break;
         }
-        if (ending !== null) {
-          out.push({ kind: 'volta', ending, span: mergeSpan(cmd.span, endSpan) });
+        const intTok = next() as Extract<Token, { type: 'int' }>;
+        const floatEnd = consumeTrailingFloatTokens(intTok.span);
+        if (floatEnd) {
+          err('PARSE_INVALID_VOLTA', '\\volta requires integer 0, 1, or 2', mergeSpan(intTok.span, floatEnd));
+        } else if (intTok.value === 0 || intTok.value === 1 || intTok.value === 2) {
+          out.push({ kind: 'volta', ending: intTok.value, span: mergeSpan(cmd.span, intTok.span) });
+        } else {
+          err('PARSE_INVALID_VOLTA', `\\volta expects 0, 1, or 2; got ${intTok.value}`, intTok.span);
         }
         break;
       }
 
       case 'ottava': {
         let endSpan = cmd.span;
-        let shift: OttavaShift | null = null;
         const neg = peek().type === 'minus';
         if (neg) endSpan = next().span;
         if (peek().type === 'int') {
           const intTok = next() as Extract<Token, { type: 'int' }>;
-          endSpan = intTok.span;
           const floatEnd = consumeTrailingFloatTokens(intTok.span);
-          if (floatEnd) {
-            endSpan = floatEnd;
-          } else if (neg ? intTok.value === 1 : intTok.value === 0 || intTok.value === 1) {
-            shift = (neg ? -intTok.value : intTok.value) as OttavaShift;
+          endSpan = floatEnd ?? intTok.span;
+          if (!floatEnd && (neg ? intTok.value === 1 : intTok.value === 0 || intTok.value === 1)) {
+            out.push({
+              kind: 'ottava',
+              shift: (neg ? -intTok.value : intTok.value) as OttavaShift,
+              span: mergeSpan(cmd.span, endSpan),
+            });
+            break;
           }
         }
-        if (shift !== null) {
-          out.push({ kind: 'ottava', shift, span: mergeSpan(cmd.span, endSpan) });
-        } else {
-          err('PARSE_INVALID_OTTAVA', 'Expected \\ottava 1, -1, or 0', mergeSpan(cmd.span, endSpan));
-        }
+        err('PARSE_INVALID_OTTAVA', 'Expected \\ottava 1, -1, or 0', mergeSpan(cmd.span, endSpan));
         break;
       }
 
@@ -876,7 +909,7 @@ export function parse(source: string): AstDocument {
         while (peek().type === 'int' || peek().type === 'dots') {
           const badTok = next();
           if (!durErrEnd) {
-            err('PARSE_INVALID_MEASUREREST', '\\measureRest takes no duration', badTok.span);
+            err('PARSE_INVALID_MEASUREREST', 'No duration on \\measureRest', badTok.span);
           }
           durErrEnd = badTok.span;
         }
@@ -893,126 +926,79 @@ export function parse(source: string): AstDocument {
       case 'tempo': {
         let endSpan = cmd.span;
         let text: string | undefined;
-        let hasTextTok = false;
-        let emptyText = false;
-        let unclosedStr = false;
+        const failTempo = (errSpan: Span, msg: string): void => {
+          err('PARSE_INVALID_TEMPO', msg, errSpan);
+          while (!TEMPO_STOP_TOKENS.has(peek().type)) next();
+        };
+
         if (peek().type === 'string') {
           const strTok = next() as Extract<Token, { type: 'string' }>;
           endSpan = strTok.span;
-          hasTextTok = true;
           if (strTok.unclosed) {
-            unclosedStr = true;
-          } else {
-            const trimmed = strTok.value.trim();
-            if (trimmed.length === 0) {
-              emptyText = true;
-            } else {
-              text = trimmed;
-            }
+            failTempo(endSpan, 'Unclosed \\tempo string');
+            break;
           }
+          const trimmed = strTok.value.trim();
+          if (!trimmed) {
+            failTempo(endSpan, 'Empty \\tempo string');
+            break;
+          }
+          text = trimmed;
         }
 
-        const isTempoRecoveryStop = (t: Token['type']): boolean =>
-          t === 'eof' ||
-          t === 'pitch' ||
-          t === 'rest' ||
-          t === 'spacer' ||
-          t === 'command' ||
-          t === 'barline' ||
-          t === 'lbrace' ||
-          t === 'rbrace' ||
-          t === 'ldangle' ||
-          t === 'rdangle' ||
-          t === 'langle' ||
-          t === 'lbracket' ||
-          t === 'rbracket' ||
-          t === 'doubleBackslash' ||
-          t === 'hairpin';
-        const recoverMalformedTempo = (errSpan: Span, msg: string): void => {
-          err('PARSE_INVALID_TEMPO', msg, errSpan);
-          while (!isTempoRecoveryStop(peek().type)) {
-            next();
-          }
-        };
-
-        if (unclosedStr || emptyText) {
-          recoverMalformedTempo(
-            endSpan,
-            unclosedStr ? 'Unclosed \\tempo string' : 'Empty \\tempo string'
-          );
-          break;
-        }
-
-        const wantMetronome = !hasTextTok || !isTempoRecoveryStop(peek().type);
         let beatUnit: BaseDurationDen | undefined;
         let beatDots: 0 | 1 | undefined;
         let bpm: number | undefined;
-
-        if (wantMetronome) {
+        const parseTempoBody = (): boolean => {
+          if (text !== undefined && TEMPO_STOP_TOKENS.has(peek().type)) return true;
           const unitTok = peek();
           if (unitTok.type !== 'int' || !VALID_BASE_DENS.has(unitTok.value)) {
-            recoverMalformedTempo(
-              unitTok.type === 'eof' ? cmd.span : unitTok.span,
-              'Expected beat unit & BPM in \\tempo'
-            );
-            break;
+            failTempo(unitTok.type === 'eof' ? cmd.span : unitTok.span, 'Expected beat & BPM');
+            return false;
           }
           next();
           endSpan = unitTok.span;
           beatUnit = unitTok.value as BaseDurationDen;
           beatDots = 0;
-
           if (peek().type === 'dots') {
             const dotsTok = next() as Extract<Token, { type: 'dots' }>;
             endSpan = dotsTok.span;
             if (dotsTok.count !== 1) {
-              recoverMalformedTempo(
-                dotsTok.span,
-                '\\tempo beat supports <= 1 dot'
-              );
-              break;
+              failTempo(dotsTok.span, 'Max 1 dot in \\tempo');
+              return false;
             }
             beatDots = 1;
           }
-
           const eqTok = peek();
           if (eqTok.type !== 'equals') {
-            recoverMalformedTempo(
-              eqTok.type === 'eof' ? endSpan : eqTok.span,
-              'Expected "=" in \\tempo'
-            );
-            break;
+            failTempo(eqTok.type === 'eof' ? endSpan : eqTok.span, 'Expected "=" in \\tempo');
+            return false;
           }
           next();
           endSpan = eqTok.span;
-
           const bpmTok = peek();
           if (bpmTok.type !== 'int' || bpmTok.value < 1 || bpmTok.value > 999) {
-            recoverMalformedTempo(
-              bpmTok.type === 'eof' ? eqTok.span : bpmTok.span,
-              'Expected BPM 1..999 in \\tempo'
-            );
-            break;
+            failTempo(bpmTok.type === 'eof' ? eqTok.span : bpmTok.span, 'Expected BPM 1..999');
+            return false;
           }
           next();
           endSpan = bpmTok.span;
           bpm = bpmTok.value;
-
-          if (!isTempoRecoveryStop(peek().type)) {
-            recoverMalformedTempo(peek().span, 'Unexpected trailing token after BPM in \\tempo');
-            break;
+          if (!TEMPO_STOP_TOKENS.has(peek().type)) {
+            failTempo(peek().span, 'Trailing token in \\tempo');
+            return false;
           }
-        }
+          return true;
+        };
+
+        if (!parseTempoBody()) break;
 
         const nextOff = peek().type === 'eof' ? Infinity : peek().span.start.offset;
         const tempoLexErr = lexDiags.find(
-          (d) =>
-            d.severity === 'error' &&
-            d.span.start.offset >= cmd.span.end.offset &&
-            d.span.start.offset < nextOff
+          (d) => d.severity === 'error' && d.span.start.offset >= cmd.span.end.offset && d.span.start.offset < nextOff
         );
         if (tempoLexErr) {
-          recoverMalformedTempo(tempoLexErr.span, 'Unexpected character inside \\tempo');
+          failTempo(tempoLexErr.span, 'Invalid char in \\tempo');
           break;
         }
 
@@ -1025,21 +1011,6 @@ export function parse(source: string): AstDocument {
         break;
       }
 
-
-      case 'voiceOne': {
-        out.push({ kind: 'voiceDir', dir: 'up', span: cmd.span });
-        break;
-      }
-
-      case 'voiceTwo': {
-        out.push({ kind: 'voiceDir', dir: 'down', span: cmd.span });
-        break;
-      }
-
-      case 'oneVoice': {
-        out.push({ kind: 'voiceDir', dir: 'neutral', span: cmd.span });
-        break;
-      }
 
       case 'staff': {
         let staffId: string | undefined;
@@ -1066,35 +1037,19 @@ export function parse(source: string): AstDocument {
           endSpan = res.endSpan;
           depthExceeded = Boolean(res.depthExceeded);
         } else if (peek().type === 'ldangle') {
-          const open = next();
-          nestingDepth += 1;
-          try {
-            if (nestingDepth > MAX_NESTING_DEPTH) {
-              err('PARSE_MAX_NESTING_DEPTH', `Nesting > ${MAX_NESTING_DEPTH}`, open.span);
-              endSpan = skipBalancedPolyphony(open.span);
-              depthExceeded = true;
-            } else {
-              rawBody = [];
-              while (peek().type !== 'eof' && peek().type !== 'rdangle') {
-                if (peek().type === 'doubleBackslash') {
-                  next();
-                  continue;
-                }
-                const chunk = parseStatementList(true, true);
-                rawBody.push(...chunk);
-                if (peek().type === 'doubleBackslash') next();
-                else break;
+          const res = parsePolyBlock(next(), 'Unclosed "<<" in \\grandStaff', () => {
+            while (peek().type !== 'eof' && peek().type !== 'rdangle') {
+              if (peek().type === 'doubleBackslash') {
+                next();
+                continue;
               }
-              if (peek().type === 'rdangle') {
-                endSpan = next().span;
-              } else {
-                err('PARSE_UNCLOSED_POLYPHONY', 'Unclosed "<<" in \\grandStaff', open.span);
-                endSpan = peek().span;
-              }
+              rawBody.push(...parseStatementList(true, true));
+              if (peek().type === 'doubleBackslash') next();
+              else break;
             }
-          } finally {
-            nestingDepth -= 1;
-          }
+          });
+          endSpan = res.endSpan;
+          depthExceeded = res.depthExceeded;
         } else {
           err('PARSE_EXPECTED_LBRACE', 'Expected "{" or "<<"', cmd.span);
         }
@@ -1104,7 +1059,7 @@ export function parse(source: string): AstDocument {
           if (st.kind === 'staff') {
             staves.push(st);
           } else {
-            err('PARSE_EXPECTED_STAFF_IN_GRANDSTAFF', 'Only \\staff allowed in \\grandStaff', st.span);
+            err('PARSE_EXPECTED_STAFF_IN_GRANDSTAFF', 'Only \\staff in \\grandStaff', st.span);
           }
         }
         if (staves.length === 0) {
@@ -1122,10 +1077,9 @@ export function parse(source: string): AstDocument {
       }
 
       default: {
-        if (isSimplePostfixCmd(cmd.name)) {
-          err('PARSE_ORPHAN_POSTFIX', `Orphan \\${cmd.name}`, cmd.span);
-        } else if (cmd.name === 'tremolo') {
-          const sp = peek().type === 'int' ? mergeSpan(cmd.span, next().span) : cmd.span;
+        const argType = ORPHAN_ARG_TYPE[cmd.name];
+        if (isPostfixCmd(cmd.name)) {
+          const sp = argType && peek().type === argType ? mergeSpan(cmd.span, next().span) : cmd.span;
           err('PARSE_ORPHAN_POSTFIX', `Orphan \\${cmd.name}`, sp);
         } else {
           err('PARSE_UNKNOWN_COMMAND', `Unknown "\\${cmd.name}"`, cmd.span);
@@ -1162,7 +1116,7 @@ export function parse(source: string): AstDocument {
         break;
       }
       const bad = next();
-      err('PARSE_INVALID_CHORD_TOKEN', 'Only pitches allowed in <...>', bad.span);
+      err('PARSE_INVALID_CHORD_TOKEN', 'Invalid token in <>', bad.span);
     }
 
     if (!closed) {
@@ -1176,7 +1130,7 @@ export function parse(source: string): AstDocument {
     if (post.endSpan) endSpan = post.endSpan;
 
     if (pitches.length === 0) {
-      err('PARSE_EMPTY_CHORD', 'Chord <> must contain at least one pitch', mergeSpan(open.span, endSpan));
+      err('PARSE_EMPTY_CHORD', 'Empty <>', mergeSpan(open.span, endSpan));
       return;
     }
 
@@ -1210,6 +1164,7 @@ export function parse(source: string): AstDocument {
     arpeggios: nonEmpty(post.arpeggios),
     tremolos: nonEmpty(post.tremolos),
     fingerings: nonEmpty(post.fingerings),
+    scaleDegrees: nonEmpty(post.scaleDegrees),
   });
 
   const parseStatementList = (stopAtRBrace: boolean, stopAtPolyDelim = false): AstStatement[] => {
@@ -1247,88 +1202,53 @@ export function parse(source: string): AstDocument {
           out.push(...post.extraBeams);
           break;
         }
-        case 'rest': {
-          const rt = next() as Extract<Token, { type: 'rest' }>;
-          const duration = parseOptionalDuration();
-          const post = parsePostfixes('rest');
-          const endSpan = post.endSpan ?? duration?.span ?? rt.span;
-          out.push({
-            kind: 'rest',
-            duration,
-            ...pickRestMarks(post),
-            span: mergeSpan(rt.span, endSpan),
-          });
-          break;
-        }
+        case 'rest':
         case 'spacer': {
-          const st = next();
+          const rt = next();
           const duration = parseOptionalDuration();
-          const post = parsePostfixes('spacer');
-          const endSpan = post.endSpan ?? duration?.span ?? st.span;
-          out.push({
-            kind: 'spacer',
-            duration,
-            dynamics: post.dynamics.length > 0 ? post.dynamics : undefined,
-            hairpins: post.hairpins.length > 0 ? post.hairpins : undefined,
-            pedals: post.pedals.length > 0 ? post.pedals : undefined,
-            span: mergeSpan(st.span, endSpan),
-          });
+          const post = parsePostfixes(t.type);
+          const endSpan = post.endSpan ?? duration?.span ?? rt.span;
+          out.push(
+            t.type === 'rest'
+              ? { kind: 'rest', duration, ...pickRestMarks(post), span: mergeSpan(rt.span, endSpan) }
+              : {
+                  kind: 'spacer',
+                  duration,
+                  dynamics: nonEmpty(post.dynamics),
+                  hairpins: nonEmpty(post.hairpins),
+                  pedals: nonEmpty(post.pedals),
+                  span: mergeSpan(rt.span, endSpan),
+                }
+          );
           break;
         }
         case 'ldangle': {
           const open = next();
-          nestingDepth += 1;
-          try {
-            if (nestingDepth > MAX_NESTING_DEPTH) {
-              err('PARSE_MAX_NESTING_DEPTH', `Nesting > ${MAX_NESTING_DEPTH}`, open.span);
-              skipBalancedPolyphony(open.span);
-              break;
-            }
-            const voices: AstStatement[][] = [];
+          const voices: AstStatement[][] = [];
+          const { endSpan, depthExceeded } = parsePolyBlock(open, 'Unclosed "<<"', () => {
             while (peek().type !== 'eof' && peek().type !== 'rdangle') {
               if (peek().type === 'lbrace') {
                 voices.push(parseBlock(open.span).body);
               } else {
-                const branch = parseStatementList(stopAtRBrace, true);
-                voices.push(branch);
-                if (peek().type !== 'doubleBackslash' && peek().type !== 'rdangle') {
-                  break;
-                }
+                voices.push(parseStatementList(stopAtRBrace, true));
+                if (peek().type !== 'doubleBackslash' && peek().type !== 'rdangle') break;
               }
-              if (peek().type === 'doubleBackslash') {
-                next();
-              } else if (peek().type !== 'rdangle') {
-                break;
-              }
+              if (peek().type === 'doubleBackslash') next();
+              else if (peek().type !== 'rdangle') break;
             }
-            let endSpan = open.span;
-            if (peek().type === 'rdangle') {
-              endSpan = next().span;
-            } else {
-              err('PARSE_UNCLOSED_POLYPHONY', 'Unclosed "<<"', open.span);
-              endSpan = peek().span;
-            }
-            out.push({
-              kind: 'polyphony',
-              voices,
-              span: mergeSpan(open.span, endSpan),
-            });
-          } finally {
-            nestingDepth -= 1;
+          });
+          if (!depthExceeded) {
+            out.push({ kind: 'polyphony', voices, span: mergeSpan(open.span, endSpan) });
           }
           break;
         }
         case 'langle':
           parseChord(out);
           break;
-        case 'lbracket': {
-          const lb = next();
-          out.push({ kind: 'beamOpen', span: lb.span });
-          break;
-        }
+        case 'lbracket':
         case 'rbracket': {
-          const rb = next();
-          out.push({ kind: 'beamClose', span: rb.span });
+          const bt = next();
+          out.push({ kind: bt.type === 'lbracket' ? 'beamOpen' : 'beamClose', span: bt.span });
           break;
         }
         case 'rbrace': {

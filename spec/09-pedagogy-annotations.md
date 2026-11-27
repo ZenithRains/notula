@@ -116,6 +116,28 @@ export interface TextBox {
 - **可测不变量（Invariants）**：
   - `buildRomanNumeralItems("V^6_5/V", ...)` 与 `buildFiguredBassStack(["6", "4", "3"], ...)` 中任意相邻数字层满足 `upperRow.minY - lowerRow.maxY >= 0.18 - 1e-6 sp`，且 `/V` 左侧边界 `>= stackMaxX + 0.08 - 1e-6 sp`。
 
+### `DEG-01` 音级标号与上尖括号（Scale-Degree Labels with Carets）`[STANDARD]`
+- **出处**：乐理音级记谱惯例（$\hat{1}$–$\hat{7}$）及 `spec/smufl-mvp-metrics.json`（`figbass1`..`figbass7`、`figbassSharp`、`figbassFlat`、`figbassNatural`）。
+- **DSL 文法与 AST（`ScaleDegreeAst`）**：
+  - 支持后置写法：`^\deg "3"`、`^\deg "#4"`、`_\deg "b6"`、`_\deg "n7"` 以及裸 `\deg "3"`（默认 `placement: 'above'`）；仅允许附着于 `note` 与 `chord`。
+  - 参数须为匹配 `/^([#bn])?([1-7])$/`（忽略首尾空白）的字符串字面量，否则发出错误 `PARSE_INVALID_DEGREE`；置于 `rest` / `spacer` 触发 `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX`；孤立 `\deg` 触发 `PARSE_ORPHAN_POSTFIX`。
+  - 与传统指法 `^3` / `_3` 及分析字符串 `^"^1"` 完全正交、互不干扰。
+- **IR 契约（`ScaleDegreeIR`）**：
+  - `AnnotationIR.scaleDegrees?: readonly ScaleDegreeIR[]` 仅作用于布局标注层，对音频/MIDI 时间轴零影响；出现在 `\grace` / `\acciaccatura` 内部时发出 `IR_UNSUPPORTED_GRACE_MARK` 警告并忽略。
+- **纯 `sp` 几何构造（`buildScaleDegreeLocalItems`）**：
+  - 若含升降还原前缀，依次生成 `figbassSharp` / `figbassFlat` / `figbassNatural`（`role: 'figbass'`）并保留 `0.06 * scale` 横向净距后接 `figbass1`..`figbass7`；
+  - 数字正上方生成 6 顶点闭合对称上尖括号 `PolygonShape`（`role: 'degreeCaret'`，继承事件 `color` / `highlightTag`）：
+    - `cx = (digit.bbox.minX + digit.bbox.maxX) / 2`、`y0 = digit.bbox.maxY + 0.14 * scale`；
+    - `halfW = max(0.32 * scale, (digit.bbox.maxX - digit.bbox.minX) * 0.56)`、`chevronH = 0.34 * scale`、`strokeT = 0.11 * scale`；
+    - 顶点：`[(cx - halfW, y0 + strokeT), (cx, y0 + chevronH + strokeT), (cx + halfW, y0 + strokeT), (cx + halfW, y0), (cx, y0 + chevronH), (cx - halfW, y0)]`。
+  - `pushShiftedItems` 通过 `getItemBBox(moved)` 合并多边形真实包围盒，保证 `belowLabelLocal` 与跨列水平 Rod 完整包含尖括号。
+- **上下方排布**：
+  - **上方（`placement: 'above'`）**：以 `scale = 1.0` 将 `digitCenterX` 居中对齐音符列中心 `headCenterX`（受 `minXBound` 夹紧），在 `layoutTextAnnotations` 中纳入 `aboveItems` 並避让柱墨迹、指法及横向重叠上方标注（`aboveGap` / `aboveStaggerGap`）。
+  - **下方（`placement: 'below'`）**：在 `buildBelowAnnotationLocalItems` 中以 `digitCenterX` 居中对齐，接续堆叠在同列下方罗马数字标签之后并纳入统一系统级和声基线与水平 Rod。
+- **可测不变量（Invariants）**：
+  - 尖括号顶点中心 `points[1].x` / `points[4].x` 与 `digitCenterX` 误差 `< 0.001 sp`，左右严格对称，底缘严格高于数字墨迹（`y0 - digit.bbox.maxY === 0.14 * scale > 0`），且在上下方均不与音符、指法、罗马数字或相邻上方标签重叠。
+  - Standalone SVG 导出包含 `<polygon class="notula-degreeCaret"` 与 `figbass*` `<path>`。
+
 ### 黄金测试乐句（Golden Test Snippets）
 ```lilypond
 % 1. 导音高亮 + 罗马数字和声分析 + 经过音标签

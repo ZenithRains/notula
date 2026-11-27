@@ -437,3 +437,15 @@ Cycle 18 聚焦零依赖预打包 Obsidian 社区发布插件（`EXT-01`），�
    - 围栏 `notula` 块输出 `.notula-obsidian-block.notula-block[data-notula-rendered="1"]`（`standalone: true`、`color: 'currentColor'`、`0.5 sp` 量化 `ResizeObserver` 重排与按需惰性创建的 `NotulaPlayer` + `attachPlaybackHighlight` 工具栏），行内后处理器跳过已渲染块并委托 `renderNotulaInElement` 渲染 `notula:` / `notula-compact:`，并在 `ctx.addChild` 与 `override onunload()` 中完成双路幂等清理。
 2. **Vite 虚拟入口单文件 CJS 发行包与冒烟校验（`scripts/build-obsidian.mjs`、`tests/dist-smoke.test.ts`）**：
    - 复用既有 `devDependencies`（`vite` + `esbuild`）将 `\0virtual:notula-obsidian-entry` 编译为自包含 `dist-obsidian/main.js`（仅 `external: ['obsidian']`）及配套 `manifest.json`（`id: "notula-scores"`, `minAppVersion: "1.4.0"`）与深色模式自适应 `styles.css`，通过 `"build:obsidian"` 独立输出至 `.gitignore` 忽略目录并在 `tests/dist-smoke.test.ts` 中通过 `new Function` 运行期冒烟验证。
+
+---
+
+## 26. Cycle 19 收敛不变量
+
+Cycle 19 聚焦音乐理论音级标号上尖括号（`DEG-01`）与短倚音自动附着圆滑线（`GRC-04`），复用既有 Bravura 1.482 数字低音字形与变宽双贝塞尔曲线实现零新增字体资产的高密度交付，核心闭环不变量如下：
+
+1. **音级标号 DSL/IR、纯 `sp` 山形几何与行内无缝对齐（`DEG-01`、`EMB-04`）**：
+   - `parsePostfixes` 在音符与和弦后缀支持 `^\deg "3"` / `^\deg "#4"` / `_\deg "b6"` / `_\deg "n7"` 及默认上方 `\deg "3"`，严格正则校验 `/^([#bn])?([1-7])$/`（非法发 `PARSE_INVALID_DEGREE`，置于 `rest`/`spacer` 发 `PARSE_REST_POSTFIX`/`PARSE_SPACER_POSTFIX`），同时 100% 保持既有 `^3` 指法与 `^"^1"` 普通文本兼容。
+   - `buildScaleDegreeLocalItems` 复用已提取的 `figbass1`..`figbass7` 与 `figbassSharp`/`figbassFlat`/`figbassNatural` 字形并在数字正上方构造六点对称填充向上的 `PolygonShape`（`role: 'degreeCaret'`），`pushShiftedItems` 通过 `getItemBBox` 计入多边形包络，上/下方摆放分别接入 `aboveItems` 防重重叠层与 `belowLabelLocal` 全局和声基线；`src/micro/micro.ts` 同步升级 `tokenizeMicro` 有界花括号参数扫描 `\deg{...}` / `\clef{...}` 并补全多边形路径与尺寸支持（`heightEm <= 1.45`）。
+2. **短倚音自动变宽圆滑线与清障隔离（`GRC-04`）**：
+   - `layoutGracePrefix` 仅为每个宿主前**最后一个** `\acciaccatura` 块首列最低符头写入 `ColumnLayout.acciaccaturaSlurSource`（普通 `\grace` 不生成，且不改变 `toHostGap`、`leftExtent` 与 `GRC-03` 斜线数量）；`layoutAcciaccaturaSlurs` 在系统级 `slurShapes` 阶段输出 `dir = -1` 变宽圆滑线并循环清障中间倚音、升降号、斜线及短语连音线，同时在 `polyphony.ts` 平移列时同步保持锚点对齐、且对 `buildPlaybackTimeline` 时序零影响。

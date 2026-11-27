@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PEDAGOGY_CONSTANTS } from '../src/layout/annotations.js';
+import { PEDAGOGY_CONSTANTS, getItemBBox } from '../src/layout/annotations.js';
 import {
   compile,
   compileMicro,
@@ -7,6 +7,7 @@ import {
   renderToString,
   type GlyphBox,
   type LineShape,
+  type PolygonShape,
   type TextBox,
 } from '../src/index.js';
 
@@ -268,5 +269,51 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
     expect(fermataItem!.bbox.maxX).toBeLessThan(fTextItem!.bbox.minX);
     expect(sharpItem!.bbox.maxX).toBeLessThan(mfItem!.bbox.minX);
     expect(mfItem!.bbox.maxX).toBeLessThan(caesuraItem!.bbox.minX);
+  });
+
+  it('Micro-Inline renders scale degrees \\deg{3}, \\deg{#4}, \\deg{b6} with degreeCaret polygons within 1.2..1.45 em', () => {
+    for (const expr of ['\\deg{3}', '\\deg{#4}', '\\deg{b6}', '\\deg "n7"']) {
+      const fontRes = compileMicro(expr);
+      const pathRes = compileMicro(expr, { standalone: true });
+      expect(fontRes.heightEm).toBeGreaterThanOrEqual(1.2);
+      expect(fontRes.heightEm).toBeLessThanOrEqual(1.45);
+      expect(pathRes.heightEm).toBeGreaterThanOrEqual(1.2);
+      expect(pathRes.heightEm).toBeLessThanOrEqual(1.45);
+
+      const figs = fontRes.tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'figbass',
+      );
+      const digit = figs[figs.length - 1]!;
+      const caret = fontRes.tree.items.find(
+        (i): i is PolygonShape => i.kind === 'polygon' && i.role === 'degreeCaret',
+      )!;
+      expect(caret).toBeDefined();
+
+      const digitCenter = (digit.bbox.minX + digit.bbox.maxX) / 2;
+      expect(Math.abs(caret.points[1]!.x - digitCenter)).toBeLessThan(0.001);
+      expect(getItemBBox(caret).minY).toBeGreaterThan(digit.bbox.maxY);
+
+      expect(fontRes.svg).toContain('<polygon class="notula-degreeCaret"');
+      expect(pathRes.svg).toContain('<polygon class="notula-degreeCaret"');
+      expect(pathRes.svg).toContain('<path ');
+    }
+
+    // Invalid arg falls back to microText cleanly
+    const badDeg = compileMicro('\\deg{9}');
+    expect(badDeg.heightEm).toBeGreaterThanOrEqual(1.2);
+    expect(badDeg.heightEm).toBeLessThanOrEqual(1.45);
+    expect(badDeg.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === '\\deg 9')).toBe(true);
+
+    // Brace args also work with other ARG_COMMANDS in sequence
+    const seq = compileMicro('\\rn{V^6_5/V} \\deg{#4}');
+    expect(seq.heightEm).toBeLessThanOrEqual(1.45);
+    expect(seq.tree.items.some((i): i is PolygonShape => i.kind === 'polygon' && i.role === 'degreeCaret')).toBe(true);
+
+    // Unterminated brace/quote arguments must fall back to literal text, never render a caret
+    for (const unclosed of ['\\deg{3', '\\deg "3']) {
+      const res = compileMicro(unclosed);
+      expect(res.tree.items.some((i) => i.role === 'degreeCaret')).toBe(false);
+      expect(res.tree.items.some((i): i is TextBox => i.kind === 'text')).toBe(true);
+    }
   });
 });

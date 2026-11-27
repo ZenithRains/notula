@@ -82,7 +82,7 @@ export interface LineShape {
 export interface PolygonShape {
   readonly kind: 'polygon';
   readonly points: readonly Point[];
-  readonly role: 'beam';
+  readonly role: 'beam' | 'degreeCaret';
   readonly color?: string;
   readonly highlightTag?: string;
 }
@@ -232,6 +232,13 @@ export interface ColumnLayout {
   readonly unBeamedStem: LineShape | null;
   readonly unBeamedFlag: GlyphBox | null;
   readonly graceItems: readonly LayoutItem[];
+  readonly acciaccaturaSlurSource?: {
+    readonly x: number;
+    readonly minY: number;
+    readonly maxY: number;
+    readonly color?: string;
+    readonly highlightTag?: string;
+  };
   readonly belowLabelLocal?: BelowLabelSpec | null;
   readonly dynamicLocal?: DynamicLocalSpec | null;
   readonly leftExtent: number;

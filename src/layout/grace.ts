@@ -2,16 +2,20 @@ import type { BaseDurationDen, ClefName } from '../dsl/ast.js';
 import type { GraceEventIR, PitchIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { layoutChordAccidentals } from './accidentals.js';
-import { resolveHighlightColor } from './annotations.js';
+import { collectObstacleBoxes, getItemBBox, resolveHighlightColor } from './annotations.js';
 import { BEAM_CONSTANTS, buildBeamSegmentsFromCounts } from './beaming.js';
 import { diatonicToStaffStep } from './staff.js';
 import { allocateChordDotSteps } from './stems-chords.js';
+import { buildVariableBezier, cubicPoint } from './ties-slurs.js';
 import {
   makeGlyphBox,
   shiftItemX,
+  type BezierCurveShape,
+  type ColumnLayout,
   type GlyphBox,
   type LayoutItem,
   type LineShape,
+  type Point,
   type PolygonShape,
   type PositionedHead,
 } from './types.js';
@@ -40,23 +44,11 @@ const FLAG_UP_FOR_DEN: Readonly<Partial<Record<BaseDurationDen, SmuflGlyphName>>
 };
 
 function itemHorizontalBounds(item: LayoutItem): { minX: number; maxX: number } {
-  if (item.kind === 'glyph') {
-    return { minX: item.bbox.minX, maxX: item.bbox.maxX };
-  }
   if (item.kind === 'line') {
     const padX = Math.abs(item.y2 - item.y1) > 1e-6 ? item.thickness / 2 : 0;
     return { minX: Math.min(item.x1, item.x2) - padX, maxX: Math.max(item.x1, item.x2) + padX };
   }
-  if (item.kind === 'polygon') {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    for (const pt of item.points) {
-      if (pt.x < minX) minX = pt.x;
-      if (pt.x > maxX) maxX = pt.x;
-    }
-    return { minX, maxX };
-  }
-  return { minX: 0, maxX: 0 };
+  return getItemBBox(item);
 }
 
 function expandBoundsX(
@@ -139,9 +131,18 @@ function buildScaledLedgers(
   return lines;
 }
 
+export interface AcciaccaturaSlurSource {
+  readonly x: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly color?: string;
+  readonly highlightTag?: string;
+}
+
 export interface GraceLayoutResult {
   readonly items: readonly LayoutItem[];
   readonly leftExtent: number;
+  readonly acciaccaturaSlurSource?: AcciaccaturaSlurSource;
 }
 
 export function layoutGracePrefix(
@@ -237,6 +238,7 @@ export function layoutGracePrefix(
     readonly rightExt: number;
     readonly sharedColor?: string;
     readonly sharedTag?: string;
+    readonly lowestHead?: GlyphBox;
   }
 
   const localCols: LocalGraceCol[] = graceEvents.map((ev, colIdx) => {
@@ -405,7 +407,18 @@ export function layoutGracePrefix(
       runByCol[colIdx] ? stemX + stemT / 2 : -Infinity
     );
 
-    return { ev, items: colItems, stemX, minY, maxY, leftExt, rightExt, sharedColor, sharedTag };
+    return {
+      ev,
+      items: colItems,
+      stemX,
+      minY,
+      maxY,
+      leftExt,
+      rightExt,
+      sharedColor,
+      sharedTag,
+      lowestHead: heads[0]?.glyph,
+    };
   });
 
   // Position local grace columns relative to grace origin 0
@@ -516,5 +529,176 @@ export function layoutGracePrefix(
     minLeft = Math.min(minLeft, itemHorizontalBounds(shifted).minX);
   }
 
-  return { items, leftExtent: minLeft };
+  // GRC-04: Locate final acciaccatura block's first grace column for automatic slur anchoring
+  let lastAccIdx = -1;
+  for (let i = graceEvents.length - 1; i >= 0; i--) {
+    if (graceEvents[i]!.acciaccatura) {
+      lastAccIdx = i;
+      break;
+    }
+  }
+  let acciaccaturaSlurSource: AcciaccaturaSlurSource | undefined;
+  if (lastAccIdx >= 0) {
+    const lastEv = graceEvents[lastAccIdx]!;
+    const targetBlockId = lastEv.graceBlockId;
+    let firstIdx = lastAccIdx;
+    while (firstIdx > 0) {
+      const prev = graceEvents[firstIdx - 1]!;
+      if (!prev.acciaccatura) break;
+      if (targetBlockId !== undefined || prev.graceBlockId !== undefined) {
+        if (prev.graceBlockId !== targetBlockId) break;
+      } else if (prev.graceBeamGroup !== lastEv.graceBeamGroup) {
+        break;
+      }
+      firstIdx -= 1;
+    }
+    const firstCol = localCols[firstIdx]!;
+    if (firstCol.lowestHead) {
+      const gx = xs[firstIdx]! + shiftToHost;
+      const minX = firstCol.lowestHead.bbox.minX + gx;
+      const maxX = firstCol.lowestHead.bbox.maxX + gx;
+      acciaccaturaSlurSource = {
+        x: (minX + maxX) / 2,
+        minY: firstCol.lowestHead.bbox.minY,
+        maxY: firstCol.lowestHead.bbox.maxY,
+        color: firstCol.sharedColor,
+        highlightTag: firstCol.sharedTag,
+      };
+    }
+  }
+
+  return {
+    items,
+    leftExtent: minLeft,
+    ...(acciaccaturaSlurSource ? { acciaccaturaSlurSource } : {}),
+  };
+}
+
+/**
+ * GRC-04: Automatic grace-to-host slurs for \acciaccatura blocks (curved below, dir = -1).
+ */
+export function layoutAcciaccaturaSlurs(
+  staffCols: ReadonlyArray<{ readonly col: ColumnLayout; readonly x: number }>,
+  existingItems: readonly LayoutItem[],
+  metrics: SmuflMetrics
+): BezierCurveShape[] {
+  const candidates = staffCols.filter((c) => c.col.acciaccaturaSlurSource && c.col.heads.length > 0);
+  if (candidates.length === 0) return [];
+
+  const endT = metrics.engravingDefaults.slurEndpointThickness * 0.85;
+  const midT = metrics.engravingDefaults.slurMidpointThickness * 0.85;
+  const endHalfT = endT / 2;
+  const ctrlHalfT = (midT - 0.25 * endT) / 1.5;
+  const pad = 0.15;
+  const inRange = (v: number, lo: number, hi: number): boolean => v >= lo && v <= hi;
+
+  const shapes: BezierCurveShape[] = [];
+  for (const { col, x } of candidates) {
+    const src = col.acciaccaturaSlurSource!;
+    const hostHead = col.heads[0]!;
+    let p0: Point = { x: x + src.x, y: src.minY - 0.22 };
+    const p3X =
+      x +
+      (col.stemDir === 'down'
+        ? hostHead.glyph.bbox.minX + 0.12
+        : (hostHead.glyph.bbox.minX + hostHead.glyph.bbox.maxX) / 2 - 0.10);
+    if (p3X - p0.x < 0.25) continue;
+    let p3: Point = { x: p3X, y: hostHead.glyph.bbox.minY - 0.25 };
+
+    const initSpan = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+    if (!Number.isFinite(initSpan) || initSpan <= 1e-4) continue;
+
+    let lift = (4 / 3) * Math.max(0.45, Math.min(1.15, 0.35 + 0.14 * initSpan));
+    const makeCtrls = (a: Point, b: Point, l: number): [Point, Point, number, number, number] => {
+      const vx = b.x - a.x;
+      const vy = b.y - a.y;
+      const sp = Math.hypot(vx, vy);
+      const nx = vy / sp;
+      const ny = -vx / sp;
+      return [
+        { x: a.x + vx * 0.28 + nx * l, y: a.y + vy * 0.28 + ny * l },
+        { x: a.x + vx * 0.72 + nx * l, y: a.y + vy * 0.72 + ny * l },
+        nx,
+        ny,
+        sp,
+      ];
+    };
+    let [p1, p2, nx, ny, span] = makeCtrls(p0, p3, lift);
+
+    const xLo = p0.x - 0.05;
+    const xHi = p3.x + 0.05;
+    const matchesOwnId = (it: { readonly sourceId?: string; readonly sourceIds?: readonly string[] }): boolean =>
+      it.sourceId === col.event.id || (it.sourceIds?.includes(col.event.id) ?? false);
+    const activeObs = collectObstacleBoxes(
+      existingItems.filter((item) => {
+        if (item.kind === 'line') {
+          if (item.role === 'staffLine' || item.role === 'barline') return false;
+          if (item.role === 'stem' && matchesOwnId(item)) return false;
+        } else if (item.kind === 'glyph' && item.role === 'notehead') {
+          if (item.scale >= 1) {
+            if (matchesOwnId(item)) return false;
+          } else if (
+            Math.abs((item.bbox.minX + item.bbox.maxX) / 2 - p0.x) < 0.05 &&
+            Math.abs(item.bbox.minY - src.minY) < 0.05
+          ) {
+            return false;
+          }
+        }
+        if (item.kind === 'bezierPath') return true;
+        const b = getItemBBox(item);
+        return b.maxX >= xLo && b.minX <= xHi;
+      })
+    ).filter((obs) => obs.maxX >= xLo && obs.minX <= xHi);
+
+    if (activeObs.length > 0) {
+      const steps = Math.max(48, Math.ceil(span * 24));
+      for (let iter = 0; iter < 12; iter++) {
+        let maxDeficit = 0;
+        let leftDeficit = 0;
+        let rightDeficit = 0;
+        let midDeficit = 0;
+        const nyScale = Math.max(0.35, -ny);
+        for (let s = 1; s < steps; s++) {
+          const t = s / steps;
+          const u = 1 - t;
+          const pt = cubicPoint(p0, p1, p2, p3, t);
+          const halfT = endHalfT * (u * u * u + t * t * t) + ctrlHalfT * (3 * u * t);
+          const innerX = pt.x - nx * halfT;
+          if (!inRange(pt.x, xLo, xHi) && !inRange(innerX, xLo, xHi)) continue;
+          const upperY = pt.y - ny * halfT;
+          const lowerY = pt.y + ny * halfT;
+          for (const obs of activeObs) {
+            if (!inRange(pt.x, obs.minX - 0.05, obs.maxX + 0.05) && !inRange(innerX, obs.minX - 0.05, obs.maxX + 0.05)) {
+              continue;
+            }
+            if (obs.maxY >= lowerY - pad && obs.minY < upperY + pad) {
+              const deficit = upperY + pad - obs.minY;
+              if (deficit > 0) {
+                if (deficit > maxDeficit) maxDeficit = deficit;
+                if (t <= 0.22 && deficit > leftDeficit) leftDeficit = deficit;
+                if (t >= 0.78 && deficit > rightDeficit) rightDeficit = deficit;
+                if (t > 0.12 && t < 0.88 && deficit > midDeficit) midDeficit = deficit;
+              }
+            }
+          }
+        }
+        if (maxDeficit <= 0.004) break;
+        if (leftDeficit > 0) p0 = { x: p0.x, y: p0.y - leftDeficit * 0.85 };
+        if (rightDeficit > 0) p3 = { x: p3.x, y: p3.y - rightDeficit * 0.85 };
+        if (midDeficit > 0) {
+          lift += (midDeficit * 1.35) / nyScale;
+        } else if (leftDeficit === 0 && rightDeficit === 0) {
+          lift += maxDeficit;
+        }
+        [p1, p2, nx, ny, span] = makeCtrls(p0, p3, lift);
+      }
+    }
+
+    const curve = buildVariableBezier(p0, p1, p2, p3, -1, endT, midT);
+    if (curve) {
+      shapes.push({ ...curve, role: 'slur', color: src.color, highlightTag: src.highlightTag });
+    }
+  }
+
+  return shapes;
 }

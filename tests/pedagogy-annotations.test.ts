@@ -3,6 +3,7 @@ import {
   BRAVURA_METRICS,
   DEFAULT_PALETTE,
   compile,
+  renderToString,
   resolveHighlightColor,
   type BBox,
   type BezierCurveShape,
@@ -15,6 +16,8 @@ import {
   PEDAGOGY_CONSTANTS,
   buildFiguredBassStack,
   buildRomanNumeralItems,
+  buildScaleDegreeLocalItems,
+  getItemBBox,
 } from '../src/layout/annotations.js';
 
 function bboxesOverlap(a: BBox, b: BBox, tol = 1e-4): boolean {
@@ -281,5 +284,89 @@ describe('Pedagogy highlights, annotations, and fingerings (Phase 2)', () => {
     ];
     const lowerGroupMaxY = Math.max(...lowerGroupItems.map((i) => i.bbox.maxY));
     expect(topRowTexts.bbox.minY - lowerGroupMaxY).toBeGreaterThanOrEqual(0.35 - 1e-6);
+  });
+
+  it('builds symmetric centered scale-degree carets with positive gap and lays them out cleanly above and below staff (DEG-01)', () => {
+    for (const degSpec of [
+      { degree: 3 as const, placement: 'above' as const },
+      { degree: 4 as const, accidental: '#' as const, placement: 'above' as const },
+      { degree: 6 as const, accidental: 'b' as const, placement: 'below' as const },
+      { degree: 7 as const, accidental: 'n' as const, placement: 'below' as const },
+    ]) {
+      const built = buildScaleDegreeLocalItems(degSpec, 1.0, BRAVURA_METRICS);
+      const glyphs = built.items.filter((i): i is GlyphBox => i.kind === 'glyph');
+      const digit = glyphs[glyphs.length - 1]!;
+      const caret = built.items.find(
+        (i): i is PolygonShape => i.kind === 'polygon' && i.role === 'degreeCaret'
+      )!;
+      expect(caret).toBeDefined();
+      expect(caret.points).toHaveLength(6);
+
+      const digitCenter = (digit.bbox.minX + digit.bbox.maxX) / 2;
+      expect(Math.abs(digitCenter - built.digitCenterX)).toBeLessThan(0.001);
+      expect(Math.abs(caret.points[1]!.x - built.digitCenterX)).toBeLessThan(0.001);
+      expect(Math.abs(caret.points[4]!.x - built.digitCenterX)).toBeLessThan(0.001);
+      expect(Math.abs((caret.points[0]!.x + caret.points[2]!.x) / 2 - built.digitCenterX)).toBeLessThan(0.001);
+      expect(Math.abs((caret.points[3]!.x + caret.points[5]!.x) / 2 - built.digitCenterX)).toBeLessThan(0.001);
+      expect(caret.points[0]!.y).toBeCloseTo(caret.points[2]!.y, 6);
+      expect(caret.points[3]!.y).toBeCloseTo(caret.points[5]!.y, 6);
+      expect(caret.points[3]!.y - digit.bbox.maxY).toBeCloseTo(0.14, 6);
+    }
+
+    const dsl =
+      '\\clef treble \\time 4/4 c\'4@leading^\\deg "3"^"PT" d\'4-2\\deg "#4" e\'4_"I"_\\deg "b6" f\'4_\\deg "n7" |.';
+    const compiled = compile(dsl, { mode: 'display' });
+    expect(compiled.diagnostics).toHaveLength(0);
+
+    const carets = compiled.layout.items.filter(
+      (i): i is PolygonShape => i.kind === 'polygon' && i.role === 'degreeCaret'
+    );
+    const figGlyphs = compiled.layout.items.filter(
+      (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'figbass'
+    );
+    expect(carets).toHaveLength(4);
+    expect(figGlyphs.length).toBeGreaterThanOrEqual(7); // 4 digits + 3 accidentals (#, b, n)
+
+    // Highlight color inherited on first note's degree caret and figbass glyphs
+    const leftCaret = [...carets].sort((a, b) => getItemBBox(a).minX - getItemBBox(b).minX)[0]!;
+    expect(leftCaret.color).toBe(DEFAULT_PALETTE.leading);
+    expect(leftCaret.highlightTag).toBe('leading');
+
+    // Above carets stay strictly above staff & fingerings and do not collide with above text labels
+    const aboveText = compiled.layout.items.find(
+      (i): i is TextBox => i.kind === 'text' && i.role === 'analysisAbove'
+    )!;
+    const aboveCarets = carets.filter((c) => getItemBBox(c).minY > 2.0);
+    const belowCarets = carets.filter((c) => getItemBBox(c).maxY < -2.0);
+    expect(aboveCarets).toHaveLength(2);
+    expect(belowCarets).toHaveLength(2);
+    for (const c of aboveCarets) {
+      expect(bboxesOverlap(getItemBBox(c), aboveText.bbox)).toBe(false);
+    }
+
+    // Below degree on e'4 stacks below Roman numeral "I" without overlap
+    const romanI = compiled.layout.items.find(
+      (i): i is TextBox => i.kind === 'text' && i.role === 'romanRoot' && i.text === 'I'
+    )!;
+    const belowE4Caret = [...belowCarets].sort((a, b) => getItemBBox(a).minX - getItemBBox(b).minX)[0]!;
+    expect(romanI.bbox.minY - getItemBBox(belowE4Caret).maxY).toBeGreaterThanOrEqual(0.35 - 1e-6);
+
+    // Standalone SVG contains degreeCaret polygon + figbass paths
+    const standaloneSvg = renderToString(dsl, { standalone: true });
+    expect(standaloneSvg).toContain('<polygon class="notula-degreeCaret"');
+    expect(standaloneSvg).toContain('<path ');
+    expect(standaloneSvg).toContain('notula-figbass');
+
+    // Polyphonic below-staff scale degrees stagger cleanly below overlapping Roman numerals
+    const polyBelow = compile('<< { c\'1_\\deg "#4" } \\\\ { c\'1_"V" } >>');
+    const polyRoman = polyBelow.layout.items.find(
+      (i): i is TextBox => i.kind === 'text' && i.role === 'romanRoot' && i.text === 'V'
+    )!;
+    const polyCaret = polyBelow.layout.items.find(
+      (i): i is PolygonShape => i.kind === 'polygon' && i.role === 'degreeCaret'
+    )!;
+    expect(polyRoman).toBeDefined();
+    expect(polyCaret).toBeDefined();
+    expect(bboxesOverlap(polyRoman.bbox, getItemBBox(polyCaret))).toBe(false);
   });
 });

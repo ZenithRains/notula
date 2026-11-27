@@ -88,6 +88,20 @@
     2. **单音未成杠二分/四分/16/32 分短倚音**：由于二分/四分无符尾且 `flag16thUp`/`flag32ndUp` 无 `graceNoteSlash` 锚点，以该音符符干中上部 `(stemX, stemEndY - 0.55 * graceScale)` 为中心，绘制从 `(-0.65, -0.55)` 到 `(+0.75, +0.55)`（单位 `sp`，乘以 `graceScale`）穿过符干的固定对角斜线（携带 `sourceId: ev.id`）。
     3. **成杠短倚音段（`len >= 2`）**：在首音符干与主符杠交点处绘制固定对角斜线（从 `(x0 - 0.5 * sc, topY0 - 1.1 * sc)` 至 `(x0 + 0.9 * sc, topY0 + 0.35 * sc)`，`[VERIFY-BOOK]`），不附带单一 `sourceId`。
 
+### `GRC-04` 短倚音自动附着圆滑线（Acciaccatura Slurs）`[STANDARD]`
+- **出处**：Gould *Behind Bars* p. 127–131（短倚音至宿主音的规范弧线连接）、本仓库 `TIE-04` 变宽双贝塞尔模型。
+- **定义**：
+  - **触发条件与归属**：仅由 `\acciaccatura { ... }`（`acciaccatura === true`）自动触发；普通 `\grace { ... }`（`acciaccatura === false`）**绝不**生成自动短倚音圆滑线。当宿主音符前挂载多组连续倚音时，取**最后一个** `acciaccatura === true` 块（按 `graceBlockId` / `graceBeamGroup` 分组）的**首列**最低符头作为起点锚定源（`ColumnLayout.acciaccaturaSlurSource`）。
+  - **端点与朝向（`dir = -1`）**：
+    - 起点 `p0`：`p0.x = colX + src.x`（首短倚音最低符头水平中心），`p0.y = src.minY - 0.22`（位于符头下方，与统一朝上的倚音符干相反）；
+    - 终点 `p3`：`hostHead = col.heads[0]`（宿主最低符头）；当宿主符干朝下（`stemDir === 'down'`）时 `p3.x = colX + hostHead.glyph.bbox.minX + 0.12`（止于下行符干左侧），否则 `p3.x = colX + (hostHead.glyph.bbox.minX + hostHead.glyph.bbox.maxX) / 2 - 0.10`；`p3.y = hostHead.glyph.bbox.minY - 0.25`（要求 `p3.x - p0.x >= 0.25 sp`）。
+  - **双贝塞尔与中间避障**：
+    - 弦向量 `(vx, vy) = p3 - p0`、跨度 `span = hypot(vx, vy)`，`dir = -1` 外法线 `(nx, ny) = (vy / span, -vx / span)`。初始控制点 `p1`、`p2` 沿弦 `t = 0.28` 与 `t = 0.72` 处向外法线偏移 `lift = (4/3) * clamp(0.35 + 0.14 * span, 0.45, 1.15)`，天然满足单调投影 `0 <= s1 < s2 <= span`。
+    - 收集同系统内已有图元障碍物（忽略 `staffLine` 与 `barline`，保留音符头、倚音头、临时记号、加线、符干、符杠、斜线、连音符、延音线与短语圆滑线细分段），豁免起止锚定符头及宿主符干；若 `[p0.x + 0.08, p3.x - 0.08]` 区间内存在中间障碍穿透曲线（含半线宽 + `0.15 sp` 净空），沿 `dir = -1` 法向递增 `lift`（最多 4 轮）以绕行避让，同时保持单调弦投影。
+    - 线宽按 `metrics.engravingDefaults.slurEndpointThickness * 0.85` 与 `slurMidpointThickness * 0.85` 生成 `BezierCurveShape`（`role: 'slur'`，继承首短倚音的 `color` / `highlightTag`），在 `Stage B` 外置奏法与系统垂直包络计算前并入 `slurShapes`。
+  - **多声部与试听零侵入**：复调同音合并或列局部水平平移（`shiftColumnLocalX`）同步平移 `acciaccaturaSlurSource.x`；`GRC-04` 绝不改变既有倚音 `toHostGap = 0.45 sp`、`leftExtent`、`GRC-03` 斜线数量或 `buildPlaybackTimeline` 音频时值。
+- **可测不变量**：单音与成杠 `\acciaccatura` 均在宿主同系统内输出 1 条 `dir = -1` 变宽圆滑线且计入系统 `minY` 包络；普通 `\grace` 输出 0 条；曲线控制点保持弦轴严格单调不自交并清障宿主升降号与中间低位倚音；Preset 8 较短语圆滑线多 `+1` 条（共 2 条）、Preset 16 增加 `+2` 条（共 2 条）。
+
 ---
 
 ## 4. 反复小节线（Repeat Barlines）

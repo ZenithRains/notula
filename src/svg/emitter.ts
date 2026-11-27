@@ -3,7 +3,7 @@ import {
   type GlyphPathMap,
 } from '../metrics/bravura-glyph-paths.js';
 import { BRAVURA_METRICS, type SmuflMetrics } from '../metrics/bravura-metrics.js';
-import type { LayoutTree, Point } from '../layout/types.js';
+import type { GlyphBox, LayoutTree, LineShape, Point, PolygonShape, TextBox } from '../layout/types.js';
 
 export interface SvgEmitOptions {
   readonly pxPerSp?: number;
@@ -137,13 +137,12 @@ export function svgNodeToHast(node: SvgElementNode): HastElementNode {
   const properties: Record<string, HastPropertyValue> = {};
   for (const [k, rawV] of Object.entries(node.attrs)) {
     const v = sanitizeXmlChars(rawV);
+    const propName = Object.hasOwn(SVG_ATTR_TO_HAST, k) ? SVG_ATTR_TO_HAST[k]! : k;
     if (k === 'class') {
       properties.className = v.trim().split(/\s+/).filter(Boolean);
     } else if (SVG_SPACE_SEPARATED_PROPS.has(k)) {
-      const propName = Object.hasOwn(SVG_ATTR_TO_HAST, k) ? SVG_ATTR_TO_HAST[k]! : k;
       properties[propName] = v.trim().split(/[\s,]+/).filter(Boolean);
     } else {
-      const propName = Object.hasOwn(SVG_ATTR_TO_HAST, k) ? SVG_ATTR_TO_HAST[k]! : k;
       properties[propName] = v;
     }
   }
@@ -184,6 +183,116 @@ function applyEventIdAttr(
   if (joined) {
     attrs['data-event-id'] = joined;
   }
+}
+
+export function buildSvgGlyphNode(
+  item: GlyphBox,
+  gx: number,
+  gy: number,
+  pxPerSp: number,
+  standalone: boolean,
+  metrics: SmuflMetrics,
+  pathMap: GlyphPathMap,
+  includeEventId = false
+): SvgElementNode {
+  const roleClass = item.role === 'breathMark' ? 'notula-breath-mark' : `notula-${item.role}`;
+  const attrs: Record<string, string> = {
+    class: `notula-glyph ${roleClass}`,
+    'data-glyph': item.glyphName,
+  };
+  let children: readonly string[] = [];
+  if (standalone) {
+    const dRaw = Object.hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
+    const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
+    attrs.transform =
+      item.rotateDeg !== undefined
+        ? `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) rotate(${item.rotateDeg}) scale(${fmtSvgNumber(s)})`
+        : `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`;
+    attrs.d = typeof dRaw === 'string' ? dRaw : '';
+  } else {
+    if (item.rotateDeg !== undefined) {
+      attrs.x = '0';
+      attrs.y = '0';
+      attrs.transform = `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) rotate(${item.rotateDeg})`;
+    } else {
+      attrs.x = fmtSvgNumber(gx);
+      attrs.y = fmtSvgNumber(gy);
+    }
+    attrs['font-family'] = 'Bravura, serif';
+    attrs['font-size'] = fmtSvgNumber(4 * item.scale * pxPerSp);
+    const glyphMetric = Object.hasOwn(metrics.glyphs, item.glyphName)
+      ? metrics.glyphs[item.glyphName]
+      : BRAVURA_METRICS.glyphs[item.glyphName];
+    children = [glyphMetric.unicode];
+  }
+  applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+  if (includeEventId) applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+  return { tagName: standalone ? 'path' : 'text', attrs, children };
+}
+
+export function buildSvgPolygonNode(
+  item: PolygonShape,
+  toSvgX: (x: number) => number,
+  toSvgY: (y: number) => number
+): SvgElementNode {
+  const attrs: Record<string, string> = {
+    class: `notula-${item.role}`,
+    points: item.points
+      .map((pt) => `${fmtSvgNumber(toSvgX(pt.x))},${fmtSvgNumber(toSvgY(pt.y))}`)
+      .join(' '),
+  };
+  applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+  return { tagName: 'polygon', attrs, children: [] };
+}
+
+export function buildSvgRectLineNode(
+  item: LineShape,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  includeEventId = false
+): SvgElementNode {
+  const attrs: Record<string, string> = {
+    class: `notula-${item.role}`,
+    x: fmtSvgNumber(x),
+    y: fmtSvgNumber(y),
+    width: fmtSvgNumber(width),
+    height: fmtSvgNumber(height),
+  };
+  applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+  if (includeEventId) applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
+  return { tagName: 'rect', attrs, children: [] };
+}
+
+export function getTextFontFamily(standalone: boolean): string {
+  return standalone
+    ? "Georgia, 'Times New Roman', serif"
+    : "Academico, 'Century Schoolbook', Georgia, serif";
+}
+
+export function buildSvgTextNode(
+  item: TextBox,
+  x: number,
+  y: number,
+  pxPerSp: number,
+  textFontFamily: string,
+  includeAlignment = true
+): SvgElementNode {
+  const attrs: Record<string, string> = {
+    class: `notula-text notula-${item.role}`,
+    x: fmtSvgNumber(x),
+    y: fmtSvgNumber(y),
+    ...(includeAlignment
+      ? { 'text-anchor': item.align === 'center' ? 'middle' : item.align === 'end' ? 'end' : 'start' }
+      : {}),
+    'font-family': textFontFamily,
+    'font-size': fmtSvgNumber(item.fontSizeSp * pxPerSp),
+  };
+  if (item.italic) attrs['font-style'] = 'italic';
+  if (item.bold) attrs['font-weight'] = '700';
+  applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+  return { tagName: 'text', attrs, children: [item.text] };
 }
 
 function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElementNode {
@@ -230,9 +339,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
   const PLAYBACK_OWNED_GLYPH_ROLES = new Set(['notehead', 'flag', 'dot', 'accidental', 'tremolo']);
   const standalone = options.standalone ?? false;
   const pathMap = options.glyphPaths ?? BRAVURA_GLYPH_PATHS;
-  const textFontFamily = standalone
-    ? "Georgia, 'Times New Roman', serif"
-    : "Academico, 'Century Schoolbook', Georgia, serif";
+  const textFontFamily = getTextFontFamily(standalone);
 
   const lineNodes: SvgElementNode[] = [];
   const beamNodes: SvgElementNode[] = [];
@@ -252,16 +359,16 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
       const isHoriz = !hasDash && item.role !== 'hairpin' && Math.abs(y1 - y2) < 1e-6;
       const isVert = !hasDash && !isHoriz && item.role !== 'hairpin' && Math.abs(x1 - x2) < 1e-6;
       if (isHoriz || isVert) {
-        const attrs: Record<string, string> = {
-          class: `notula-${item.role}`,
-          x: fmtSvgNumber(isHoriz ? Math.min(x1, x2) : x1 - tPx / 2),
-          y: fmtSvgNumber(isHoriz ? y1 - tPx / 2 : Math.min(y1, y2)),
-          width: fmtSvgNumber(isHoriz ? Math.abs(x2 - x1) : tPx),
-          height: fmtSvgNumber(isHoriz ? tPx : Math.abs(y2 - y1)),
-        };
-        applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-        applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
-        lineNodes.push({ tagName: 'rect', attrs, children: [] });
+        lineNodes.push(
+          buildSvgRectLineNode(
+            item,
+            isHoriz ? Math.min(x1, x2) : x1 - tPx / 2,
+            isHoriz ? y1 - tPx / 2 : Math.min(y1, y2),
+            isHoriz ? Math.abs(x2 - x1) : tPx,
+            isHoriz ? tPx : Math.abs(y2 - y1),
+            true
+          )
+        );
       } else {
         const attrs: Record<string, string> = {
           class: `notula-${item.role}`,
@@ -281,12 +388,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
         lineNodes.push({ tagName: 'line', attrs, children: [] });
       }
     } else if (item.kind === 'polygon') {
-      const attrs: Record<string, string> = {
-        class: `notula-${item.role}`,
-        points: item.points.map(ptStr).join(' '),
-      };
-      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-      beamNodes.push({ tagName: 'polygon', attrs, children: [] });
+      beamNodes.push(buildSvgPolygonNode(item, toSvgX, toSvgY));
     } else if (item.kind === 'bezierPath') {
       const [o0, o1, o2, o3] = item.outer;
       const [i0, i1, i2, i3] = item.inner;
@@ -308,54 +410,22 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
       if (item.color) attrs.fill = item.color;
       braceNodes.push({ tagName: 'path', attrs, children: [] });
     } else if (item.kind === 'glyph') {
-      const gx = toSvgX(item.x);
-      const gy = toSvgY(item.y);
-      const roleClass = item.role === 'breathMark' ? 'notula-breath-mark' : `notula-${item.role}`;
-      const attrs: Record<string, string> = {
-        class: `notula-glyph ${roleClass}`,
-        'data-glyph': item.glyphName,
-      };
-      let children: readonly string[] = [];
-      if (standalone) {
-        const dRaw = Object.hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
-        const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
-        attrs.transform =
-          item.rotateDeg !== undefined
-            ? `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) rotate(${item.rotateDeg}) scale(${fmtSvgNumber(s)})`
-            : `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`;
-        attrs.d = typeof dRaw === 'string' ? dRaw : '';
-      } else {
-        if (item.rotateDeg !== undefined) {
-          attrs.x = '0';
-          attrs.y = '0';
-          attrs.transform = `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) rotate(${item.rotateDeg})`;
-        } else {
-          attrs.x = fmtSvgNumber(gx);
-          attrs.y = fmtSvgNumber(gy);
-        }
-        attrs['font-family'] = 'Bravura, serif';
-        attrs['font-size'] = fmtSvgNumber(4 * item.scale * pxPerSp);
-        const glyphMetric = Object.hasOwn(metrics.glyphs, item.glyphName)
-          ? metrics.glyphs[item.glyphName]
-          : BRAVURA_METRICS.glyphs[item.glyphName];
-        children = [glyphMetric.unicode];
-      }
-      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-      if (PLAYBACK_OWNED_GLYPH_ROLES.has(item.role)) applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
-      glyphNodes.push({ tagName: standalone ? 'path' : 'text', attrs, children });
+      glyphNodes.push(
+        buildSvgGlyphNode(
+          item,
+          toSvgX(item.x),
+          toSvgY(item.y),
+          pxPerSp,
+          standalone,
+          metrics,
+          pathMap,
+          PLAYBACK_OWNED_GLYPH_ROLES.has(item.role)
+        )
+      );
     } else if (item.kind === 'text') {
-      const attrs: Record<string, string> = {
-        class: `notula-text notula-${item.role}`,
-        x: fmtSvgNumber(toSvgX(item.x)),
-        y: fmtSvgNumber(toSvgY(item.y)),
-        'text-anchor': item.align === 'center' ? 'middle' : item.align === 'end' ? 'end' : 'start',
-        'font-family': textFontFamily,
-        'font-size': fmtSvgNumber(item.fontSizeSp * pxPerSp),
-      };
-      if (item.italic) attrs['font-style'] = 'italic';
-      if (item.bold) attrs['font-weight'] = '700';
-      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-      textNodes.push({ tagName: 'text', attrs, children: [item.text] });
+      textNodes.push(
+        buildSvgTextNode(item, toSvgX(item.x), toSvgY(item.y), pxPerSp, textFontFamily, true)
+      );
     }
   }
 
@@ -373,75 +443,83 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
   // Optional Debug Overlay
   if (options.debug) {
     const debugChildren: SvgElementNode[] = [];
+    const pushDbg = (tagName: string, attrs: Record<string, string>): void => {
+      debugChildren.push({ tagName, attrs, children: [] });
+    };
+    const pushDbgLine = (
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      stroke: string,
+      sw: string,
+      dash?: string
+    ): void =>
+      pushDbg('line', {
+        x1: fmtSvgNumber(x1),
+        y1: fmtSvgNumber(y1),
+        x2: fmtSvgNumber(x2),
+        y2: fmtSvgNumber(y2),
+        stroke,
+        'stroke-width': sw,
+        ...(dash ? { 'stroke-dasharray': dash } : {}),
+      });
+    const pushDbgRect = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      stroke: string,
+      sw: string,
+      dash?: string
+    ): void =>
+      pushDbg('rect', {
+        x: fmtSvgNumber(x),
+        y: fmtSvgNumber(y),
+        width: fmtSvgNumber(w),
+        height: fmtSvgNumber(h),
+        stroke,
+        'stroke-width': sw,
+        ...(dash ? { 'stroke-dasharray': dash } : {}),
+      });
+    const pushDbgCircle = (cx: number, cy: number, r: string, fill: string): void =>
+      pushDbg('circle', { cx: fmtSvgNumber(cx), cy: fmtSvgNumber(cy), r, fill });
+
     const minGridY = Math.floor(tree.minY - 0.5);
     const maxGridY = Math.ceil(tree.maxY + 0.5);
     for (let gy = minGridY; gy <= maxGridY; gy++) {
       const sy = toSvgY(gy);
       const isZero = gy === 0;
-      debugChildren.push({
-        tagName: 'line',
-        attrs: {
-          x1: '0',
-          y1: fmtSvgNumber(sy),
-          x2: fmtSvgNumber(svgW),
-          y2: fmtSvgNumber(sy),
-          stroke: isZero ? 'rgba(59,130,246,0.45)' : 'rgba(148,163,184,0.22)',
-          'stroke-width': isZero ? '1.2' : '0.7',
-          'stroke-dasharray': '3 3',
-        },
-        children: [],
-      });
+      pushDbgLine(
+        0,
+        sy,
+        svgW,
+        sy,
+        isZero ? 'rgba(59,130,246,0.45)' : 'rgba(148,163,184,0.22)',
+        isZero ? '1.2' : '0.7',
+        '3 3'
+      );
     }
     const maxGridX = Math.ceil(tree.width);
     for (let gx = 0; gx <= maxGridX; gx += 2) {
       const sx = toSvgX(gx);
-      debugChildren.push({
-        tagName: 'line',
-        attrs: {
-          x1: fmtSvgNumber(sx),
-          y1: '0',
-          x2: fmtSvgNumber(sx),
-          y2: fmtSvgNumber(svgH),
-          stroke: 'rgba(148,163,184,0.18)',
-          'stroke-width': '0.7',
-        },
-        children: [],
-      });
+      pushDbgLine(sx, 0, sx, svgH, 'rgba(148,163,184,0.18)', '0.7');
     }
 
     for (const item of tree.items) {
       if (item.kind === 'glyph' || item.kind === 'text' || item.kind === 'brace') {
-        const bx = toSvgX(item.bbox.minX);
-        const by = toSvgY(item.bbox.maxY);
-        const bw = (item.bbox.maxX - item.bbox.minX) * pxPerSp;
-        const bh = (item.bbox.maxY - item.bbox.minY) * pxPerSp;
-        const strokeCol =
-          item.kind === 'text' ? 'rgba(236,72,153,0.75)' : 'rgba(16,185,129,0.75)';
-        debugChildren.push({
-          tagName: 'rect',
-          attrs: {
-            x: fmtSvgNumber(bx),
-            y: fmtSvgNumber(by),
-            width: fmtSvgNumber(bw),
-            height: fmtSvgNumber(bh),
-            stroke: strokeCol,
-            'stroke-width': '0.9',
-            'stroke-dasharray': '2 2',
-          },
-          children: [],
-        });
+        pushDbgRect(
+          toSvgX(item.bbox.minX),
+          toSvgY(item.bbox.maxY),
+          (item.bbox.maxX - item.bbox.minX) * pxPerSp,
+          (item.bbox.maxY - item.bbox.minY) * pxPerSp,
+          item.kind === 'text' ? 'rgba(236,72,153,0.75)' : 'rgba(16,185,129,0.75)',
+          '0.9',
+          '2 2'
+        );
       } else if (item.kind === 'bezierPath') {
         for (const pt of [item.outer[1], item.outer[2]]) {
-          debugChildren.push({
-            tagName: 'circle',
-            attrs: {
-              cx: fmtSvgNumber(toSvgX(pt.x)),
-              cy: fmtSvgNumber(toSvgY(pt.y)),
-              r: '2.0',
-              fill: '#a855f7',
-            },
-            children: [],
-          });
+          pushDbgCircle(toSvgX(pt.x), toSvgY(pt.y), '2.0', '#a855f7');
         }
       }
     }
@@ -453,43 +531,12 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
       const scy = col.staffCenterY ?? 0;
       const ryTop = toSvgY(scy + 3.2);
       const ryBot = toSvgY(scy - 3.2);
-      debugChildren.push({
-        tagName: 'line',
-        attrs: {
-          x1: fmtSvgNumber(cx),
-          y1: fmtSvgNumber(ryTop),
-          x2: fmtSvgNumber(cx),
-          y2: fmtSvgNumber(ryBot),
-          stroke: 'rgba(99,102,241,0.45)',
-          'stroke-width': '0.8',
-        },
-        children: [],
-      });
-      debugChildren.push({
-        tagName: 'rect',
-        attrs: {
-          x: fmtSvgNumber(rl),
-          y: fmtSvgNumber(ryTop),
-          width: fmtSvgNumber(rr - rl),
-          height: fmtSvgNumber(ryBot - ryTop),
-          stroke: 'rgba(245,158,11,0.45)',
-          'stroke-width': '0.7',
-        },
-        children: [],
-      });
+      pushDbgLine(cx, ryTop, cx, ryBot, 'rgba(99,102,241,0.45)', '0.8');
+      pushDbgRect(rl, ryTop, rr - rl, ryBot - ryTop, 'rgba(245,158,11,0.45)', '0.7');
     }
 
     for (const a of tree.debug.anchors) {
-      debugChildren.push({
-        tagName: 'circle',
-        attrs: {
-          cx: fmtSvgNumber(toSvgX(a.x)),
-          cy: fmtSvgNumber(toSvgY(a.y)),
-          r: '2.2',
-          fill: '#ef4444',
-        },
-        children: [],
-      });
+      pushDbgCircle(toSvgX(a.x), toSvgY(a.y), '2.2', '#ef4444');
     }
 
     rootChildren.push({
