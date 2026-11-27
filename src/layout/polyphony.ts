@@ -23,6 +23,11 @@ function headShapeCategory(den: BaseDurationDen): 'whole' | 'half' | 'black' {
   return 'black';
 }
 
+const mapShiftX = <T extends LayoutItem>(arr: readonly T[], dx: number): T[] =>
+  arr.map((it) => shiftItemX(it, dx));
+const optShiftX = <T extends LayoutItem>(it: T | null, dx: number): T | null =>
+  it ? shiftItemX(it, dx) : null;
+
 export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
   if (Math.abs(dx) < 1e-9) return col;
   return {
@@ -32,20 +37,20 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
       dx: h.dx + dx,
       glyph: shiftItemX(h.glyph, dx),
     })),
-    ledgerLines: col.ledgerLines.map((l) => shiftItemX(l, dx)),
-    accidentals: col.accidentals.map((a) => shiftItemX(a, dx)),
-    arpeggios: col.arpeggios.map((a) => shiftItemX(a, dx)),
-    dots: col.dots.map((d) => shiftItemX(d, dx)),
-    restGlyph: col.restGlyph ? shiftItemX(col.restGlyph, dx) : null,
-    breathGlyph: col.breathGlyph ? shiftItemX(col.breathGlyph, dx) : null,
-    tremoloGlyph: col.tremoloGlyph ? shiftItemX(col.tremoloGlyph, dx) : null,
-    unBeamedStem: col.unBeamedStem ? shiftItemX(col.unBeamedStem, dx) : null,
-    unBeamedFlag: col.unBeamedFlag ? shiftItemX(col.unBeamedFlag, dx) : null,
-    graceItems: col.graceItems.map((gi) => shiftItemX(gi, dx)),
+    ledgerLines: mapShiftX(col.ledgerLines, dx),
+    accidentals: mapShiftX(col.accidentals, dx),
+    arpeggios: mapShiftX(col.arpeggios, dx),
+    dots: mapShiftX(col.dots, dx),
+    restGlyph: optShiftX(col.restGlyph, dx),
+    breathGlyph: optShiftX(col.breathGlyph, dx),
+    tremoloGlyph: optShiftX(col.tremoloGlyph, dx),
+    unBeamedStem: optShiftX(col.unBeamedStem, dx),
+    unBeamedFlag: optShiftX(col.unBeamedFlag, dx),
+    graceItems: mapShiftX(col.graceItems, dx),
     belowLabelLocal: col.belowLabelLocal
       ? {
           ...col.belowLabelLocal,
-          items: col.belowLabelLocal.items.map((it) => shiftItemX(it, dx)),
+          items: mapShiftX(col.belowLabelLocal.items, dx),
           minX: col.belowLabelLocal.minX + dx,
           maxX: col.belowLabelLocal.maxX + dx,
         }
@@ -57,12 +62,15 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
   };
 }
 
-export function recomputeColumnExtents(col: ColumnLayout): ColumnLayout {
-  let leftExtent = Infinity;
-  let rightExtent = -Infinity;
+function collectColumnXRange(
+  col: ColumnLayout,
+  includeBreath: boolean
+): { left: number; right: number } {
+  let left = Infinity;
+  let right = -Infinity;
   const spanX = (a: number, b: number): void => {
-    leftExtent = Math.min(leftExtent, a, b);
-    rightExtent = Math.max(rightExtent, a, b);
+    left = Math.min(left, a, b);
+    right = Math.max(right, a, b);
   };
   const spanB = (b: BBox): void => spanX(b.minX, b.maxX);
 
@@ -72,7 +80,7 @@ export function recomputeColumnExtents(col: ColumnLayout): ColumnLayout {
   for (const arp of col.arpeggios) spanB(arp.bbox);
   for (const d of col.dots) spanB(d.bbox);
   if (col.restGlyph) spanB(col.restGlyph.bbox);
-  if (col.breathGlyph) spanB(col.breathGlyph.bbox);
+  if (includeBreath && col.breathGlyph) spanB(col.breathGlyph.bbox);
   if (col.tremoloGlyph) spanB(col.tremoloGlyph.bbox);
   if (col.unBeamedFlag) spanB(col.unBeamedFlag.bbox);
   if (col.unBeamedStem) {
@@ -80,10 +88,16 @@ export function recomputeColumnExtents(col: ColumnLayout): ColumnLayout {
     spanX(col.unBeamedStem.x1 - ht, col.unBeamedStem.x1 + ht);
   }
   for (const gi of col.graceItems) spanB(getItemBBox(gi));
+  return { left, right };
+}
 
-  if (!Number.isFinite(leftExtent)) leftExtent = 0;
-  if (!Number.isFinite(rightExtent)) rightExtent = 0;
-  return { ...col, leftExtent, rightExtent };
+export function recomputeColumnExtents(col: ColumnLayout): ColumnLayout {
+  const { left, right } = collectColumnXRange(col, true);
+  return {
+    ...col,
+    leftExtent: Number.isFinite(left) ? left : 0,
+    rightExtent: Number.isFinite(right) ? right : 0,
+  };
 }
 
 function headsXRange(heads: readonly PositionedHead[]): { minX: number; maxX: number } {
@@ -112,6 +126,18 @@ function boxesOverlap2D(a: BBox, b: BBox, padX = 0, padY = 0): boolean {
   );
 }
 
+function itemsBBox(items: readonly LayoutItem[]): BBox {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const it of items) {
+    const b = getItemBBox(it);
+    minX = Math.min(minX, b.minX);
+    minY = Math.min(minY, b.minY);
+    maxX = Math.max(maxX, b.maxX);
+    maxY = Math.max(maxY, b.maxY);
+  }
+  return { minX, minY, maxX, maxY };
+}
+
 interface AccidentalUnit {
   glyphs: GlyphBox[];
   bbox: BBox;
@@ -125,18 +151,8 @@ function groupAccidentalUnits(accs: readonly GlyphBox[]): AccidentalUnit[] {
       accs[i]!.glyphName === 'accidentalParensLeft' &&
       accs[i + 2]!.glyphName === 'accidentalParensRight'
     ) {
-      const g0 = accs[i]!;
-      const g1 = accs[i + 1]!;
-      const g2 = accs[i + 2]!;
-      units.push({
-        glyphs: [g0, g1, g2],
-        bbox: {
-          minX: Math.min(g0.bbox.minX, g1.bbox.minX, g2.bbox.minX),
-          minY: Math.min(g0.bbox.minY, g1.bbox.minY, g2.bbox.minY),
-          maxX: Math.max(g0.bbox.maxX, g1.bbox.maxX, g2.bbox.maxX),
-          maxY: Math.max(g0.bbox.maxY, g1.bbox.maxY, g2.bbox.maxY),
-        },
-      });
+      const glyphs = [accs[i]!, accs[i + 1]!, accs[i + 2]!];
+      units.push({ glyphs, bbox: itemsBBox(glyphs) });
       i += 3;
     } else {
       const g = accs[i]!;
@@ -170,22 +186,10 @@ function shiftAccidentalUnitLeft(
       if (j !== skipIdx) check(otherBoxes[j]!, ACCIDENTAL_CONSTANTS.columnGap);
     }
     if (pushLeft <= 1e-4) break;
-    glyphs = glyphs.map((g) => shiftItemX(g, -pushLeft));
+    glyphs = mapShiftX(glyphs, -pushLeft);
     bbox = { ...bbox, minX: bbox.minX - pushLeft, maxX: bbox.maxX - pushLeft };
   }
   return { glyphs, bbox };
-}
-
-function itemsBBox(items: readonly LayoutItem[]): BBox {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const it of items) {
-    const b = getItemBBox(it);
-    minX = Math.min(minX, b.minX);
-    minY = Math.min(minY, b.minY);
-    maxX = Math.max(maxX, b.maxX);
-    maxY = Math.max(maxY, b.maxY);
-  }
-  return { minX, minY, maxX, maxY };
 }
 
 function resolveCrossVoiceAccidentals(
@@ -204,15 +208,7 @@ function resolveCrossVoiceAccidentals(
   const staticObstacles: BBox[] = [];
   for (const col of [v1, v2]) {
     for (const h of col.heads) staticObstacles.push(h.glyph.bbox);
-    for (const ll of col.ledgerLines) {
-      const ht = ll.thickness / 2;
-      staticObstacles.push({
-        minX: Math.min(ll.x1, ll.x2),
-        maxX: Math.max(ll.x1, ll.x2),
-        minY: ll.y1 - ht,
-        maxY: ll.y2 + ht,
-      });
-    }
+    for (const ll of col.ledgerLines) staticObstacles.push(getItemBBox(ll));
   }
 
   const v1Units = groupAccidentalUnits(v1.accidentals);
@@ -256,14 +252,7 @@ function resolveCrossVoiceAccidentals(
   ];
   const shiftArpeggiosClear = (arps: readonly GlyphBox[]): GlyphBox[] => {
     if (arps.length === 0) return [];
-    let arpMinY = Infinity;
-    let arpMaxY = -Infinity;
-    let arpMaxX = -Infinity;
-    for (const a of arps) {
-      arpMinY = Math.min(arpMinY, a.bbox.minY);
-      arpMaxY = Math.max(arpMaxY, a.bbox.maxY);
-      arpMaxX = Math.max(arpMaxX, a.bbox.maxX);
-    }
+    const { minY: arpMinY, maxY: arpMaxY, maxX: arpMaxX } = itemsBBox(arps);
     let reqMaxX = arpMaxX;
     for (const obs of arpObstacles) {
       if (obs.maxY >= arpMinY - 0.1 && obs.minY <= arpMaxY + 0.1) {
@@ -271,7 +260,7 @@ function resolveCrossVoiceAccidentals(
       }
     }
     const dx = reqMaxX - arpMaxX;
-    return dx < -1e-6 ? arps.map((a) => shiftItemX(a, dx)) : [...arps];
+    return dx < -1e-6 ? mapShiftX(arps, dx) : [...arps];
   };
 
   return {
@@ -290,8 +279,7 @@ function resolveCrossVoiceAccidentals(
 
 function resolveCrossVoiceDots(
   v1: ColumnLayout,
-  v2: ColumnLayout,
-  metrics: SmuflMetrics
+  v2: ColumnLayout
 ): { v1: ColumnLayout; v2: ColumnLayout } {
   if (v1.dots.length === 0 && v2.dots.length === 0) {
     return { v1, v2 };
@@ -304,20 +292,14 @@ function resolveCrossVoiceDots(
     if (col.unBeamedFlag) maxRightHeadOrFlag = Math.max(maxRightHeadOrFlag, col.unBeamedFlag.bbox.maxX);
   }
   const desiredMinDotX = maxRightHeadOrFlag + 0.45;
-  const dotWidth = metrics.glyphs.augmentationDot.width;
 
   const shiftDotGroupStartX = (dots: readonly GlyphBox[]): GlyphBox[] => {
     if (dots.length === 0) return [];
-    let minX = Infinity;
-    for (const d of dots) minX = Math.min(minX, d.bbox.minX);
-    if (minX < desiredMinDotX - 1e-4) {
-      const dx = desiredMinDotX - minX;
-      return dots.map((d) => shiftItemX(d, dx));
-    }
-    return [...dots];
+    const minX = itemsBBox(dots).minX;
+    return minX < desiredMinDotX - 1e-4 ? mapShiftX(dots, desiredMinDotX - minX) : [...dots];
   };
 
-  let v1Dots = shiftDotGroupStartX(v1.dots);
+  const v1Dots = shiftDotGroupStartX(v1.dots);
   let v2Dots = shiftDotGroupStartX(v2.dots);
 
   // POLY-05: Avoid identical dot Y across voices (push v1 dot up, v2 dot down)
@@ -338,28 +320,10 @@ function resolveCrossVoiceDots(
     v2Dots = newV2Dots;
   }
 
-  void dotWidth;
   return {
     v1: recomputeColumnExtents({ ...v1, dots: v1Dots }),
     v2: recomputeColumnExtents({ ...v2, dots: v2Dots }),
   };
-}
-
-function nonBreathRightExtent(col: ColumnLayout): number {
-  let maxX = -Infinity;
-  for (const h of col.heads) maxX = Math.max(maxX, h.glyph.bbox.maxX);
-  for (const ll of col.ledgerLines) maxX = Math.max(maxX, ll.x1, ll.x2);
-  for (const acc of col.accidentals) maxX = Math.max(maxX, acc.bbox.maxX);
-  for (const arp of col.arpeggios) maxX = Math.max(maxX, arp.bbox.maxX);
-  for (const d of col.dots) maxX = Math.max(maxX, d.bbox.maxX);
-  if (col.restGlyph) maxX = Math.max(maxX, col.restGlyph.bbox.maxX);
-  if (col.tremoloGlyph) maxX = Math.max(maxX, col.tremoloGlyph.bbox.maxX);
-  if (col.unBeamedFlag) maxX = Math.max(maxX, col.unBeamedFlag.bbox.maxX);
-  if (col.unBeamedStem) {
-    maxX = Math.max(maxX, col.unBeamedStem.x1 + col.unBeamedStem.thickness / 2);
-  }
-  for (const gi of col.graceItems) maxX = Math.max(maxX, getItemBBox(gi).maxX);
-  return maxX;
 }
 
 function resolveCrossVoiceBreathMarks(
@@ -381,7 +345,10 @@ function resolveCrossVoiceBreathMarks(
     }
   }
 
-  const maxRight = Math.max(nonBreathRightExtent(nextV1), nonBreathRightExtent(nextV2));
+  const maxRight = Math.max(
+    collectColumnXRange(nextV1, false).right,
+    collectColumnXRange(nextV2, false).right
+  );
   const ensureClear = (col: ColumnLayout): ColumnLayout => {
     if (!col.breathGlyph) return recomputeColumnExtents(col);
     const gap =
@@ -421,18 +388,9 @@ function resolveRestCollision(
   metrics: SmuflMetrics
 ): { v1: ColumnLayout; v2: ColumnLayout } {
   const collectBoxes = (col: ColumnLayout): BBox[] => {
-    const boxes: BBox[] = [];
-    for (const h of col.heads) boxes.push(h.glyph.bbox);
+    const boxes: BBox[] = col.heads.map((h) => h.glyph.bbox);
     if (col.restGlyph) boxes.push(col.restGlyph.bbox);
-    if (col.unBeamedStem) {
-      const ht = col.unBeamedStem.thickness / 2;
-      boxes.push({
-        minX: col.unBeamedStem.x1 - ht,
-        maxX: col.unBeamedStem.x1 + ht,
-        minY: Math.min(col.unBeamedStem.y1, col.unBeamedStem.y2),
-        maxY: Math.max(col.unBeamedStem.y1, col.unBeamedStem.y2),
-      });
-    }
+    if (col.unBeamedStem) boxes.push(getItemBBox(col.unBeamedStem));
     return boxes;
   };
 
@@ -457,7 +415,7 @@ function resolveRestCollision(
   const curV1 = shiftRestVoice(v1, v2, 1);
   const curV2 = shiftRestVoice(v2, curV1, -1);
 
-  return resolveCrossVoiceDots(curV1, curV2, metrics);
+  return resolveCrossVoiceDots(curV1, curV2);
 }
 
 /**
@@ -511,11 +469,10 @@ export function resolveVoicePairCollision(
 
       const shiftGraceClear = (items: readonly LayoutItem[], avoidBox?: BBox): LayoutItem[] => {
         if (items.length === 0) return [];
-        let box = itemsBBox(items);
+        const box = itemsBBox(items);
         let dx = 0;
         if (v1Accidentals.length > 0 && Number.isFinite(box.maxX)) {
-          let minAccLeft = Infinity;
-          for (const a of v1Accidentals) minAccLeft = Math.min(minAccLeft, a.bbox.minX);
+          const minAccLeft = itemsBBox(v1Accidentals).minX;
           const reqMax = minAccLeft - GRACE_CONSTANTS.toHostGap;
           if (Number.isFinite(reqMax) && box.maxX > reqMax) dx = reqMax - box.maxX;
         }
@@ -525,7 +482,7 @@ export function resolveVoicePairCollision(
             dx += avoidBox.minX - GRACE_CONSTANTS.colGap - shifted.maxX;
           }
         }
-        return dx === 0 ? [...items] : items.map((gi) => shiftItemX(gi, dx));
+        return dx === 0 ? [...items] : mapShiftX(items, dx);
       };
       const v1GraceItems = shiftGraceClear(v1.graceItems);
       const v2GraceItems = shiftGraceClear(
@@ -553,10 +510,10 @@ export function resolveVoicePairCollision(
         unisonMergedIntoV1: true,
       });
     } else {
-      const r1 = headsXRange(v1.heads);
-      const r2 = headsXRange(v2.heads);
-      const dx = r1.maxX - r2.minX + 0.1;
-      v2 = shiftColumnLocalX(v2, dx);
+      v2 = shiftColumnLocalX(
+        v2,
+        headsXRange(v1.heads).maxX - headsXRange(v2.heads).minX + 0.1
+      );
     }
   } else if (v1MinStep - v2MaxStep === 1) {
     // Standard 2nd collision: align v1 & v2 stems collinearly if available
@@ -568,14 +525,14 @@ export function resolveVoicePairCollision(
     v2 = shiftColumnLocalX(v2, dx);
   } else if (v2MaxStep >= v1MinStep) {
     // Voice crossing or inverted 2nd: v2 stays left, v1 shifts right clear of v2's notehead
-    const r2 = headsXRange(v2.heads);
-    const r1 = headsXRange(v1.heads);
-    const dx = r2.maxX - r1.minX + 0.15;
-    v1 = shiftColumnLocalX(v1, dx);
+    v1 = shiftColumnLocalX(
+      v1,
+      headsXRange(v2.heads).maxX - headsXRange(v1.heads).minX + 0.15
+    );
   }
 
   const accRes = resolveCrossVoiceAccidentals(v1, v2);
-  const dotRes = resolveCrossVoiceDots(accRes.v1, accRes.v2, metrics);
+  const dotRes = resolveCrossVoiceDots(accRes.v1, accRes.v2);
   return resolveCrossVoiceBreathMarks(dotRes.v1, dotRes.v2);
 }
 

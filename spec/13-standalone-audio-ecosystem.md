@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音、踏板物理延音、和弦琶音滚动发声、呼吸/顿音分句缩尾与杆上震音快速分拍实现（`AUD-01`–`AUD-12`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）及后续生态交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音、踏板物理延音、和弦琶音滚动发声、呼吸/顿音分句缩尾与杆上震音快速分拍实现（`AUD-01`–`AUD-12`）、零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）以及预打包 Obsidian 社区发布插件契约（`EXT-01`）。
 
 ---
 
@@ -357,3 +357,27 @@
 
   行内示例：`notula:\rn "V^6_5/V"` 与 `notula-compact:c'4 e'4 g'4`
   ```
+
+---
+
+## EXT-01：零依赖预打包 Obsidian 社区发布插件（Pre-bundled Obsidian Release）
+- **置信度**：`[STANDARD]`
+- **规则出处**：`ECO-01`、`PATH-02`、`AUD-04` 与 Obsidian Community Plugin 产物规范（`main.js` / `manifest.json` / `styles.css`）。
+- **设计要求**：
+  1. **零运行期依赖结构化插件工厂（`src/integrations/obsidian.ts`）**：
+     - 严格禁止从 `'obsidian'` 直接导入任何符号，亦**不得**从 `src/integrations/index.ts` 重导出（避免拉大 `dist-lib/integrations.js` Gzip 体积）；
+     - 仅依赖结构化接口：`ObsidianChildLike`、`ObsidianMarkdownContextLike`、`ObsidianPluginLike`、`ObsidianPluginCtor<T>` 与 `NotulaObsidianOptions`；
+     - 导出 `createNotulaObsidianPluginClass(BasePlugin, opts?)` 返回 `class NotulaObsidianPlugin extends BasePlugin`（通过模块级 `WeakMap` 隔离每实例生命周期状态，兼容 `strict: true`、`noImplicitOverride: true`、`noUncheckedIndexedAccess: true` 与 `declaration: true`）。
+  2. **双处理器路由、深色模式自适应与惰性试听高亮**：
+     - **围栏代码块处理器**（`registerMarkdownCodeBlockProcessor('notula', ...)`）：在 `.notula-obsidian-block.notula-block[data-notula-rendered="1"]` 容器内同步调用 `compile(source, renderOpts)`，默认 `standalone: true` 与 `color: 'currentColor'`（自动继承 Obsidian 浅/深色主题文本前景）；当未显式指定 `maxWidthSp` 时，挂载 `ResizeObserver` 按 `0.5 sp` 量化宽（`Math.floor(Math.max(24, rawW / pxPerSp - 2) * 2) / 2`）重排 `stageEl.innerHTML` 而不破坏工具栏；仅当 `opts.enableAudio !== false` 且乐谱包含发声音符（`ev.kind === 'notes'`）时渲染 `.notula-obsidian-toolbar` 与 `.notula-obsidian-play-btn`（`▶ Play` / `■ Stop`），并在首次点击时**惰性创建** `NotulaPlayer` 与 `attachPlaybackHighlight(stageEl)` 切换 `.notula-playing` 高亮（跨块互斥停止）。
+     - **行内后处理器**（`registerMarkdownPostProcessor`）：跳过已渲染 `.notula-obsidian-block` / `[data-notula-rendered="1"]` 节点，将容器内 `<code>notula:...</code>` 与 `<code>notula-compact:...</code>` 委托给 `renderNotulaInElement(el, { defaultPxPerSp, maxWidthSp, emPerSp, standalone, color, palette, autoResize: true })`。
+     - **双路生命周期清理**：将所有 `ResizeObserver.disconnect()`、`player.stop()`、`highlighter.clear()`/`dispose()` 与 `handle.destroy()` 同时注册到 `ctx.addChild?.({ onunload })`、`this.register(...)` 与插件级 `activeCleanups`，并在 `override onunload()` 中统一释放后调用 `super.onunload?.()`。
+  3. **Vite 虚拟入口 CJS 独立构建（`scripts/build-obsidian.mjs` & `npm run build:obsidian`）**：
+     - 使用仓库既有 `vite`（零新增 `dependencies` / `devDependencies`）通过虚拟入口 `\0virtual:notula-obsidian-entry` 导入 `{ Plugin } from 'obsidian'` 并导出 `createNotulaObsidianPluginClass(Plugin)`，以 `formats: ['cjs']`、`external: ['obsidian']`、`minify: 'esbuild'` 输出至 `.gitignore` 忽略的 `dist-obsidian/`：
+       - `dist-obsidian/main.js`（单文件自包含 CJS，仅保留 `require("obsidian")` 外部引用与 `module.exports`）；
+       - `dist-obsidian/manifest.json`（`id: "notula-scores"`、`name: "Notula Music Scores"`、同步 `package.json` 版本号、`minAppVersion: "1.4.0"`、`isDesktopOnly: false`）；
+       - `dist-obsidian/styles.css`（基于 `--background-*` / `--text-normal` / `--interactive-accent` 的暗黑/浅色主题自适应样式与 `.notula-playing` 高亮规则）。
+- **可测不变量（Invariants）**：
+  - `src/integrations/obsidian.ts` 与 `package.json` 不包含对 `'obsidian'` 的运行期依赖或第三方包引入，且 `dist-lib/integrations.js` 闭包体积不受影响；
+  - `dist-obsidian/main.js` 除 `'obsidian'` 外不存在任何未解析 `require(...)`，经 `new Function('require', 'module', 'exports', code)` 传入 mock `{ Plugin }` 实例化后可正常注册 `'notula'` 与行内后处理器并渲染 `<path class="notula-glyph` 独立矢量 SVG；
+  - `onunload()` 与 `ctx.addChild` 卸载均能幂等断开观察器并停止试听高亮。

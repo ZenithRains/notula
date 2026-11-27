@@ -57,6 +57,22 @@ const handle = renderNotulaInElement(document.body, { standalone: true, autoResi
 
 See [examples/obsidian-plugin/](examples/obsidian-plugin/README.md) for the Obsidian Markdown block reference adapter.
 
+### Obsidian Community Plugin Release (`npm run build:obsidian`)
+
+Build a zero-dependency, self-contained Obsidian Community Plugin bundle (`main.js`, `manifest.json`, and `styles.css` with dark-mode `currentColor` adaptation, responsive `ResizeObserver` wrapping, inline `notula:`/`notula-compact:` rendering, and lazy Web Audio playback):
+
+```bash
+npm run build:obsidian
+```
+
+Then copy the generated files from `dist-obsidian/` into your vault's `.obsidian/plugins/notula-scores/` folder:
+
+- `dist-obsidian/main.js`
+- `dist-obsidian/manifest.json`
+- `dist-obsidian/styles.css`
+
+Enable **Notula Music Scores** in Obsidian Settings -> Community plugins.
+
 ## License
 
 - Source code: **MIT** ([LICENSE](file:///Users/catoarcus/Scores/LICENSE))

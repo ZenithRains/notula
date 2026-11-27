@@ -425,3 +425,15 @@ Cycle 17 聚焦和弦内部单音延音（`TIE-05`）从 DSL/IR 选择性匹配�
 3. **试听分音合并、DRY 收敛与大谱表教学示例（`AUD-01`、`TIE-05`）**：
    - `buildPlaybackTimeline` 仅合并具备 `TieLinkIR` 的和弦内音高，同和弦未延音各音保留独立起音与时值，且 `visualSpans` 严格保持各拍高亮区间不变；
    - `src/layout/articulations.ts` 通过模块内共享辅助函数 `placeGlyphOutward` 统一 `layoutInnerArticulations` 与 `layoutOuterArticulations` 上/下方清障放置（零数值漂移），`playground/main.ts` 新增 Preset 25（4 小节大谱表 `4-3` / `7-6` 留音与跨系统局部延音，52 sp 下折为 2 行且 `0` 诊断）。
+
+---
+
+## 25. Cycle 18 收敛不变量
+
+Cycle 18 聚焦零依赖预打包 Obsidian 社区发布插件（`EXT-01`），核心闭环不变量如下：
+
+1. **零运行期依赖结构化插件工厂（`src/integrations/obsidian.ts`）**：
+   - 不直接 `import` `'obsidian'` 且**不**从 `src/integrations/index.ts` 重导出（零侵入 `dist-lib/integrations.js` 体积上限）；通过 `ObsidianPluginLike` / `ObsidianPluginCtor<T>` 结构化接口与模块级 `WeakMap` 状态管理导出 `createNotulaObsidianPluginClass`，完整满足 `strict: true`、`noImplicitOverride: true` 与 `noUncheckedIndexedAccess: true`。
+   - 围栏 `notula` 块输出 `.notula-obsidian-block.notula-block[data-notula-rendered="1"]`（`standalone: true`、`color: 'currentColor'`、`0.5 sp` 量化 `ResizeObserver` 重排与按需惰性创建的 `NotulaPlayer` + `attachPlaybackHighlight` 工具栏），行内后处理器跳过已渲染块并委托 `renderNotulaInElement` 渲染 `notula:` / `notula-compact:`，并在 `ctx.addChild` 与 `override onunload()` 中完成双路幂等清理。
+2. **Vite 虚拟入口单文件 CJS 发行包与冒烟校验（`scripts/build-obsidian.mjs`、`tests/dist-smoke.test.ts`）**：
+   - 复用既有 `devDependencies`（`vite` + `esbuild`）将 `\0virtual:notula-obsidian-entry` 编译为自包含 `dist-obsidian/main.js`（仅 `external: ['obsidian']`）及配套 `manifest.json`（`id: "notula-scores"`, `minAppVersion: "1.4.0"`）与深色模式自适应 `styles.css`，通过 `"build:obsidian"` 独立输出至 `.gitignore` 忽略目录并在 `tests/dist-smoke.test.ts` 中通过 `new Function` 运行期冒烟验证。

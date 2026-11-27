@@ -410,3 +410,24 @@
 - **全量核验与差异审查**：完成 `4158df1..HEAD` 全量差异人工审阅（0 缺陷）。
 - **全门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**30 文件 / 259 tests passing**，`spec/` `101` 条主章节 Rule ID 0 重复）；`dist-lib` 闭包实测：`Audio` `98,492 B`（`34,680 B` gz `<= 35,840 B`）、`Integrations` `276,602 B`（`97,028 B` gz `<= 97,280 B`）、`Main (index)` `302,499 B`（`106,959 B` gz `<= 107,520 B`）、`All JS` `302,717 B`（`107,146 B` gz `<= 112,640 B`），零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，`30b09528`）**：核验 `Bravura 1.482 (117 glyphs)`、Preset 25 在 `Wrap 52 sp` 两系统（`0 issues`，10 条 `.notula-tie` 与 55 枚 `.notula-notehead` 零碰撞、顶音向上延音与小二度外扩、跨行挂留及 `▶ Play` / `■ Stop` `.notula-playing` 联动高亮、Standalone `<path>` 10 条延音曲线全齐），截图存档于 `browser_evidence/30b09528-dc8f-4223-adf6-8d9a9cb6d8da/final_step_18.png`，Vite 守护进程已关闭。
+
+---
+
+## Cycle 18 — Obsidian 社区版单文件发布包（`EXT-01`）与无损排版 DRY Gzip 空间回收
+
+- **时间**：2026-11-27 17:51 – 18:03 CST
+- **分支 / 基线**：`nightly/sprint-2 @ 67a6b76`
+- **Swarm 协同**：`obsidian-release-docs`（`EXT-01` 发布流水线 + 测试 + 文档）+ `layout-dry-reclaim`（排版引擎无损 DRY 重构）+ Coordinator 全门禁、浏览器回归验收与 Codex 对抗审查闭环
+
+### 1. 本轮核心交付
+- **Pre-bundled Obsidian 社区插件发布链路（[obsidian.ts](file:///Users/catoarcus/Scores/src/integrations/obsidian.ts), [build-obsidian.mjs](file:///Users/catoarcus/Scores/scripts/build-obsidian.mjs)）**：
+  - 新增 `src/integrations/obsidian.ts`（`createNotulaObsidianPluginClass` 工厂，严格不经 `src/integrations/index.ts` 重导出，保持主库 `dist-lib/` **0 B** 增量），支持注册围栏代码块 `notula`（`currentColor` 独立路径 SVG、`ResizeObserver` 量化自动折行、可选懒加载 `NotulaPlayer` 与 `attachPlaybackHighlight` `▶ Play / ■ Stop` 控制）及阅读视图 `notula:` / `notula-compact:` 行内后处理（自动跳过 `[data-notula-rendered="1"]` 与 `.notula-obsidian-block`），并在 `onunload()` 统一销毁音频与监听资源；
+  - 新增 [build-obsidian.mjs](file:///Users/catoarcus/Scores/scripts/build-obsidian.mjs) 与 `package.json` `"build:obsidian"` 脚本（并将 `dist-obsidian/` 加入 `.gitignore`），一键输出可直投 Obsidian Community Plugins 的 CJS 产物：`dist-obsidian/main.js`（`293,125 B` / `286.25 KiB`，`external: ['obsidian']`）、`dist-obsidian/manifest.json`（`298 B`，`id: "notula-scores"`）及 `dist-obsidian/styles.css`（`1,884 B`）；
+  - 新增 Mock Obsidian 运行时单测（[integrations.test.ts](file:///Users/catoarcus/Scores/tests/integrations.test.ts) 6/6 pass）与 `dist-obsidian` CJS 产物冒烟校验（[dist-smoke.test.ts](file:///Users/catoarcus/Scores/tests/dist-smoke.test.ts) 4/4 pass），并同步更新 [13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`EXT-01`）、[REVIEW_CHECKLIST.md](file:///Users/catoarcus/Scores/spec/REVIEW_CHECKLIST.md)、[README.md](file:///Users/catoarcus/Scores/README.md) 与 [ROADMAP.md](file:///Users/catoarcus/Scores/ROADMAP.md)。
+- **排版引擎无损 DRY 空间回收（[annotations.ts](file:///Users/catoarcus/Scores/src/layout/annotations.ts), [grace.ts](file:///Users/catoarcus/Scores/src/layout/grace.ts), [polyphony.ts](file:///Users/catoarcus/Scores/src/layout/polyphony.ts), [systems.ts](file:///Users/catoarcus/Scores/src/layout/systems.ts)）**：
+  - 在严守四层纯函数与零 `LayoutTree` 坐标变化前提下折叠重复几何辅助逻辑，源码净缩减 `-3,439 B`，成功为主库（`index`）及集成入口（`integrations`）分别净回收 **`-330 B` gz** 空间，重新拉开与门禁天花板的健康余量。
+
+### 2. 对抗审查、全门禁、真机实拍与双轮冷却
+- **全门禁与包体实测（代码定稿后最终一次全量执行）**：`npm run typecheck && npm run build && npm run build:lib && npm run build:obsidian && npm test` 全通过（**30 文件 / 261 tests passing**，`spec/` `101` 条主章节 Rule ID 0 重复）；`dist-lib` 闭包实测：`Audio` `98,492 B`（`34,680 B` gz `<= 35,840 B`）、`Integrations` `273,879 B`（`96,698 B` gz `<= 97,280 B`）、`Main (index)` `299,776 B`（`106,629 B` gz `<= 107,520 B`）、`All JS` `299,994 B`（`106,815 B` gz `<= 112,640 B`），零 runtime `dependencies`。
+- **真机浏览器回归实拍（`http://localhost:5179`，`ebed8c84`）**：验证 DRY 重构后零回归——`Bravura 1.482 (117 glyphs)` 徽标、`Preset 10` SATB 四部和声与双声部（51 枚 `.notula-notehead` + 13 枚罗马数字标注 `0 issues`）以及 `Preset 24` 在 `Wrap 52 sp` 下的 2 系统折行及 Font / Standalone Paths（104 枚 `path.notula-glyph`）双模切换全绿，截图存档于 `browser_evidence/ebed8c84-7bfd-47fc-bd50-3b2c9889b3c4/final_step_14.png`，Vite 守护进程已关闭。
+- **双轮预防性冷却**：Cycle 17 + Cycle 18 两轮完整闭环均已原子提交，按策略触发 10 分钟（`600 s`）冷却定时，等待自动唤醒进入 Cycle 19 Phase A。

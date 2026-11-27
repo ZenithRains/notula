@@ -39,6 +39,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:lib": "rm -rf dist-lib && tsc -p tsconfig.lib.json && vite build --config vite.lib.config.ts",
+    "build:obsidian": "node scripts/build-obsidian.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

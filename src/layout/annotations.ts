@@ -51,13 +51,11 @@ export function resolveHighlightColor(
   customPalette?: Readonly<Record<string, string>>
 ): string | undefined {
   if (!tagOrHex) return undefined;
-  if (customPalette && Object.hasOwn(customPalette, tagOrHex)) {
-    const val = customPalette[tagOrHex];
-    if (typeof val === 'string' && val.trim().length > 0) return val;
-  }
-  if (Object.hasOwn(DEFAULT_PALETTE, tagOrHex)) {
-    const val = DEFAULT_PALETTE[tagOrHex];
-    if (typeof val === 'string' && val.trim().length > 0) return val;
+  for (const pal of [customPalette, DEFAULT_PALETTE]) {
+    if (pal && Object.hasOwn(pal, tagOrHex)) {
+      const val = pal[tagOrHex];
+      if (typeof val === 'string' && val.trim().length > 0) return val;
+    }
   }
   if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(tagOrHex)) {
     return tagOrHex;
@@ -150,6 +148,10 @@ export interface ParsedRomanNumeral {
 const ROMAN_RE =
   /^([b#]?)(IV|III|II|I|VII|VI|V|iv|iii|ii|i|vii|vi|v|N|Ger|Fr|It)([o°%ø+]?)(\^[0-9b#n]+(?:_[0-9b#n]+)*|(?:\d+(?:\/\d+)*))?(?:\/([b#]?(?:IV|III|II|I|VII|VI|V|iv|iii|ii|i|vii|vi|v)))?$/;
 
+function accPrefixSymbol(ch?: string): string {
+  return ch === 'b' ? '♭' : ch === '#' ? '♯' : '';
+}
+
 export function parseRomanNumeral(raw: string): ParsedRomanNumeral {
   const trimmed = raw.trim();
   const m = ROMAN_RE.exec(trimmed);
@@ -157,27 +159,23 @@ export function parseRomanNumeral(raw: string): ParsedRomanNumeral {
     return { isHarmonic: false, rootText: trimmed, figures: [] };
   }
 
-  const acc = m[1] === 'b' ? '♭' : m[1] === '#' ? '♯' : '';
+  const acc = accPrefixSymbol(m[1]);
   const roman = m[2]!;
   let qual = m[3] ?? '';
   if (qual === 'o') qual = '°';
   if (qual === '%') qual = 'ø';
 
   const figRaw = m[4] ?? '';
-  let figures: string[] = [];
-  if (figRaw.startsWith('^')) {
-    figures = figRaw
-      .slice(1)
-      .split('_')
-      .filter((s) => s.length > 0);
-  } else if (figRaw.length > 0) {
-    figures = figRaw.split('/').filter((s) => s.length > 0);
-  }
+  const figures = figRaw.startsWith('^')
+    ? figRaw.slice(1).split('_').filter((s) => s.length > 0)
+    : figRaw.length > 0
+      ? figRaw.split('/').filter((s) => s.length > 0)
+      : [];
 
   let secondary: string | undefined;
   if (m[5]) {
     const s = m[5];
-    const sAcc = s.startsWith('b') ? '♭' : s.startsWith('#') ? '♯' : '';
+    const sAcc = accPrefixSymbol(s[0]);
     const sBody = sAcc ? s.slice(1) : s;
     secondary = `/${sAcc}${sBody}`;
   }
@@ -188,6 +186,41 @@ export function parseRomanNumeral(raw: string): ParsedRomanNumeral {
     figures,
     secondary,
   };
+}
+
+interface MutBBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+function newMutBBox(initMin = Infinity, initMax = -Infinity): MutBBox {
+  return { minX: initMin, maxX: initMax, minY: initMin, maxY: initMax };
+}
+
+function mergeBBox(acc: MutBBox, b: BBox): void {
+  acc.minX = Math.min(acc.minX, b.minX);
+  acc.maxX = Math.max(acc.maxX, b.maxX);
+  acc.minY = Math.min(acc.minY, b.minY);
+  acc.maxY = Math.max(acc.maxY, b.maxY);
+}
+
+function pushShiftedItems(
+  src: readonly LayoutItem[],
+  dx: number,
+  dy: number,
+  dest: LayoutItem[],
+  acc?: MutBBox
+): void {
+  for (const it of src) {
+    let moved = dx !== 0 ? shiftItemX(it, dx) : it;
+    if (dy !== 0) moved = shiftItemY(moved, dy);
+    dest.push(moved);
+    if (acc && (moved.kind === 'glyph' || moved.kind === 'text')) {
+      mergeBBox(acc, moved.bbox);
+    }
+  }
 }
 
 function figbassGlyphForChar(ch: string): SmuflGlyphName | null {
@@ -222,9 +255,8 @@ export function buildFiguredBassStack(
   for (const fig of figures) {
     const rowItems: LayoutItem[] = [];
     let rx = 0;
-    let rowMinY = Infinity;
-    let rowMaxY = -Infinity;
-    let rowMaxInkX = 0;
+    const rowBox = newMutBBox();
+    rowBox.maxX = 0;
     let first = true;
 
     for (const ch of fig) {
@@ -240,18 +272,16 @@ export function buildFiguredBassStack(
         rx = it.bbox.maxX;
       }
       rowItems.push(it);
-      rowMaxInkX = Math.max(rowMaxInkX, it.bbox.maxX);
-      rowMinY = Math.min(rowMinY, it.bbox.minY);
-      rowMaxY = Math.max(rowMaxY, it.bbox.maxY);
+      mergeBBox(rowBox, it.bbox);
       first = false;
     }
 
     if (rowItems.length > 0) {
       rows.push({
         items: rowItems,
-        localMinY: rowMinY,
-        localMaxY: rowMaxY,
-        width: rowMaxInkX,
+        localMinY: rowBox.minY,
+        localMaxY: rowBox.maxY,
+        width: rowBox.maxX,
       });
     }
   }
@@ -274,23 +304,14 @@ export function buildFiguredBassStack(
   }
 
   let maxW = 0;
-  let minY = Infinity;
-  let maxY = -Infinity;
+  const totalBox = newMutBBox();
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r]!;
-    const dy = rowShifts[r]!;
     maxW = Math.max(maxW, row.width);
-    for (const it of row.items) {
-      const shifted = shiftItemY(it, dy);
-      items.push(shifted);
-      if (shifted.kind === 'glyph' || shifted.kind === 'text') {
-        minY = Math.min(minY, shifted.bbox.minY);
-        maxY = Math.max(maxY, shifted.bbox.maxY);
-      }
-    }
+    pushShiftedItems(row.items, 0, rowShifts[r]!, items, totalBox);
   }
 
-  return { items, width: maxW, minY, maxY };
+  return { items, width: maxW, minY: totalBox.minY, maxY: totalBox.maxY };
 }
 
 export function buildRomanNumeralItems(
@@ -311,8 +332,7 @@ export function buildRomanNumeralItems(
   }
 
   const items: LayoutItem[] = [];
-  let minY = 0;
-  let maxY = 0;
+  const box = newMutBBox(0, 0);
   const mkHarmonicText = (txt: string, x: number): TextBox => {
     const tb = makeTextBox(txt, x, 0, fontSizeSp, 'start', role, {
       color,
@@ -320,8 +340,7 @@ export function buildRomanNumeralItems(
       safetyBoost: 1.04,
     });
     items.push(tb);
-    minY = Math.min(minY, tb.bbox.minY);
-    maxY = Math.max(maxY, tb.bbox.maxY);
+    mergeBBox(box, tb.bbox);
     return tb;
   };
   let cursorX = mkHarmonicText(parsed.rootText, 0).bbox.maxX;
@@ -341,24 +360,16 @@ export function buildRomanNumeralItems(
       highlightTag,
       role === 'microText' ? 'microText' : 'romanFigure'
     );
-    let maxInkX = cursorX + figStack.width;
-    for (const it of figStack.items) {
-      const moved = shiftItemX(it, cursorX);
-      items.push(moved);
-      if (moved.kind === 'glyph' || moved.kind === 'text') {
-        maxInkX = Math.max(maxInkX, moved.bbox.maxX);
-        minY = Math.min(minY, moved.bbox.minY);
-        maxY = Math.max(maxY, moved.bbox.maxY);
-      }
-    }
-    cursorX = maxInkX;
+    box.maxX = Math.max(box.maxX, cursorX + figStack.width);
+    pushShiftedItems(figStack.items, cursorX, 0, items, box);
+    cursorX = box.maxX;
   }
 
   if (parsed.secondary) {
     cursorX = mkHarmonicText(parsed.secondary, cursorX + 0.08).bbox.maxX;
   }
 
-  return { items, width: cursorX, minY, maxY };
+  return { items, width: cursorX, minY: box.minY, maxY: box.maxY };
 }
 
 export function buildBelowAnnotationLocalItems(
@@ -371,10 +382,7 @@ export function buildBelowAnnotationLocalItems(
   if (labels.length === 0) return null;
 
   const items: LayoutItem[] = [];
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
+  const box = newMutBBox();
   let cursorTopY = Infinity;
 
   for (let i = 0; i < labels.length; i++) {
@@ -388,21 +396,11 @@ export function buildBelowAnnotationLocalItems(
     );
     const shiftX = centerRelX - built.width / 2;
     const shiftY = i === 0 ? 0 : cursorTopY - built.maxY;
-
-    for (const it of built.items) {
-      const moved = shiftItemY(shiftItemX(it, shiftX), shiftY);
-      items.push(moved);
-      if (moved.kind === 'glyph' || moved.kind === 'text') {
-        minX = Math.min(minX, moved.bbox.minX);
-        maxX = Math.max(maxX, moved.bbox.maxX);
-        minY = Math.min(minY, moved.bbox.minY);
-        maxY = Math.max(maxY, moved.bbox.maxY);
-      }
-    }
+    pushShiftedItems(built.items, shiftX, shiftY, items, box);
     cursorTopY = built.minY + shiftY - 0.35;
   }
 
-  return { items, minX, maxX, minY, maxY };
+  return { items, ...box };
 }
 
 export function getItemBBox(item: LayoutItem): BBox {
@@ -438,20 +436,44 @@ function collectNonStaffBoxes(items: readonly LayoutItem[]): BBox[] {
   return out;
 }
 
-function getVertEnvelopeAtX(
-  allBoxes: readonly BBox[],
+function overlapYRangeAtX(
+  boxes: readonly BBox[],
   xMin: number,
-  xMax: number
+  xMax: number,
+  initMinY = Infinity,
+  initMaxY = -Infinity
 ): { minY: number; maxY: number } {
-  let minY = -2.0;
-  let maxY = 2.0;
-  for (const b of allBoxes) {
+  let minY = initMinY;
+  let maxY = initMaxY;
+  for (const b of boxes) {
     if (b.maxX >= xMin - 0.1 && b.minX <= xMax + 0.1) {
       minY = Math.min(minY, b.minY);
       maxY = Math.max(maxY, b.maxY);
     }
   }
   return { minY, maxY };
+}
+
+function colAnchorCenterX(col: ColumnLayout, x: number): number {
+  return (
+    x +
+    (col.heads.length > 0
+      ? (col.heads[0]!.glyph.bbox.minX + col.heads[0]!.glyph.bbox.maxX) / 2
+      : 0.59)
+  );
+}
+
+function colAnnotationContext(
+  col: ColumnLayout,
+  x: number,
+  palette: Readonly<Record<string, string>> | undefined
+): { headCenterX: number; evHl: string | undefined; color: string | undefined } {
+  const evHl = col.event.kind === 'notes' ? col.event.highlight : undefined;
+  return {
+    headCenterX: colAnchorCenterX(col, x),
+    evHl,
+    color: resolveHighlightColor(evHl, palette),
+  };
 }
 
 export function layoutFingerings(
@@ -471,13 +493,7 @@ export function layoutFingerings(
     const anns = col.event.annotations;
     if (!anns || anns.fingerings.length === 0) continue;
 
-    const headCenterX =
-      x +
-      (col.heads.length > 0
-        ? (col.heads[0]!.glyph.bbox.minX + col.heads[0]!.glyph.bbox.maxX) / 2
-        : 0.59);
-    const evHl = col.event.kind === 'notes' ? col.event.highlight : undefined;
-    const color = resolveHighlightColor(evHl, palette);
+    const { headCenterX, evHl, color } = colAnnotationContext(col, x, palette);
 
     let colMinY = -2.0;
     let colMaxY = 2.0;
@@ -489,7 +505,7 @@ export function layoutFingerings(
         const gName = `fingering${f.digit}` as SmuflGlyphName;
         const gm = metrics.glyphs[gName];
         const gx = headCenterX - (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
-        const env = getVertEnvelopeAtX(allBoxes, gx + gm.bBoxSW[0], gx + gm.bBoxNE[0]);
+        const env = overlapYRangeAtX(allBoxes, gx + gm.bBoxSW[0], gx + gm.bBoxNE[0], -2.0, 2.0);
         const gy =
           side === 'above'
             ? Math.max(cursor, env.maxY + PEDAGOGY_CONSTANTS.fingeringGap) - gm.bBoxSW[1]
@@ -544,9 +560,7 @@ export function layoutTextAnnotations(
     if (!col.belowLabelLocal) continue;
     const absMinX = x + col.belowLabelLocal.minX;
     const clampDx = absMinX < minXBound ? minXBound - absMinX : 0;
-    for (const it of col.belowLabelLocal.items) {
-      belowItems.push(shiftItemY(shiftItemX(it, x + clampDx), yBelow));
-    }
+    pushShiftedItems(col.belowLabelLocal.items, x + clampDx, yBelow, belowItems);
   }
 
   // Above analytical labels checking ALL horizontally overlapping placed labels (PED-04)
@@ -555,13 +569,7 @@ export function layoutTextAnnotations(
     const anns = col.event.annotations;
     if (!anns || anns.above.length === 0) continue;
 
-    const headCenterX =
-      x +
-      (col.heads.length > 0
-        ? (col.heads[0]!.glyph.bbox.minX + col.heads[0]!.glyph.bbox.maxX) / 2
-        : 0.59);
-    const evHl = col.event.kind === 'notes' ? col.event.highlight : undefined;
-    const color = resolveHighlightColor(evHl, palette);
+    const { headCenterX, evHl, color } = colAnnotationContext(col, x, palette);
 
     for (const label of anns.above) {
       let probe = makeTextBox(label, headCenterX, 0, PEDAGOGY_CONSTANTS.aboveFontSizeSp, 'center', 'analysisAbove', {
@@ -571,7 +579,7 @@ export function layoutTextAnnotations(
       if (probe.bbox.minX < minXBound) {
         probe = shiftItemX(probe, minXBound - probe.bbox.minX);
       }
-      const env = getVertEnvelopeAtX(allBoxes, probe.bbox.minX, probe.bbox.maxX);
+      const env = overlapYRangeAtX(allBoxes, probe.bbox.minX, probe.bbox.maxX, -2.0, 2.0);
       const fingTop = colFingeringBounds.get(col.event.id)?.maxY ?? -Infinity;
       let baseMinY = Math.max(env.maxY, fingTop, 2.0) + PEDAGOGY_CONSTANTS.aboveGap;
 
@@ -671,49 +679,28 @@ export function buildTempoMarkLocalItems(
 
   if (hasMet) {
     const metSc = TEMPO_CONSTANTS.metGlyphScale;
-    const gName = MET_NOTE_GLYPHS[tempo.beatUnit!];
-    const gm = metrics.glyphs[gName];
-    const noteGb = makeGlyphBox(
-      gName,
-      cursorX - gm.bBoxSW[0] * metSc,
-      0,
-      'tempoGlyph',
-      metrics,
-      metSc
-    );
-    items.push(noteGb);
-    cursorX = noteGb.bbox.maxX;
+    const pushMetGlyph = (gName: SmuflGlyphName, offsetX: number): void => {
+      const gm = metrics.glyphs[gName];
+      const gb = makeGlyphBox(gName, offsetX - gm.bBoxSW[0] * metSc, 0, 'tempoGlyph', metrics, metSc);
+      items.push(gb);
+      cursorX = gb.bbox.maxX;
+    };
+    pushMetGlyph(MET_NOTE_GLYPHS[tempo.beatUnit!], cursorX);
 
     if (tempo.beatDots === 1) {
-      const dotM = metrics.glyphs.metAugmentationDot;
-      cursorX += 0.12;
-      const dotGb = makeGlyphBox(
-        'metAugmentationDot',
-        cursorX - dotM.bBoxSW[0] * metSc,
-        0,
-        'tempoGlyph',
-        metrics,
-        metSc
-      );
-      items.push(dotGb);
-      cursorX = dotGb.bbox.maxX;
+      pushMetGlyph('metAugmentationDot', cursorX + 0.12);
     }
 
     const bpmStr = Number(tempo.bpm!.toFixed(2)).toString();
     items.push(mkText(hasText ? `= ${bpmStr})` : `= ${bpmStr}`, cursorX + 0.22));
   }
 
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
+  const box = newMutBBox();
   for (const it of items) {
-    const b = getItemBBox(it);
-    maxX = Math.max(maxX, b.maxX);
-    minY = Math.min(minY, b.minY);
-    maxY = Math.max(maxY, b.maxY);
+    mergeBBox(box, getItemBBox(it));
   }
 
-  return { items, width: maxX, relMinY: minY, relMaxY: maxY };
+  return { items, width: box.maxX, relMinY: box.minY, relMaxY: box.maxY };
 }
 
 function cubicCritParams(v0: number, v1: number, v2: number, v3: number): number[] {
@@ -798,12 +785,7 @@ export function layoutTempoMarks(
 
     const xMin = input.anchorX;
     const xMax = input.anchorX + built.width;
-    let worstOverlapMaxY = -Infinity;
-    for (const b of obstacleBoxes) {
-      if (b.maxX >= xMin - 0.1 && b.minX <= xMax + 0.1) {
-        worstOverlapMaxY = Math.max(worstOverlapMaxY, b.maxY);
-      }
-    }
+    const worstOverlapMaxY = overlapYRangeAtX(obstacleBoxes, xMin, xMax).maxY;
 
     const targetMinY =
       worstOverlapMaxY > -Infinity
@@ -811,9 +793,7 @@ export function layoutTempoMarks(
         : TEMPO_CONSTANTS.minLowerInkY;
     const baselineY = targetMinY - built.relMinY;
 
-    for (const it of built.items) {
-      placed.push(shiftItemY(shiftItemX(it, xMin), baselineY));
-    }
+    pushShiftedItems(built.items, xMin, baselineY, placed);
     obstacleBoxes.push({
       minX: xMin,
       maxX: xMax,

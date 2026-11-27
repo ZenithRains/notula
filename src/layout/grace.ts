@@ -59,6 +59,34 @@ function itemHorizontalBounds(item: LayoutItem): { minX: number; maxX: number } 
   return { minX: 0, maxX: 0 };
 }
 
+function expandBoundsX(
+  items: readonly LayoutItem[],
+  initMin = Infinity,
+  initMax = -Infinity
+): { minX: number; maxX: number } {
+  let minX = initMin;
+  let maxX = initMax;
+  for (const it of items) {
+    const b = itemHorizontalBounds(it);
+    minX = Math.min(minX, b.minX);
+    maxX = Math.max(maxX, b.maxX);
+  }
+  return { minX, maxX };
+}
+
+function resolveSharedGraceHighlight(
+  events: readonly GraceEventIR[],
+  palette?: Readonly<Record<string, string>>
+): { tag?: string; color?: string } {
+  const first = events[0]?.notes[0]?.highlight ?? events[0]?.highlight;
+  const tag =
+    first !== undefined &&
+    events.every((e) => e.notes.every((p) => (p.highlight ?? e.highlight) === first))
+      ? first
+      : undefined;
+  return { tag, color: resolveHighlightColor(tag, palette) };
+}
+
 function buildScaledLedgers(
   heads: readonly PositionedHead[],
   metrics: SmuflMetrics,
@@ -177,7 +205,8 @@ export function layoutGracePrefix(
     }
   }
 
-  const mkSlash = (
+  const mkLine = (
+    role: 'stem' | 'graceSlash',
     x1: number,
     y1: number,
     x2: number,
@@ -191,8 +220,8 @@ export function layoutGracePrefix(
     y1,
     x2,
     y2,
-    thickness: GRACE_CONSTANTS.slashThickness,
-    role: 'graceSlash',
+    thickness: role === 'stem' ? stemT : GRACE_CONSTANTS.slashThickness,
+    role,
     color,
     highlightTag,
     sourceId,
@@ -251,12 +280,7 @@ export function layoutGracePrefix(
       };
     });
 
-    const firstTag = sorted[0]?.pitch.highlight ?? ev.highlight;
-    const sharedTag =
-      firstTag !== undefined && sorted.every((n) => (n.pitch.highlight ?? ev.highlight) === firstTag)
-        ? firstTag
-        : undefined;
-    const sharedColor = resolveHighlightColor(sharedTag, palette);
+    const { tag: sharedTag, color: sharedColor } = resolveSharedGraceHighlight([ev], palette);
 
     const ledgers = buildScaledLedgers(heads, metrics, ev.id, sharedColor, sharedTag);
     const accs = layoutChordAccidentals(sorted, heads, ledgers, metrics, ev.id, sc, palette);
@@ -293,7 +317,8 @@ export function layoutGracePrefix(
           ) {
             const sw = flagM.anchors.graceNoteSlashSW;
             const ne = flagM.anchors.graceNoteSlashNE;
-            slash = mkSlash(
+            slash = mkLine(
+              'graceSlash',
               fx + sw[0] * sc,
               fy + sw[1] * sc,
               fx + ne[0] * sc,
@@ -306,22 +331,12 @@ export function layoutGracePrefix(
         }
       }
 
-      stem = {
-        kind: 'line',
-        x1: stemX,
-        y1: startY,
-        x2: stemX,
-        y2: actualEndY,
-        thickness: stemT,
-        role: 'stem',
-        color: sharedColor,
-        highlightTag: sharedTag,
-        sourceId: ev.id,
-      };
+      stem = mkLine('stem', stemX, startY, stemX, actualEndY, sharedColor, sharedTag, ev.id);
 
       if (shouldSlashCol[colIdx] && !slash) {
         const cy = actualEndY - 0.55 * sc;
-        slash = mkSlash(
+        slash = mkLine(
+          'graceSlash',
           stemX - 0.65 * sc,
           cy - 0.55 * sc,
           stemX + 0.75 * sc,
@@ -384,13 +399,11 @@ export function layoutGracePrefix(
       }
     }
 
-    let leftExt = runByCol[colIdx] ? stemX - stemT / 2 : Infinity;
-    let rightExt = runByCol[colIdx] ? stemX + stemT / 2 : -Infinity;
-    for (const it of colItems) {
-      const b = itemHorizontalBounds(it);
-      leftExt = Math.min(leftExt, b.minX);
-      rightExt = Math.max(rightExt, b.maxX);
-    }
+    const { minX: leftExt, maxX: rightExt } = expandBoundsX(
+      colItems,
+      runByCol[colIdx] ? stemX - stemT / 2 : Infinity,
+      runByCol[colIdx] ? stemX + stemT / 2 : -Infinity
+    );
 
     return { ev, items: colItems, stemX, minY, maxY, leftExt, rightExt, sharedColor, sharedTag };
   });
@@ -441,29 +454,15 @@ export function layoutGracePrefix(
         const gc = run[k]!;
         const sx = runStemXs[k]!;
         const topY = outerY0 + slope * (sx - x0);
-        localGroupItems.push({
-          kind: 'line',
-          x1: sx,
-          y1: gc.minY + anchorY,
-          x2: sx,
-          y2: topY - bThick / 2,
-          thickness: stemT,
-          role: 'stem',
-          color: gc.sharedColor,
-          highlightTag: gc.sharedTag,
-          sourceId: gc.ev.id,
-        });
+        localGroupItems.push(
+          mkLine('stem', sx, gc.minY + anchorY, sx, topY - bThick / 2, gc.sharedColor, gc.sharedTag, gc.ev.id)
+        );
       }
 
-      const firstRunTag = run[0]?.ev.notes[0]?.highlight ?? run[0]!.ev.highlight;
-      const beamSharedTag =
-        firstRunTag !== undefined &&
-        run.every((gc) =>
-          gc.ev.notes.every((p) => (p.highlight ?? gc.ev.highlight) === firstRunTag)
-        )
-          ? firstRunTag
-          : undefined;
-      const beamSharedColor = resolveHighlightColor(beamSharedTag, palette);
+      const { tag: beamSharedTag, color: beamSharedColor } = resolveSharedGraceHighlight(
+        run.map((gc) => gc.ev),
+        palette
+      );
 
       const segments = buildBeamSegmentsFromCounts(
         run.map((c) => c.ev.beamCount),
@@ -491,7 +490,8 @@ export function layoutGracePrefix(
 
       if (runSpec.slash) {
         localGroupItems.push(
-          mkSlash(
+          mkLine(
+            'graceSlash',
             x0 - 0.5 * sc,
             outerY0 - 1.1 * sc,
             x0 + 0.9 * sc,
@@ -505,10 +505,7 @@ export function layoutGracePrefix(
   }
 
   // Pre-shift full ink bounds across ALL emitted items (stems, slashes, dots, flags, beamlets)
-  let groupRight = -Infinity;
-  for (const item of localGroupItems) {
-    groupRight = Math.max(groupRight, itemHorizontalBounds(item).maxX);
-  }
+  const groupRight = expandBoundsX(localGroupItems).maxX;
   const shiftToHost = hostLeftInkX - GRACE_CONSTANTS.toHostGap - groupRight;
 
   const items: LayoutItem[] = [];

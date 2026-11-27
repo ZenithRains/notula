@@ -11,6 +11,12 @@ import {
   type LayoutTree,
   type MarkdownItLike,
 } from '../src/index.js';
+import {
+  createNotulaObsidianPluginClass,
+  type ObsidianChildLike,
+  type ObsidianMarkdownContextLike,
+  type ObsidianPluginLike,
+} from '../src/integrations/obsidian.js';
 
 function collectAllNodes(node: HastNode): HastNode[] {
   const out: HastNode[] = [node];
@@ -504,5 +510,349 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       { renderToken: () => '' }
     );
     expect(out2).toContain('notula-micro-wrap');
+  });
+
+  it('creates an Obsidian plugin class handling fenced blocks, inline post-processing, lazy audio highlight, and cleanup', () => {
+    interface MockClassList {
+      set: Set<string>;
+      add: (...tokens: string[]) => void;
+      remove: (...tokens: string[]) => void;
+      contains: (token: string) => boolean;
+    }
+
+    interface MockObsidianEl {
+      tagName: string;
+      className: string;
+      textContent: string;
+      type: string;
+      innerHTML: string;
+      clientWidth: number;
+      attrs: Record<string, string>;
+      parentElement: MockObsidianEl | null;
+      children: MockObsidianEl[];
+      listeners: Record<string, Array<() => void>>;
+      classList: MockClassList;
+      ownerDocument?: unknown;
+      setAttribute: (k: string, v: string) => void;
+      getAttribute: (k: string) => string | null;
+      appendChild: (c: MockObsidianEl) => MockObsidianEl;
+      addEventListener: (ev: string, fn: () => void) => void;
+      replaceWith: (next: MockObsidianEl) => void;
+      empty: () => void;
+      closest: (sel: string) => MockObsidianEl | null;
+      querySelectorAll: (sel: string) => MockObsidianEl[];
+    }
+
+    const makeClassList = (initial = ''): MockClassList => {
+      const set = new Set(initial.split(/\s+/).filter(Boolean));
+      return {
+        set,
+        add(...tokens: string[]) {
+          for (const t of tokens) if (t) set.add(t);
+        },
+        remove(...tokens: string[]) {
+          for (const t of tokens) set.delete(t);
+        },
+        contains(token: string) {
+          return set.has(token);
+        },
+      };
+    };
+
+    const makeMockEl = (tagName = 'div', className = '', textContent = '', clientWidth = 600): MockObsidianEl => {
+      const el: MockObsidianEl = {
+        tagName,
+        className,
+        textContent,
+        type: '',
+        innerHTML: '',
+        clientWidth,
+        attrs: {},
+        parentElement: null,
+        children: [],
+        listeners: {},
+        classList: makeClassList(className),
+        setAttribute(k: string, v: string) {
+          el.attrs[k] = v;
+        },
+        getAttribute(k: string) {
+          return el.attrs[k] ?? null;
+        },
+        appendChild(c: MockObsidianEl) {
+          c.parentElement = el;
+          el.children.push(c);
+          return c;
+        },
+        addEventListener(ev: string, fn: () => void) {
+          (el.listeners[ev] ??= []).push(fn);
+        },
+        replaceWith(next: MockObsidianEl) {
+          const p = el.parentElement;
+          if (!p) return;
+          const idx = p.children.indexOf(el);
+          if (idx >= 0) p.children[idx] = next;
+          next.parentElement = p;
+          el.parentElement = null;
+        },
+        empty() {
+          el.children = [];
+          el.innerHTML = '';
+        },
+        closest(sel: string) {
+          if (
+            sel.includes('notula-obsidian-block') &&
+            (el.attrs['data-notula-rendered'] === '1' || el.className.includes('notula-obsidian-block'))
+          ) {
+            return el;
+          }
+          return el.parentElement ? el.parentElement.closest(sel) : null;
+        },
+        querySelectorAll(sel: string) {
+          if (sel === '[data-event-id]') {
+            const matched: MockObsidianEl[] = [];
+            const re = /data-event-id="([^"]+)"/g;
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(el.innerHTML)) !== null) {
+              const fakeGlyph = makeMockEl('path');
+              fakeGlyph.setAttribute('data-event-id', m[1]!);
+              matched.push(fakeGlyph);
+            }
+            el.attrs['__lastQueryCount'] = String(matched.length);
+            (el as unknown as { __lastQueriedGlyphs?: MockObsidianEl[] }).__lastQueriedGlyphs = matched;
+            return matched;
+          }
+          if (sel === 'code') {
+            return el.children.filter((c) => c.tagName.toLowerCase() === 'code');
+          }
+          return [];
+        },
+      };
+      return el;
+    };
+
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+    const origCancelRaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
+
+    const mockDoc = {
+      createElement: (tag: string) => makeMockEl(tag),
+    };
+    const observers: Array<{
+      cb: (entries: Array<{ target: Element; contentRect: { width: number } }>) => void;
+      disconnected: boolean;
+    }> = [];
+
+    (globalThis as { document: unknown }).document = mockDoc;
+    (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
+      private rec: (typeof observers)[number];
+      constructor(cb: (entries: Array<{ target: Element; contentRect: { width: number } }>) => void) {
+        this.rec = { cb, disconnected: false };
+        observers.push(this.rec);
+      }
+      observe() {}
+      disconnect() {
+        this.rec.disconnected = true;
+      }
+    };
+
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+      cancelScheduledValues() {},
+      setTargetAtTime() {},
+    });
+    let createdAudioContexts = 0;
+    let mockAudioTime = 0;
+    const rafCallbacks = new Map<number, () => void>();
+    let nextRafId = 1;
+    (globalThis as { requestAnimationFrame: unknown }).requestAnimationFrame = (cb: () => void) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    };
+    (globalThis as { cancelAnimationFrame: unknown }).cancelAnimationFrame = (id: number) => {
+      rafCallbacks.delete(id);
+    };
+    (globalThis as { window: unknown }).window = {
+      AudioContext: class {
+        state: 'running' = 'running';
+        get currentTime() {
+          return mockAudioTime;
+        }
+        destination = {};
+        constructor() {
+          createdAudioContexts += 1;
+        }
+        createDynamicsCompressor() {
+          return { threshold: makeParam(), ratio: makeParam(), connect() {} };
+        }
+        createGain() {
+          return { gain: makeParam(), connect() {} };
+        }
+        createBiquadFilter() {
+          return { type: 'lowpass', frequency: makeParam(), connect() {} };
+        }
+        createOscillator() {
+          return { type: 'triangle', frequency: makeParam(), connect() {}, start() {}, stop() {} };
+        }
+      },
+    };
+
+    try {
+      class MockPlugin implements ObsidianPluginLike {
+        superLoaded = false;
+        superUnloaded = false;
+        codeProcessors = new Map<
+          string,
+          (source: string, el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void | Promise<void>
+        >();
+        postProcessors: Array<
+          (el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void | Promise<void>
+        > = [];
+        registered: Array<() => void> = [];
+
+        registerMarkdownCodeBlockProcessor(
+          language: string,
+          handler: (
+            source: string,
+            el: HTMLElement,
+            ctx: ObsidianMarkdownContextLike
+          ) => void | Promise<void>
+        ): void {
+          this.codeProcessors.set(language, handler);
+        }
+
+        registerMarkdownPostProcessor(
+          processor: (el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void | Promise<void>
+        ): void {
+          this.postProcessors.push(processor);
+        }
+
+        register(cb: () => void): void {
+          this.registered.push(cb);
+        }
+
+        onload(): void {
+          this.superLoaded = true;
+        }
+
+        onunload(): void {
+          this.superUnloaded = true;
+        }
+      }
+
+      const PluginClass = createNotulaObsidianPluginClass(MockPlugin);
+      const plugin = new PluginClass();
+      plugin.onload();
+
+      expect(plugin.superLoaded).toBe(true);
+      expect(plugin.codeProcessors.has('notula')).toBe(true);
+      expect(plugin.postProcessors.length).toBe(1);
+
+      const blockProcessor = plugin.codeProcessors.get('notula')!;
+      const blockEl = makeMockEl('div', '', '', 600);
+      blockEl.ownerDocument = mockDoc;
+      const children: ObsidianChildLike[] = [];
+
+      blockProcessor(
+        "\\clef treble <c' e' g'>4 d'4 e'4 f'4 | g'4 a'4 b'4 c''4 | d''4 c''4 b'4 a'4 | g'1 |.",
+        blockEl as unknown as HTMLElement,
+        {
+          addChild(c) {
+            children.push(c);
+          },
+        }
+      );
+
+      expect(children.length).toBe(1);
+      expect(observers.length).toBe(1);
+      const wrap = blockEl.children[0]!;
+      expect(wrap.className).toBe('notula-obsidian-block notula-block');
+      expect(wrap.getAttribute('data-notula-rendered')).toBe('1');
+      const toolbar = wrap.children[0]!;
+      expect(toolbar.className).toBe('notula-obsidian-toolbar');
+      const playBtn = toolbar.children[0]!;
+      expect(playBtn.className).toBe('notula-obsidian-play-btn');
+      expect(playBtn.textContent).toBe('▶ Play');
+      const stage = wrap.children[1]!;
+      expect(stage.className).toBe('notula-obsidian-stage');
+      expect(stage.innerHTML).toContain('<path class="notula-glyph');
+      expect(stage.innerHTML).not.toContain('font-family="Bravura');
+      expect(createdAudioContexts).toBe(0); // lazy until Play click
+
+      // Clicking Play lazily creates player + highlighter and activates .notula-playing
+      playBtn.listeners['click']![0]!();
+      expect(createdAudioContexts).toBe(1);
+      expect(playBtn.textContent).toBe('■ Stop');
+      expect(playBtn.classList.contains('is-playing')).toBe(true);
+      mockAudioTime = 0.1;
+      for (const [, cb] of Array.from(rafCallbacks)) {
+        cb();
+      }
+      const queriedGlyphs = (stage as unknown as { __lastQueriedGlyphs?: MockObsidianEl[] })
+        .__lastQueriedGlyphs ?? [];
+      expect(queriedGlyphs.length).toBeGreaterThan(0);
+      expect(queriedGlyphs.some((g) => g.classList.contains('notula-playing'))).toBe(true);
+
+      // Clicking again stops playback and clears .notula-playing
+      playBtn.listeners['click']![0]!();
+      expect(playBtn.textContent).toBe('▶ Play');
+      expect(playBtn.classList.contains('is-playing')).toBe(false);
+      expect(queriedGlyphs.every((g) => !g.classList.contains('notula-playing'))).toBe(true);
+
+      // ResizeObserver updates stage SVG while preserving toolbar & play button
+      const svgBeforeResize = stage.innerHTML;
+      observers[0]!.cb([{ target: blockEl as unknown as Element, contentRect: { width: 360 } }]);
+      expect(stage.innerHTML).not.toBe(svgBeforeResize);
+      expect(wrap.children[0]).toBe(toolbar);
+
+      // Rest-only block omits play toolbar
+      const restEl = makeMockEl('div', '', '', 600);
+      blockProcessor('\\clef treble r1 |.', restEl as unknown as HTMLElement, {});
+      expect(restEl.children[0]!.children.length).toBe(1);
+      expect(restEl.children[0]!.children[0]!.className).toBe('notula-obsidian-stage');
+
+      // Inline markdown post-processor handles notula: and notula-compact:
+      const postEl = makeMockEl('p');
+      const inlineMicro = postEl.appendChild(makeMockEl('code', '', 'notula:F#m7'));
+      const inlineCompact = postEl.appendChild(
+        makeMockEl('code', '', "notula-compact:\\clef treble <c' e' g'>4")
+      );
+      expect(inlineMicro.textContent).toBe('notula:F#m7');
+      expect(inlineCompact.textContent).toContain('notula-compact:');
+
+      const postChildren: ObsidianChildLike[] = [];
+      plugin.postProcessors[0]!(postEl as unknown as HTMLElement, {
+        addChild(c) {
+          postChildren.push(c);
+        },
+      });
+      expect(postEl.children[0]!.className).toBe('notula-inline');
+      expect(postEl.children[0]!.innerHTML).toContain('<path class="notula-glyph');
+      expect(postEl.children[1]!.className).toBe('notula-inline');
+      expect(postEl.children[1]!.innerHTML).toContain('<path class="notula-glyph');
+      expect(postChildren.length).toBe(1);
+
+      // Already-rendered .notula-obsidian-block is skipped safely by post-processor
+      const untouchedSvg = stage.innerHTML;
+      plugin.postProcessors[0]!(wrap as unknown as HTMLElement, {});
+      expect(stage.innerHTML).toBe(untouchedSvg);
+
+      // Cleanup via child onunload + plugin onunload
+      children[0]!.onunload?.();
+      expect(observers[0]!.disconnected).toBe(true);
+      plugin.onunload();
+      expect(plugin.superUnloaded).toBe(true);
+    } finally {
+      (globalThis as { document?: unknown }).document = origDocument;
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
+      (globalThis as { window?: unknown }).window = origWindow;
+      (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = origRaf;
+      (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = origCancelRaf;
+    }
   });
 });

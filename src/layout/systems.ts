@@ -213,14 +213,71 @@ function resolveCrossSlurDirection(
   return computeSlurDirection(spanned.length > 0 ? spanned : fallback);
 }
 
-function maxNonCurveItemsWidth(items: readonly LayoutItem[], baseWidth: number): number {
-  let maxW = baseWidth;
+function measureItemsExtent(
+  items: readonly LayoutItem[],
+  staffThickness: number,
+  baseWidth = 0
+): { totalWidth: number; minY: number; maxY: number } {
+  let totalWidth = baseWidth;
+  let minY = -2.0 - staffThickness / 2;
+  let maxY = 2.0 + staffThickness / 2;
   for (const item of items) {
+    const b = getItemBBox(item);
+    minY = Math.min(minY, b.minY);
+    maxY = Math.max(maxY, b.maxY);
     if (item.kind !== 'polygon' && item.kind !== 'bezierPath') {
-      maxW = Math.max(maxW, getItemBBox(item).maxX);
+      totalWidth = Math.max(totalWidth, b.maxX);
     }
   }
-  return maxW;
+  return { totalWidth, minY, maxY };
+}
+
+function obstacleYRangeAtX(
+  boxes: readonly BBox[],
+  x0: number,
+  x1: number,
+  initMinY = Infinity,
+  initMaxY = -Infinity
+): { minY: number; maxY: number } {
+  let minY = initMinY;
+  let maxY = initMaxY;
+  for (const b of boxes) {
+    if (b.maxX >= x0 - 0.1 && b.minX <= x1 + 0.1) {
+      minY = Math.min(minY, b.minY);
+      maxY = Math.max(maxY, b.maxY);
+    }
+  }
+  return { minY, maxY };
+}
+
+function maxGlyphMaxX(
+  items: readonly GlyphBox[],
+  initMax: number,
+  start = 0,
+  end = items.length
+): number {
+  let maxX = initMax;
+  for (let i = start; i < end; i++) {
+    maxX = Math.max(maxX, items[i]!.bbox.maxX);
+  }
+  return maxX;
+}
+
+function hasSecondaryVoice(m: MeasureIR): boolean {
+  return m.voices.length >= 2 && m.voices.some((v, idx) => idx > 0 && v.events.length > 0);
+}
+
+function resolveEndBarlineKind(kind: BarlineKind, isSystemEndBeforeScoreEnd: boolean): BarlineKind {
+  if (!isSystemEndBeforeScoreEnd) return kind;
+  return kind === ':|:' ? ':|' : kind === '|:' ? '|' : kind;
+}
+
+interface SystemSolveOptions {
+  readonly isCompact: boolean;
+  readonly suppressTempos: boolean;
+  readonly hideTimeSig: boolean;
+  readonly suppressFinalImplicitBarline: boolean;
+  readonly targetWidth?: number;
 }
 
 interface BuiltColSlot {
@@ -324,8 +381,7 @@ function buildPreparedStaves(
 ): PreparedStaff[] {
   return ir.staves.map((staff) => {
     const measures: PreparedMeasureStaff[] = staff.measures.map((m) => {
-      const hasTwoVoices =
-        m.voices.length >= 2 && m.voices.some((v, idx) => idx > 0 && v.events.length > 0);
+      const hasTwoVoices = hasSecondaryVoice(m);
       const voiceDir = (vIdx: number): 'up' | 'down' | undefined =>
         hasTwoVoices ? (vIdx === 0 ? 'up' : vIdx === 1 ? 'down' : undefined) : undefined;
       const beamedStemDir = new Map<string, 'up' | 'down'>();
@@ -424,17 +480,14 @@ function buildPreparedStaves(
 
       const beatSlices = new Map<string, ColumnLayout[]>();
       for (const [k, bucket] of voiceBuckets.entries()) {
+        let rawCols: ColumnLayout[];
         if (bucket.v1 && bucket.v2) {
           const resolved = resolveVoicePairCollision(bucket.v1, bucket.v2, metrics);
-          beatSlices.set(k, [
-            attachDynamicLocal(resolved.v1, palette, metrics),
-            attachDynamicLocal(resolved.v2, palette, metrics),
-          ]);
-        } else if (bucket.v1) {
-          beatSlices.set(k, [attachDynamicLocal(bucket.v1, palette, metrics)]);
-        } else if (bucket.v2) {
-          beatSlices.set(k, [attachDynamicLocal(bucket.v2, palette, metrics)]);
+          rawCols = [resolved.v1, resolved.v2];
+        } else {
+          rawCols = [bucket.v1 ?? bucket.v2!];
         }
+        beatSlices.set(k, rawCols.map((c) => attachDynamicLocal(c, palette, metrics)));
       }
 
       return {
@@ -528,17 +581,17 @@ function preindexHairpins(
     const dynByBeatSide = new Map<string, DynamicLocalSpec>();
     for (let mIdx = 0; mIdx < ps.measures.length; mIdx++) {
       const pm = ps.measures[mIdx]!;
+      const addBeatDyn = (bKey: string, dl: DynamicLocalSpec): void => {
+        const dk = `${mIdx}:${bKey}:${dl.placement}`;
+        if (!dynByBeatSide.has(dk)) dynByBeatSide.set(dk, dl);
+      };
       for (const [bKey, cols] of pm.beatSlices.entries()) {
         for (const col of cols) {
-          if (col.dynamicLocal) {
-            const dk = `${mIdx}:${bKey}:${col.dynamicLocal.placement}`;
-            if (!dynByBeatSide.has(dk)) dynByBeatSide.set(dk, col.dynamicLocal);
-          }
+          if (col.dynamicLocal) addBeatDyn(bKey, col.dynamicLocal);
         }
       }
       for (const [bKey, spec] of pm.spacerDynamicsByBeat.entries()) {
-        const dk = `${mIdx}:${bKey}:${spec.placement}`;
-        if (!dynByBeatSide.has(dk)) dynByBeatSide.set(dk, spec);
+        addBeatDyn(bKey, spec);
       }
     }
 
@@ -718,13 +771,7 @@ function solveSystemMeasures(
   dMin: Rational,
   sMin: number,
   metrics: SmuflMetrics,
-  options: {
-    readonly isCompact: boolean;
-    readonly suppressTempos: boolean;
-    readonly hideTimeSig: boolean;
-    readonly suppressFinalImplicitBarline: boolean;
-    readonly targetWidth?: number;
-  }
+  options: SystemSolveOptions
 ): SolvedSystemGeometry {
   const staffCount = preparedStaves.length;
   const preambleItemsByStaff: GlyphBox[][] = Array.from({ length: staffCount }, () => []);
@@ -773,6 +820,32 @@ function solveSystemMeasures(
   const beat0DynTimelineSides = new Set<string>();
   const hasBeat0Side = (m: number, s: number, side: string): boolean =>
     beat0DynTimelineSides.has(`${m}:${s}:${side}`);
+  const forEachStaffSliceDyn = (
+    col: ColumnLayout,
+    slice: MeasureBeatSlice,
+    staffIdx: number,
+    fn: (dl: DynamicLocalSpec) => void
+  ): void => {
+    if (col.dynamicLocal) fn(col.dynamicLocal);
+    for (const sd of slice.spacerDynamics) {
+      if (sd.staffIdx === staffIdx) fn(sd.spec);
+    }
+  };
+  const setFullRestBeat0Anchors = (
+    sliceMap: Map<string, number>,
+    anchorMap: Map<string, number>,
+    mIdx: number,
+    staffIdx: number,
+    evId: string,
+    midX: number
+  ): void => {
+    for (const side of ['above', 'below'] as const) {
+      if (!hasBeat0Side(mIdx, staffIdx, side)) {
+        sliceMap.set(`${evId}:${side}`, midX - commonSharedRelX);
+        anchorMap.set(`${evId}:${side}`, midX);
+      }
+    }
+  };
   const preBarlineGap = options.isCompact ? 0.45 : SPACING_CONSTANTS.preBarlineGap;
   const resolveHairpinStartX = (ihp: {
     readonly startDynEventId?: string;
@@ -881,10 +954,7 @@ function solveSystemMeasures(
 
     if (isSystemStart) {
       for (let s = 0; s < staffCount; s++) {
-        let inkRight = staffStartX;
-        for (const item of preambleItemsByStaff[s]!) {
-          inkRight = Math.max(inkRight, item.bbox.maxX);
-        }
+        let inkRight = maxGlyphMaxX(preambleItemsByStaff[s]!, staffStartX);
         if (openBuiltRightEdgeX !== undefined) {
           inkRight = Math.max(inkRight, openBuiltRightEdgeX);
         }
@@ -927,10 +997,7 @@ function solveSystemMeasures(
 
     const hasPolyOrMulti =
       staffCount > 1 ||
-      preparedStaves.some((ps) => {
-        const m = ps.measures[mIdx]!.measure;
-        return m.voices.length >= 2 && m.voices.some((v, idx) => idx > 0 && v.events.length > 0);
-      });
+      preparedStaves.some((ps) => hasSecondaryVoice(ps.measures[mIdx]!.measure));
 
     const measureLeftBoundNat =
       mIdx === startM
@@ -1014,10 +1081,7 @@ function solveSystemMeasures(
           needHalfSpan(prevDyn.anchorX + prevDyn.rightInkRel + ARTICULATION_CONSTANTS.dynamicHorizontalGap - dl.leftInkRel);
         }
       };
-      if (col.dynamicLocal) needDynSpan(col.dynamicLocal);
-      for (const sd of restSlice.spacerDynamics) {
-        if (sd.staffIdx === slot.staffIdx) needDynSpan(sd.spec);
-      }
+      forEachStaffSliceDyn(col, restSlice, slot.staffIdx, needDynSpan);
       const restEventIds = new Set<string>([col.event.id]);
       for (const se of restSlice.staffEvents) {
         if (se.staffIdx === slot.staffIdx) restEventIds.add(se.eventId);
@@ -1051,14 +1115,10 @@ function solveSystemMeasures(
       }
     }
 
-    const effectiveClosingBarline: BarlineKind =
+    const effectiveClosingBarline = resolveEndBarlineKind(
+      refMeasure.barline,
       mIdx === endM && endM < totalMeasureCount - 1
-        ? refMeasure.barline === ':|:'
-          ? ':|'
-          : refMeasure.barline === '|:'
-            ? '|'
-            : refMeasure.barline
-        : refMeasure.barline;
+    );
 
     if (slices.length === 0) {
       for (const pt of emptyMeasureTempos) {
@@ -1404,26 +1464,25 @@ function solveSystemMeasures(
       for (const { slot, slice: restSlice } of fullRestEntries) {
         const provColX = provMidX - restCenterRelX(slot.col, metrics);
         for (const se of restSlice.staffEvents) {
-          if (se.staffIdx !== slot.staffIdx) continue;
-          for (const side of ['above', 'below'] as const) {
-            if (!hasBeat0Side(mIdx, slot.staffIdx, side)) {
-              runningSliceXByEventId.set(`${se.eventId}:${side}`, provMidX - commonSharedRelX);
-              runningAnchorXByEventId.set(`${se.eventId}:${side}`, provMidX);
-            }
+          if (se.staffIdx === slot.staffIdx) {
+            setFullRestBeat0Anchors(
+              runningSliceXByEventId,
+              runningAnchorXByEventId,
+              mIdx,
+              slot.staffIdx,
+              se.eventId,
+              provMidX
+            );
           }
         }
-        const setDyn = (dl: DynamicLocalSpec): void => {
+        forEachStaffSliceDyn(slot.col, restSlice, slot.staffIdx, (dl) => {
           if (!hasBeat0Side(mIdx, slot.staffIdx, dl.placement)) {
             lastDynByStaffSide.set(`${slot.staffIdx}:${dl.placement}`, {
               anchorX: provMidX,
               rightInkRel: dl.rightInkRel,
             });
           }
-        };
-        if (slot.col.dynamicLocal) setDyn(slot.col.dynamicLocal);
-        for (const sd of restSlice.spacerDynamics) {
-          if (sd.staffIdx === slot.staffIdx) setDyn(sd.spec);
-        }
+        });
         if (slot.col.belowLabelLocal) {
           lastBelowByStaff[slot.staffIdx] = {
             x: provColX,
@@ -1545,10 +1604,12 @@ function solveSystemMeasures(
       if (prevBar) leftBoundX = Math.max(leftBoundX, barRightX(prevBar, metrics));
       for (const batch of inlinePreambleBatches) {
         if (batch.measureIdx !== mIdx) continue;
-        const stItems = preambleItemsByStaff[batch.staffIdx]!;
-        for (let j = 0; j < batch.count; j++) {
-          leftBoundX = Math.max(leftBoundX, stItems[batch.startIdx + j]!.bbox.maxX);
-        }
+        leftBoundX = maxGlyphMaxX(
+          preambleItemsByStaff[batch.staffIdx]!,
+          leftBoundX,
+          batch.startIdx,
+          batch.startIdx + batch.count
+        );
       }
     }
     for (const ob of openingBarlines) {
@@ -1595,12 +1656,14 @@ function solveSystemMeasures(
       anchorXByEventId.set(se.eventId, sp.x + se.anchorRelX);
       const fr = fullRestAnchorByStaff.get(se.staffIdx);
       if (fr) {
-        for (const side of ['above', 'below'] as const) {
-          if (!hasBeat0Side(sp.measureIdx, se.staffIdx, side)) {
-            sliceXByEventId.set(`${se.eventId}:${side}`, fr.midX - commonSharedRelX);
-            anchorXByEventId.set(`${se.eventId}:${side}`, fr.midX);
-          }
-        }
+        setFullRestBeat0Anchors(
+          sliceXByEventId,
+          anchorXByEventId,
+          sp.measureIdx,
+          se.staffIdx,
+          se.eventId,
+          fr.midX
+        );
       }
     }
   }
@@ -1649,14 +1712,7 @@ function partitionMeasuresIntoSystems(
   dMin: Rational,
   sMin: number,
   metrics: SmuflMetrics,
-  options: {
-    readonly isCompact: boolean;
-    readonly suppressTempos: boolean;
-    readonly hideTimeSig: boolean;
-    readonly suppressFinalImplicitBarline: boolean;
-    readonly targetWidth?: number;
-    readonly maxWidth?: number;
-  }
+  options: SystemSolveOptions & { readonly maxWidth?: number }
 ): SystemPlan[] {
   const M = preparedStaves[0]!.measures.length;
   const refMeasures = preparedStaves[0]!.measures.map((pm) => pm.measure);
@@ -1705,12 +1761,7 @@ function partitionMeasuresIntoSystems(
       dMin,
       sMin,
       metrics,
-      {
-        isCompact: options.isCompact,
-        suppressTempos: options.suppressTempos,
-        hideTimeSig: options.hideTimeSig,
-        suppressFinalImplicitBarline: options.suppressFinalImplicitBarline,
-      }
+      options
     );
     const res = { w: solved.naturalWidth, springW: solved.totalSpringWeight };
     natWidthCache.set(key, res);
@@ -1771,29 +1822,6 @@ function partitionMeasuresIntoSystems(
   return plans;
 }
 
-function measureItemsVerticalEnvelope(
-  items: readonly LayoutItem[],
-  staffThickness: number
-): { minY: number; maxY: number } {
-  let minY = -2.0 - staffThickness / 2;
-  let maxY = 2.0 + staffThickness / 2;
-  for (const item of items) {
-    const b = getItemBBox(item);
-    minY = Math.min(minY, b.minY);
-    maxY = Math.max(maxY, b.maxY);
-  }
-  return { minY, maxY };
-}
-
-function computeItemsFullBBox(
-  items: readonly LayoutItem[],
-  staffRightX: number,
-  staffThickness: number
-): { totalWidth: number; minY: number; maxY: number } {
-  const env = measureItemsVerticalEnvelope(items, staffThickness);
-  return { totalWidth: maxNonCurveItemsWidth(items, staffRightX), minY: env.minY, maxY: env.maxY };
-}
-
 function layoutSystemVoltas(
   voltas: readonly VoltaRegionIR[],
   sys: SolvedSystemGeometry,
@@ -1833,15 +1861,10 @@ function layoutSystemVoltas(
     return barRightX(closeBar, metrics);
   };
 
-  const computeReqRoofY = (x0: number, x1: number): number => {
-    let maxObsY = baseStaffTopY;
-    for (const b of obstacleBoxes) {
-      if (b.maxX >= x0 - 0.1 && b.minX <= x1 + 0.1) {
-        maxObsY = Math.max(maxObsY, b.maxY);
-      }
-    }
-    return maxObsY + VOLTA_CONSTANTS.minClearance + VOLTA_CONSTANTS.hookLength;
-  };
+  const computeReqRoofY = (x0: number, x1: number): number =>
+    obstacleYRangeAtX(obstacleBoxes, x0, x1, Infinity, baseStaffTopY).maxY +
+    VOLTA_CONSTANTS.minClearance +
+    VOLTA_CONSTANTS.hookLength;
 
   const out: LayoutItem[] = [];
   for (const volta of voltas) {
@@ -1900,31 +1923,19 @@ function layoutSystemVoltas(
         role: 'voltaBracket',
       });
 
-      if (sl.drawLeftHook) {
-        const lx = sl.startX + ht;
+      const pushHook = (hx: number): void => {
         out.push({
           kind: 'line',
-          x1: lx,
+          x1: hx,
           y1: sharedRoofY - VOLTA_CONSTANTS.hookLength,
-          x2: lx,
+          x2: hx,
           y2: sharedRoofY + ht,
           thickness,
           role: 'voltaBracket',
         });
-      }
-
-      if (sl.drawRightHook) {
-        const rx = sl.endX - ht;
-        out.push({
-          kind: 'line',
-          x1: rx,
-          y1: sharedRoofY - VOLTA_CONSTANTS.hookLength,
-          x2: rx,
-          y2: sharedRoofY + ht,
-          thickness,
-          role: 'voltaBracket',
-        });
-      }
+      };
+      if (sl.drawLeftHook) pushHook(sl.startX + ht);
+      if (sl.drawRightHook) pushHook(sl.endX - ht);
 
       const labelX =
         sl.startX +
@@ -2052,15 +2063,11 @@ function layoutSystemOttavas(
 
     const spanLeftMinX = labelMinX;
     const spanRightMaxX = Math.max(labelMaxX, endX);
-
-    let maxObsY = -Infinity;
-    let minObsY = Infinity;
-    for (const b of obstacleBoxes) {
-      if (b.maxX >= spanLeftMinX - 0.1 && b.minX <= spanRightMaxX + 0.1) {
-        maxObsY = Math.max(maxObsY, b.maxY);
-        minObsY = Math.min(minObsY, b.minY);
-      }
-    }
+    const { minY: minObsY, maxY: maxObsY } = obstacleYRangeAtX(
+      obstacleBoxes,
+      spanLeftMinX,
+      spanRightMaxX
+    );
 
     let glyphY: number;
     let lineY: number;
@@ -2163,6 +2170,12 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
     }
   }
 
+  const baseSolveOpts: SystemSolveOptions = {
+    isCompact,
+    suppressTempos,
+    hideTimeSig,
+    suppressFinalImplicitBarline,
+  };
   const plans = partitionMeasuresIntoSystems(
     preparedStaves,
     incomingByStaffMeasure,
@@ -2172,14 +2185,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
     dMin,
     sMin,
     metrics,
-    {
-      isCompact,
-      suppressTempos,
-      hideTimeSig,
-      suppressFinalImplicitBarline,
-      targetWidth,
-      maxWidth,
-    }
+    { ...baseSolveOpts, targetWidth, maxWidth }
   );
 
   const solvedSystems = plans.map((plan) =>
@@ -2195,13 +2201,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       dMin,
       sMin,
       metrics,
-      {
-        isCompact,
-        suppressTempos,
-        hideTimeSig,
-        suppressFinalImplicitBarline,
-        targetWidth: plan.targetWidth,
-      }
+      { ...baseSolveOpts, targetWidth: plan.targetWidth }
     )
   );
 
@@ -2294,15 +2294,14 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         columnsById.set(col.event.id, placed);
         staffCols.push(placed);
 
-        for (const arr of [col.graceItems, col.arpeggios, col.ledgerLines]) {
+        const pushShifted = (arr: readonly LayoutItem[]): void => {
           for (const it of arr) colItems.push(shiftItemX(it, x));
-        }
+        };
+        for (const arr of [col.graceItems, col.arpeggios, col.ledgerLines]) pushShifted(arr);
         if (!col.unisonMergedIntoV1) {
           for (const h of col.heads) colItems.push(shiftItemX(h.glyph, x));
         }
-        for (const arr of [col.accidentals, col.dots]) {
-          for (const it of arr) colItems.push(shiftItemX(it, x));
-        }
+        for (const arr of [col.accidentals, col.dots]) pushShifted(arr);
         for (const opt of [
           col.restGlyph,
           col.breathGlyph,
@@ -2711,7 +2710,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         }
       }
 
-      const env = measureItemsVerticalEnvelope(staffItems, staffThickness);
+      const env = measureItemsExtent(staffItems, staffThickness);
 
       staffLocals.push({
         items: staffItems,
@@ -2772,7 +2771,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       }
     }
 
-    const sysEnvLocal = measureItemsVerticalEnvelope(sysItemsLocal, staffThickness);
+    const sysEnvLocal = measureItemsExtent(sysItemsLocal, staffThickness, sys.finalWidth);
 
     // SYS-05: Compute system global Y offset
     let sysOffsetY = 0;
@@ -2805,7 +2804,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
     const measureIndices: number[] = [];
     for (let m = sys.startM; m <= sys.endM; m++) measureIndices.push(m);
 
-    const sysWidthFromItems = maxNonCurveItemsWidth(sysItemsLocal, sys.finalWidth);
+    const sysWidthFromItems = sysEnvLocal.totalWidth;
     const effectiveWidthLimit = plans[sysIdx]?.targetWidth ?? maxWidth ?? targetWidth;
     if (effectiveWidthLimit !== undefined && sysWidthFromItems > effectiveWidthLimit + 1e-6) {
       anyOverflowed = true;
@@ -2825,7 +2824,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
     prevSysBottomStaffAbsY = absStaffYs[absStaffYs.length - 1]!;
   }
 
-  const bounds = computeItemsFullBBox(allItems, globalMaxWidth, staffThickness);
+  const bounds = measureItemsExtent(allItems, staffThickness, globalMaxWidth);
 
   return {
     width: bounds.totalWidth,
