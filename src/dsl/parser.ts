@@ -1,34 +1,37 @@
-import type {
-  ArpeggioAst,
-  ArpeggioKind,
-  ArticulationAst,
-  ArticulationKind,
-  AstDocument,
-  AstDuration,
-  AstPitch,
-  AstStatement,
-  BarlineKind,
-  BaseDurationDen,
-  BreathMarkAst,
-  BreathMarkKind,
-  ClefName,
-  Diagnostic,
-  DynamicAst,
-  DynamicKind,
-  FingeringAst,
-  FingeringDigit,
-  HairpinKind,
-  HairpinMarkAst,
-  MarkPlacement,
-  OrnamentAst,
-  OrnamentKind,
-  OttavaShift,
-  PedalKind,
-  PedalMarkAst,
-  ScaleDegreeAst,
-  Span,
-  TremoloAst,
-  TremoloDiv,
+import {
+  hasOwn,
+  parseLeadSheetChordText,
+  type ArpeggioAst,
+  type ArpeggioKind,
+  type ArticulationAst,
+  type ArticulationKind,
+  type AstDocument,
+  type AstDuration,
+  type AstPitch,
+  type AstStatement,
+  type BarlineKind,
+  type BaseDurationDen,
+  type BreathMarkAst,
+  type BreathMarkKind,
+  type ClefName,
+  type Diagnostic,
+  type DynamicAst,
+  type DynamicKind,
+  type FingeringAst,
+  type FingeringDigit,
+  type HairpinKind,
+  type HairpinMarkAst,
+  type LeadSheetChordAst,
+  type MarkPlacement,
+  type OrnamentAst,
+  type OrnamentKind,
+  type OttavaShift,
+  type PedalKind,
+  type PedalMarkAst,
+  type ScaleDegreeAst,
+  type Span,
+  type TremoloAst,
+  type TremoloDiv,
 } from './ast.js';
 import { MAX_INPUT_LENGTH, tokenize, type Token } from './lexer.js';
 
@@ -64,7 +67,7 @@ const TOKEN_HOST_LABELS: Readonly<Record<string, string>> = {
   lbracket: '[',
   rbracket: ']',
 };
-const ORPHAN_ARG_TYPE: Readonly<Record<string, Token['type']>> = { tremolo: 'int', deg: 'string' };
+const ORPHAN_ARG_TYPE: Readonly<Record<string, Token['type']>> = { tremolo: 'int', deg: 'string', ch: 'string' };
 const SIMPLE_STMT_MAP: Readonly<
   Record<
     string,
@@ -101,13 +104,14 @@ const TEMPO_STOP_TOKENS = new Set<Token['type']>([
 function isPostfixCmd(name: string): boolean {
   return (
     name === 'deg' ||
+    name === 'ch' ||
     name === 'tremolo' ||
     name === 'fermata' ||
     ALL_DYNAMICS.has(name as DynamicKind) ||
     ALL_ORNAMENTS.has(name as OrnamentKind) ||
-    Object.hasOwn(PEDAL_MAP, name) ||
-    Object.hasOwn(ARPEGGIO_MAP, name) ||
-    Object.hasOwn(BREATH_MAP, name)
+    hasOwn(PEDAL_MAP, name) ||
+    hasOwn(ARPEGGIO_MAP, name) ||
+    hasOwn(BREATH_MAP, name)
   );
 }
 
@@ -292,6 +296,7 @@ export function parse(source: string): AstDocument {
     belowLabels: string[];
     fingerings: FingeringAst[];
     scaleDegrees: ScaleDegreeAst[];
+    chordSymbol?: LeadSheetChordAst;
     articulations: ArticulationAst[];
     ornaments: OrnamentAst[];
     dynamics: DynamicAst[];
@@ -311,6 +316,7 @@ export function parse(source: string): AstDocument {
     const belowLabels: string[] = [];
     const fingerings: FingeringAst[] = [];
     const scaleDegrees: ScaleDegreeAst[] = [];
+    let chordSymbol: LeadSheetChordAst | undefined;
     const articulations: ArticulationAst[] = [];
     const ornaments: OrnamentAst[] = [];
     const dynamics: DynamicAst[] = [];
@@ -412,6 +418,31 @@ export function parse(source: string): AstDocument {
               placement: placement === 'below' ? 'below' : 'above',
               span: tokSp,
             });
+          }
+        );
+      } else if (name === 'ch') {
+        parseArgPostfix(
+          'string',
+          '\\ch',
+          'PARSE_INVALID_CHORD',
+          'Expected string after \\ch',
+          cmdSpan,
+          placementOpSpan,
+          (strTok, tokSp) => {
+            if (placement === 'below') {
+              err('PARSE_INVALID_CHORD_PLACEMENT', 'Chord symbol \\ch cannot be placed below staff', tokSp);
+              return;
+            }
+            const trimmed = strTok.value.trim();
+            if (strTok.unclosed || !trimmed || parseLeadSheetChordText(trimmed) === null) {
+              err('PARSE_INVALID_CHORD', `Invalid \\ch "${strTok.value}"`, tokSp);
+              return;
+            }
+            if (chordSymbol !== undefined) {
+              warn('PARSE_DUPLICATE_CHORD', 'Duplicate \\ch ignored', tokSp);
+              return;
+            }
+            chordSymbol = { text: trimmed, span: tokSp };
           }
         );
       } else if (ALL_ORNAMENTS.has(name as OrnamentKind)) {
@@ -539,8 +570,8 @@ export function parse(source: string): AstDocument {
           // handled above
         } else if (arg.type === 'int') {
           pushFingering(opTok.span, 'above', '-');
-        } else if (arg.type === 'command' && (arg.name in BREATH_MAP || arg.name === 'tremolo')) {
-          runCmdPostfix('auto', opTok.span);
+        } else if (arg.type === 'command' && (arg.name in BREATH_MAP || arg.name === 'tremolo' || arg.name === 'ch')) {
+          runCmdPostfix(arg.name === 'ch' ? 'below' : 'auto', opTok.span);
         } else {
           err('PARSE_INVALID_POSTFIX', 'Invalid "-" postfix', opTok.span);
         }
@@ -568,6 +599,7 @@ export function parse(source: string): AstDocument {
       belowLabels,
       fingerings,
       scaleDegrees,
+      ...(chordSymbol ? { chordSymbol } : {}),
       articulations,
       ornaments,
       dynamics,
@@ -621,7 +653,7 @@ export function parse(source: string): AstDocument {
 
   const parseCommand = (out: AstStatement[]): void => {
     const cmd = next() as Extract<Token, { type: 'command' }>;
-    const simple = Object.hasOwn(SIMPLE_STMT_MAP, cmd.name) ? SIMPLE_STMT_MAP[cmd.name] : undefined;
+    const simple = hasOwn(SIMPLE_STMT_MAP, cmd.name) ? SIMPLE_STMT_MAP[cmd.name] : undefined;
     if (simple) {
       out.push({ ...simple, span: cmd.span } as AstStatement);
       return;
@@ -1192,6 +1224,7 @@ export function parse(source: string): AstDocument {
     tremolos: nonEmpty(post.tremolos),
     fingerings: nonEmpty(post.fingerings),
     scaleDegrees: nonEmpty(post.scaleDegrees),
+    ...(post.chordSymbol ? { chordSymbol: post.chordSymbol } : {}),
   });
 
   const parseStatementList = (stopAtRBrace: boolean, stopAtPolyDelim = false): AstStatement[] => {

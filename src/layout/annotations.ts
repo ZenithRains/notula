@@ -1,4 +1,4 @@
-import type { BaseDurationDen } from '../dsl/ast.js';
+import { hasOwn, type BaseDurationDen, type ParsedLeadSheetChord } from '../dsl/ast.js';
 import type { ScaleDegreeIR, TempoMarkIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { cubicPoint } from './ties-slurs.js';
@@ -9,6 +9,7 @@ import {
   type BBox,
   type BelowLabelSpec,
   type BezierCurveShape,
+  type ChordSymbolLocalSpec,
   type ColumnLayout,
   type GlyphBox,
   type LayoutItem,
@@ -53,7 +54,7 @@ export function resolveHighlightColor(
 ): string | undefined {
   if (!tagOrHex) return undefined;
   for (const pal of [customPalette, DEFAULT_PALETTE]) {
-    if (pal && Object.hasOwn(pal, tagOrHex)) {
+    if (pal && hasOwn(pal, tagOrHex)) {
       const val = pal[tagOrHex];
       if (typeof val === 'string' && val.trim().length > 0) return val;
     }
@@ -84,9 +85,9 @@ export function estimateTextWidthSp(
       (code >= 0xff00 && code <= 0xffef)
     ) {
       units += 1.0;
-    } else if (Object.hasOwn(CHAR_WIDTH_MAP, ch)) {
+    } else if (hasOwn(CHAR_WIDTH_MAP, ch)) {
       units += CHAR_WIDTH_MAP[ch]!;
-    } else if ("lj1.,:;'|! ".includes(ch)) {
+    } else if ("lj.,:;'|! ".includes(ch)) {
       units += 0.34;
     } else if ('MWmw@%&QGO'.includes(ch)) {
       units += 0.78;
@@ -112,7 +113,9 @@ export function makeTextBox(
     safetyBoost?: number;
   }
 ): TextBox {
-  const safetyBoost = options?.safetyBoost ?? (role === 'romanRoot' ? 1.04 : 1.08);
+  const baseSafety = options?.safetyBoost ?? (role === 'romanRoot' ? 1.04 : 1.08);
+  const boldBoost = role === 'chordSymbol' && options?.bold ? 1.12 : 1.0;
+  const safetyBoost = baseSafety * boldBoost;
   const w = estimateTextWidthSp(text, fontSizeSp, options?.italic, safetyBoost);
   const ascent = fontSizeSp * 0.78;
   const descent = fontSizeSp * 0.22;
@@ -468,6 +471,172 @@ export function buildScaleDegreeLocalItems(
   };
 }
 
+export const ACC_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
+  '#': 'accidentalSharp',
+  '##': 'accidentalDoubleSharp',
+  x: 'accidentalDoubleSharp',
+  b: 'accidentalFlat',
+  bb: 'accidentalDoubleFlat',
+  n: 'accidentalNatural',
+};
+
+export const CHORD_SYMBOL_CONSTANTS = {
+  displayScale: 0.62,
+  rootFontSizeSp: 2.8,
+  qualityFontSizeSp: 2.25,
+  slashFontSizeSp: 2.4,
+  bassFontSizeSp: 2.65,
+  rootAccGapSp: 0.08,
+  rootAccYSp: 1.45,
+  rootAccScale: 0.65,
+  qualGapSp: 0.04,
+  qualAccGapSp: 0.05,
+  qualAccYSp: 1.25,
+  qualAccScale: 0.52,
+  bassAccGapSp: 0.06,
+  bassAccYSp: 1.35,
+  bassAccScale: 0.62,
+} as const;
+
+export interface LeadSheetChordBuildOptions {
+  readonly scale?: number;
+  readonly textRole?: TextBox['role'];
+  readonly boldRoot?: boolean;
+  readonly boldText?: boolean;
+  readonly color?: string;
+  readonly highlightTag?: string;
+}
+
+export function buildLeadSheetChordLocalItems(
+  chord: ParsedLeadSheetChord,
+  metrics: SmuflMetrics,
+  options: LeadSheetChordBuildOptions = {}
+): { items: LayoutItem[]; width: number; minX: number; maxX: number; minY: number; maxY: number } {
+  const scale = options.scale ?? 1.0;
+  const textRole = options.textRole ?? 'chordSymbol';
+  const boldRoot = options.boldRoot ?? false;
+  const boldText = options.boldText ?? false;
+  const { color, highlightTag } = options;
+
+  const items: LayoutItem[] = [];
+  let cursorX = 0;
+
+  const pushText = (text: string, baseFontSize: number, baseGapX = 0, bold = false): void => {
+    const tb = makeTextBox(text, cursorX + baseGapX * scale, 0, baseFontSize * scale, 'start', textRole, {
+      ...(bold ? { bold: true } : {}),
+      ...(color !== undefined ? { color } : {}),
+      ...(highlightTag !== undefined ? { highlightTag } : {}),
+    });
+    items.push(tb);
+    cursorX = tb.bbox.maxX;
+  };
+
+  const pushAcc = (acc: string | undefined, baseGapX: number, baseY: number, baseAccScale: number): void => {
+    if (!acc || !hasOwn(ACC_GLYPH_MAP, acc)) return;
+    const gName = ACC_GLYPH_MAP[acc]!;
+    const accScale = baseAccScale * scale;
+    const gm = metrics.glyphs[gName];
+    const g = makeGlyphBox(
+      gName,
+      cursorX + baseGapX * scale - gm.bBoxSW[0] * accScale,
+      baseY * scale,
+      'accidental',
+      metrics,
+      accScale,
+      undefined,
+      color,
+      highlightTag
+    );
+    items.push(g);
+    cursorX = g.bbox.maxX;
+  };
+
+  pushText(chord.root, CHORD_SYMBOL_CONSTANTS.rootFontSizeSp, 0, boldRoot);
+  pushAcc(
+    chord.rootAccidental,
+    CHORD_SYMBOL_CONSTANTS.rootAccGapSp,
+    CHORD_SYMBOL_CONSTANTS.rootAccYSp,
+    CHORD_SYMBOL_CONSTANTS.rootAccScale
+  );
+
+  if (chord.quality.length > 0) {
+    const altRe = /(##|x|#|bb|b)(?=\d)/g;
+    let lastIdx = 0;
+    let am: RegExpExecArray | null;
+    while ((am = altRe.exec(chord.quality)) !== null) {
+      if (am.index > lastIdx) {
+        pushText(
+          chord.quality.slice(lastIdx, am.index),
+          CHORD_SYMBOL_CONSTANTS.qualityFontSizeSp,
+          CHORD_SYMBOL_CONSTANTS.qualGapSp,
+          boldText
+        );
+      }
+      pushAcc(
+        am[1],
+        CHORD_SYMBOL_CONSTANTS.qualAccGapSp,
+        CHORD_SYMBOL_CONSTANTS.qualAccYSp,
+        CHORD_SYMBOL_CONSTANTS.qualAccScale
+      );
+      lastIdx = am.index + am[0].length;
+    }
+    if (lastIdx < chord.quality.length) {
+      pushText(
+        chord.quality.slice(lastIdx),
+        CHORD_SYMBOL_CONSTANTS.qualityFontSizeSp,
+        CHORD_SYMBOL_CONSTANTS.qualGapSp,
+        boldText
+      );
+    }
+  }
+
+  if (chord.bass) {
+    pushText('/', CHORD_SYMBOL_CONSTANTS.slashFontSizeSp, CHORD_SYMBOL_CONSTANTS.qualGapSp, boldText);
+    pushText(chord.bass, CHORD_SYMBOL_CONSTANTS.bassFontSizeSp, CHORD_SYMBOL_CONSTANTS.qualGapSp, boldRoot);
+    pushAcc(
+      chord.bassAccidental,
+      CHORD_SYMBOL_CONSTANTS.bassAccGapSp,
+      CHORD_SYMBOL_CONSTANTS.bassAccYSp,
+      CHORD_SYMBOL_CONSTANTS.bassAccScale
+    );
+  }
+
+  const box = itemsUnionBBox(items);
+  return {
+    items,
+    width: box.maxX - box.minX,
+    minX: box.minX,
+    maxX: box.maxX,
+    minY: box.minY,
+    maxY: box.maxY,
+  };
+}
+
+export function buildChordSymbolLocalSpec(
+  chord: ParsedLeadSheetChord,
+  headCenterRelX: number,
+  color: string | undefined,
+  highlightTag: string | undefined,
+  metrics: SmuflMetrics
+): ChordSymbolLocalSpec {
+  const built = buildLeadSheetChordLocalItems(chord, metrics, {
+    scale: CHORD_SYMBOL_CONSTANTS.displayScale,
+    textRole: 'chordSymbol',
+    boldRoot: true,
+    boldText: true,
+    color,
+    highlightTag,
+  });
+  const items = headCenterRelX !== 0 ? built.items.map((it) => shiftItemX(it, headCenterRelX)) : built.items;
+  return {
+    items,
+    minX: built.minX + headCenterRelX,
+    maxX: built.maxX + headCenterRelX,
+    minY: built.minY,
+    maxY: built.maxY,
+  };
+}
+
 export function buildBelowAnnotationLocalItems(
   labels: readonly string[],
   centerRelX: number,
@@ -681,12 +850,13 @@ export function layoutTextAnnotations(
     placedBelowBoxes.push(placedBox);
   }
 
-  // Above analytical labels & scale degrees checking ALL horizontally overlapping placed items (PED-04, DEG-01)
+  // Above analytical labels & scale degrees checking ALL horizontally overlapping placed items (PED-04, DEG-01, CHORD-SYM-01)
   const placedAboveBoxes: BBox[] = [];
-  const computeAboveMinY = (xMin: number, xMax: number, eventId: string): number => {
-    const env = overlapYRangeAtX(allBoxes, xMin, xMax, -2.0, 2.0);
+  const staffTopInkY = 2.0 + metrics.engravingDefaults.staffLineThickness / 2;
+  const computeAboveMinY = (xMin: number, xMax: number, eventId: string, floorMaxY = 2.0): number => {
+    const env = overlapYRangeAtX(allBoxes, xMin, xMax, -2.0, floorMaxY);
     const fingTop = colFingeringBounds.get(eventId)?.maxY ?? -Infinity;
-    let baseMinY = Math.max(env.maxY, fingTop, 2.0) + PEDAGOGY_CONSTANTS.aboveGap;
+    let baseMinY = Math.max(env.maxY, fingTop, floorMaxY) + PEDAGOGY_CONSTANTS.aboveGap;
 
     for (const prev of placedAboveBoxes) {
       if (xMax + 0.2 >= prev.minX && xMin <= prev.maxX + 0.2) {
@@ -699,7 +869,8 @@ export function layoutTextAnnotations(
   for (const { col, x } of globalColumns) {
     const anns = col.event.annotations;
     const aboveDegrees = (anns?.scaleDegrees ?? []).filter((d) => d.placement === 'above');
-    if (!anns || (anns.above.length === 0 && aboveDegrees.length === 0)) continue;
+    const chordLocal = col.chordSymbolLocal;
+    if ((!anns || (anns.above.length === 0 && aboveDegrees.length === 0)) && !chordLocal) continue;
 
     const { headCenterX, evHl, color } = colAnnotationContext(col, x, palette);
     const pushAbove = (
@@ -707,15 +878,16 @@ export function layoutTextAnnotations(
       minX: number,
       maxX: number,
       minY: number,
-      dx: number
+      dx: number,
+      floorMaxY = 2.0
     ): void => {
-      const baseMinY = computeAboveMinY(minX, maxX, col.event.id);
+      const baseMinY = computeAboveMinY(minX, maxX, col.event.id, floorMaxY);
       const box = newMutBBox();
       pushShiftedItems(builtItems, dx, baseMinY - minY, aboveItems, box);
       placedAboveBoxes.push(box);
     };
 
-    for (const label of anns.above) {
+    for (const label of anns?.above ?? []) {
       const probe = makeTextBox(label, headCenterX, 0, PEDAGOGY_CONSTANTS.aboveFontSizeSp, 'center', 'analysisAbove', {
         color,
         highlightTag: evHl,
@@ -728,6 +900,13 @@ export function layoutTextAnnotations(
       const built = buildScaleDegreeLocalItems(deg, 1.0, metrics, color, evHl);
       const dx = Math.max(minXBound, headCenterX - built.digitCenterX);
       pushAbove(built.items, dx, dx + built.width, built.minY, dx);
+    }
+
+    if (chordLocal) {
+      const absMinX = x + chordLocal.minX;
+      const clampDx = absMinX < minXBound ? minXBound - absMinX : 0;
+      const dx = x + clampDx;
+      pushAbove(chordLocal.items, chordLocal.minX + dx, chordLocal.maxX + dx, chordLocal.minY, dx, staffTopInkY);
     }
   }
 

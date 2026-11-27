@@ -121,7 +121,8 @@ export interface TextBox {
     | 'romanFigure'
     | 'tempoText'
     | 'microText'
-    | 'voltaLabel';
+    | 'voltaLabel'
+    | 'chordSymbol';
   readonly italic?: boolean;
   readonly bold?: boolean;
   readonly color?: string;
@@ -199,6 +200,14 @@ export interface BelowLabelSpec {
   readonly maxY: number;
 }
 
+export interface ChordSymbolLocalSpec {
+  readonly items: readonly LayoutItem[];
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
 export interface DynamicLocalSpec {
   readonly glyphName: SmuflGlyphName;
   readonly placement: 'above' | 'below';
@@ -240,6 +249,7 @@ export interface ColumnLayout {
     readonly highlightTag?: string;
   };
   readonly belowLabelLocal?: BelowLabelSpec | null;
+  readonly chordSymbolLocal?: ChordSymbolLocalSpec | null;
   readonly dynamicLocal?: DynamicLocalSpec | null;
   readonly leftExtent: number;
   readonly rightExtent: number;

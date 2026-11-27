@@ -1,3 +1,4 @@
+import { hasOwn } from '../dsl/ast.js';
 import {
   BRAVURA_GLYPH_PATHS,
   type GlyphPathMap,
@@ -137,7 +138,7 @@ export function svgNodeToHast(node: SvgElementNode): HastElementNode {
   const properties: Record<string, HastPropertyValue> = {};
   for (const [k, rawV] of Object.entries(node.attrs)) {
     const v = sanitizeXmlChars(rawV);
-    const propName = Object.hasOwn(SVG_ATTR_TO_HAST, k) ? SVG_ATTR_TO_HAST[k]! : k;
+    const propName = hasOwn(SVG_ATTR_TO_HAST, k) ? SVG_ATTR_TO_HAST[k]! : k;
     if (k === 'class') {
       properties.className = v.trim().split(/\s+/).filter(Boolean);
     } else if (SVG_SPACE_SEPARATED_PROPS.has(k)) {
@@ -202,7 +203,7 @@ export function buildSvgGlyphNode(
   };
   let children: readonly string[] = [];
   if (standalone) {
-    const dRaw = Object.hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
+    const dRaw = hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
     const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
     attrs.transform =
       item.rotateDeg !== undefined
@@ -220,7 +221,7 @@ export function buildSvgGlyphNode(
     }
     attrs['font-family'] = 'Bravura, serif';
     attrs['font-size'] = fmtSvgNumber(4 * item.scale * pxPerSp);
-    const glyphMetric = Object.hasOwn(metrics.glyphs, item.glyphName)
+    const glyphMetric = hasOwn(metrics.glyphs, item.glyphName)
       ? metrics.glyphs[item.glyphName]
       : BRAVURA_METRICS.glyphs[item.glyphName];
     children = [glyphMetric.unicode];
@@ -286,7 +287,7 @@ export function buildSvgTextNode(
     ...(includeAlignment
       ? { 'text-anchor': item.align === 'center' ? 'middle' : item.align === 'end' ? 'end' : 'start' }
       : {}),
-    'font-family': textFontFamily,
+    'font-family': item.role === 'chordSymbol' ? "'Helvetica Neue', Arial, sans-serif" : textFontFamily,
     'font-size': fmtSvgNumber(item.fontSizeSp * pxPerSp),
   };
   if (item.italic) attrs['font-style'] = 'italic';

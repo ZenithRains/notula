@@ -13,29 +13,30 @@ import {
   ZERO,
   type Rational,
 } from '../core/rational.js';
-import type {
-  Alteration,
-  ArpeggioAst,
-  ArpeggioKind,
-  ArticulationAst,
-  AstDocument,
-  AstPitch,
-  AstStatement,
-  BarlineKind,
-  BaseDurationDen,
-  BreathMarkKind,
-  ClefName,
-  Diagnostic,
-  DynamicAst,
-  DynamicKind,
-  HairpinKind,
-  MarkPlacement,
-  OttavaShift,
-  PedalKind,
-  PitchLetter,
-  Span,
-  TimeSignatureSymbol,
-  TremoloDiv,
+import {
+  parseLeadSheetChordText,
+  type Alteration,
+  type ArpeggioAst,
+  type ArpeggioKind,
+  type ArticulationAst,
+  type AstDocument,
+  type AstPitch,
+  type AstStatement,
+  type BarlineKind,
+  type BaseDurationDen,
+  type BreathMarkKind,
+  type ClefName,
+  type Diagnostic,
+  type DynamicAst,
+  type DynamicKind,
+  type HairpinKind,
+  type MarkPlacement,
+  type OttavaShift,
+  type PedalKind,
+  type PitchLetter,
+  type Span,
+  type TimeSignatureSymbol,
+  type TremoloDiv,
 } from '../dsl/ast.js';
 import type {
   ArticulationIR,
@@ -45,6 +46,7 @@ import type {
   GraceEventIR,
   HairpinIR,
   KeySignatureIR,
+  LeadSheetChordIR,
   MeasureEventIR,
   MeasureIR,
   NoteOrChordEventIR,
@@ -1795,6 +1797,7 @@ function analyzeVoiceStream(
             st.tremolos,
             st.scaleDegrees,
           ].some((a) => a && a.length > 0) ||
+          st.chordSymbol !== undefined ||
           (st.kind === 'chord' && st.pitches.some((p) => p.tie))
         ) {
           warn('IR_UNSUPPORTED_GRACE_MARK', 'Grace marks unsupported', st.span);
@@ -2138,6 +2141,42 @@ function analyzeVoiceStream(
           return rest as MeasureEventIR;
         });
         v1Events = nextV1;
+      }
+
+      // Collapse or warn on simultaneous chord symbols across v1 and v2 on the same staff onset
+      const v1ChordByBeat = new Map<string, LeadSheetChordIR>();
+      for (const ev of v1Events) {
+        if (ev.kind !== 'notes') continue;
+        const ch = ev.annotations?.chordSymbol;
+        if (ch) v1ChordByBeat.set(rationalKey(ev.beatStart), ch);
+      }
+      if (
+        v1ChordByBeat.size > 0 &&
+        v2Events.some((ev) => ev.kind === 'notes' && ev.annotations?.chordSymbol !== undefined)
+      ) {
+        v2Events = v2Events.map((ev) => {
+          if (ev.kind !== 'notes') return ev;
+          const v2Ch = ev.annotations?.chordSymbol;
+          if (!v2Ch) return ev;
+          const v1Ch = v1ChordByBeat.get(rationalKey(ev.beatStart));
+          if (!v1Ch) return ev;
+          if (v1Ch.raw !== v2Ch.raw) {
+            warnD(
+              diagnostics,
+              'IR_CONFLICTING_CHORD_SYMBOL',
+              `Conflicting chord symbol "${v1Ch.raw}" vs "${v2Ch.raw}"`,
+              ev.span
+            );
+          }
+          const anns = ev.annotations!;
+          const keepOther = hasAny(anns.above, anns.below, anns.fingerings, anns.scaleDegrees);
+          if (keepOther) {
+            const { chordSymbol: _drop, ...restAnns } = anns;
+            return { ...ev, annotations: restAnns };
+          }
+          const { annotations: _dropAnns, ...restEv } = ev;
+          return restEv;
+        });
       }
       let effPartialCap =
         k === 0 && !partialRejectedInBranch
@@ -2704,7 +2743,16 @@ function analyzeVoiceStream(
             return buildPitchIR(hp, tieKind, eventHl);
           });
 
-          const hasAnns = hasAny(stmt.aboveLabels, stmt.belowLabels, stmt.fingerings, stmt.scaleDegrees);
+          let chordSymbol: LeadSheetChordIR | undefined;
+          if (stmt.chordSymbol) {
+            const parsedChord = parseLeadSheetChordText(stmt.chordSymbol.text);
+            if (parsedChord) {
+              chordSymbol = { raw: stmt.chordSymbol.text, ...parsedChord };
+            }
+          }
+          const hasAnns =
+            hasAny(stmt.aboveLabels, stmt.belowLabels, stmt.fingerings, stmt.scaleDegrees) ||
+            chordSymbol !== undefined;
           const annotations = hasAnns
             ? {
                 above: stmt.aboveLabels ?? [],
@@ -2722,6 +2770,7 @@ function analyzeVoiceStream(
                       })),
                     }
                   : {}),
+                ...(chordSymbol ? { chordSymbol } : {}),
               }
             : undefined;
 

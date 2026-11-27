@@ -63,6 +63,14 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
           maxX: col.belowLabelLocal.maxX + dx,
         }
       : col.belowLabelLocal,
+    chordSymbolLocal: col.chordSymbolLocal
+      ? {
+          ...col.chordSymbolLocal,
+          items: mapShiftX(col.chordSymbolLocal.items, dx),
+          minX: col.chordSymbolLocal.minX + dx,
+          maxX: col.chordSymbolLocal.maxX + dx,
+        }
+      : col.chordSymbolLocal,
     stemCenterXRel: col.stemCenterXRel !== null ? col.stemCenterXRel + dx : null,
     anchors: col.anchors.map((a) => ({ ...a, x: a.x + dx })),
     leftExtent: col.leftExtent + dx,

@@ -324,4 +324,20 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
       expect(res.tree.items.some((i): i is TextBox => i.kind === 'text')).toBe(true);
     }
   });
+
+  it('CHORD-SYM-01 & MICRO-02 share identical chord accidental glyphs between Compact and Micro-Inline', () => {
+    const chords = ['Bbmaj7/D', 'F#m7', 'G7#11', 'C##7/En', 'Abb6'];
+    for (const ch of chords) {
+      const micro = compileMicro(ch, { standalone: true });
+      const compact = compile(`\\clef treble c'4\\ch "${ch}"`, { mode: 'compact', standalone: true });
+      const microGlyphs = micro.tree.items
+        .filter((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'accidental')
+        .map((g) => g.glyphName);
+      const compactGlyphs = compact.layout.items
+        .filter((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'accidental')
+        .map((g) => g.glyphName);
+      expect(compactGlyphs).toEqual(microGlyphs);
+      expect(compact.layout.items.some((i): i is TextBox => i.kind === 'text' && i.role === 'chordSymbol')).toBe(true);
+    }
+  });
 });

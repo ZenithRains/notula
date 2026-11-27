@@ -2405,4 +2405,16 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(fNote.startSec).toBeCloseTo(1.0, 9);
     expect(aNote.startSec).toBeCloseTo(1.0, 9);
   });
+
+  it('CHORD-SYM-01: keeps buildPlaybackTimeline strictly neutral with and without \\ch / ^\\ch', () => {
+    const plain =
+      '\\clef treble \\time 4/4 \\tempo 4 = 108 c\'4 d\'4 <e\' g\' b\'>2 | ' +
+      '<< { c\'\'2 b\'2 } \\\\ { e\'4 f\'4 g\'2 } >> |.';
+    const withChords =
+      '\\clef treble \\time 4/4 \\tempo 4 = 108 c\'4\\ch "Cmaj7" d\'4^\\ch "Dm7/F" <e\' g\' b\'>2\\ch "Em7" | ' +
+      '<< { c\'\'2\\ch "Am7" b\'2\\ch "G7#11" } \\\\ { e\'4 f\'4\\ch "Dm7" g\'2 } >> |.';
+    expect(buildPlaybackTimeline(analyze(parse(withChords)))).toEqual(
+      buildPlaybackTimeline(analyze(parse(plain)))
+    );
+  });
 });

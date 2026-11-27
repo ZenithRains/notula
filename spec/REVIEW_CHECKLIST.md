@@ -55,6 +55,7 @@
 | `GRC-03` | `spec/08-tuplets-cadenza-grace-repeats.md` | 多音成杠短倚音对角斜线（长度 `1.4 sp`，斜率 `+0.8`） | 单音（使用 SMuFL 锚点）vs 多音成杠倚音的斜线角度与穿透位置 | Gould p. 129–130 |
 | `PED-03` | `spec/09-pedagogy-annotations.md` | `fingeringGap = 0.55 sp`，和弦指法堆叠间隙 `fingeringStackGap = 0.25 sp` | 密集和弦多指法与高音加线/圆滑线并存时的紧凑度 | Gould p. 308–312 |
 | `PED-04` | `spec/09-pedagogy-annotations.md` | 上方标签 `1.35 sp`（间隙 `0.65` / 错层 `0.25`），下方和声 `1.45 sp`（基线低于 `-2.2` 再降 `0.65 sp`，横距 `0.45 sp`）；`figStackMinGap = 0.18 sp`、`rootToFigGap = 0.08 sp`、1 层 `0.35` / 2+ 层 `-0.05 sp` 锚定；罗马光学宽表（`I=0.36, i=0.30, V=0.72, v=0.52, X=0.70, x=0.52, ♭=0.44, ♯=0.50, °=0.40, ø=0.56, /=0.38, +=0.56`，`safetyBoost = 1.04`） | 数字栈垂直净空过紧或罗马字母与系统默认衬线字体实宽偏差 | 教学排版视觉校验 |
+| `CHORD-SYM-01` | `spec/09-pedagogy-annotations.md` | 共享 `buildLeadSheetChordLocalItems` 无衬线粗体（`role: 'chordSymbol'`）+ Bravura `accidental*`；横距 `textColumnGap = 0.45 sp` 跨列/跨小节 Rod 及末尾超伸预留；纵距 `aboveGap = 0.65 sp` / `aboveStaggerGap = 0.25 sp` 居于 `tempo`/`volta` 之下 | 连续密集变化和弦（如 `Bbmaj7/D` 接 `G7#11`）撑宽拍距与高加线/圆滑线处抬升及 `\tempo` 叠加间距 | Gould p. 360–368 |
 | `TEMPO-02` | `spec/09-pedagogy-annotations.md` | 粗体 `fontSizeSp = 1.45 sp`（`safetyBoost = 1.06`），节拍器音符 `metNote*` + `metAugmentationDot` 缩放 `0.55`，系统首拍号左缘 `timeSigMinX` 对齐 | 粗体衬线实宽偏差及不同出版流派对节拍器音符高度比（`0.50`–`0.65`）的偏好 | Gould p. 180–183 |
 | `TEMPO-03` | `spec/09-pedagogy-annotations.md` | `tempoGap = 0.85 sp`，下缘最低地板 `3.2 sp`，同系统水平重叠垂向错层、DP 横向预留，仅 `Display` 模式绘制 | 高加线/高圆滑线/上方标注叠加时速度记号抬升高度与极短小节撑宽感 | Gould p. 180–184 |
 | `EMB-02` | `spec/10-embedding-modes.md` | `Compact-Inline` 紧凑留白：`clefLeftPad = 0.40`, `preambleToFirstNoteGap = 0.70`, `preBarlineGap = 0.45`, `emPerSp = 0.22 em` | 压缩前导后首音带低音升降号时的贴紧感 | 正文混排视觉校验 |
@@ -465,3 +466,18 @@ Cycle 20 聚焦八度移调谱号（`CLEF-04`，Bravura `121` 字形）、跨模
 3. **Playground 紧凑视口响应式横向预设栏与 Preset 27（`playground/`）**：
    - `playground/style.css` 在保持 `1440x1200` 桌面换行展示的同时，新增 `@media (max-height: 920px), (max-width: 1360px)` 将 `.presets-bar` 收敛为单行横向滚动条（`flex-wrap: nowrap; overflow-x: auto; padding: 7px 16px; gap: 6px; scrollbar-width: thin;`）、`.preset-btn { flex-shrink: 0; white-space: nowrap; }` 并收紧 `.topbar` 内边距（`8px 16px`），避免 `1280x800` 等紧凑视口挤压编辑区与预览舞台；
    - `playground/main.ts` 将 `renderPresets()` 重构为一次性 `initPresets()` + 原地切换 `.active` 的 `syncActivePreset()`（结合 `scrollIntoView({ block: 'nearest', inline: 'nearest' })` 保留滚动位置与键盘焦点），新增 Preset 27（`treble_8`/`treble^8`/`bass_8` 大谱表合唱与低音示例）并在 `renderProseShowcase()` 中展示 `\clef{treble_8}` 与 `\clef{alto}`。
+
+---
+
+## 28. Cycle 21 收敛不变量（CHORD-SYM-01 与压缩 net-gain）
+
+Cycle 21 聚焦实用 Lead-Sheet 与斜线和弦标记（`CHORD-SYM-01`）跨层全栈交付、与 `MICRO-02` 的零重复共享构造以及 `terser` 三遍压缩净体积收敛，核心闭环不变量如下：
+
+1. **实用和弦标记 DSL/IR 与复调单行归一（`CHORD-SYM-01`、`DSL-01`、`IR-06`）**：
+   - `parsePostfixes` 接受等价上方后缀 `\ch "<chord>"` 与 `^\ch "<chord>"`（拒绝下方放置 `_\ch`/`-\ch` 报 `PARSE_INVALID_CHORD_PLACEMENT`，校验共享 `parseLeadSheetChordText` 报 `PARSE_INVALID_CHORD`，处理 `rest`/`spacer`/`orphan` 与同事件重复告警 `PARSE_DUPLICATE_CHORD`）；`parseLeadSheetChordText` 与 `ParsedLeadSheetChord` 留在零布局依赖的 DSL/AST 模块中，严格维持 `dist-smoke.test.ts` 的多入口闭包隔离。
+   - `AnnotationIR.chordSymbol?: LeadSheetChordIR` 在 `\grace`/`\acciaccatura` 内发 `IR_UNSUPPORTED_GRACE_MARK` 告警忽略；复调 `<< v1 \\ v2 >>` 合并时每谱表同拍至多保留 1 个和弦标记（相同 `raw` 合并，冲突发 `IR_CONFLICTING_CHORD_SYMBOL` 并保留 `v1`），且 `buildPlaybackTimeline` 对增删 `\ch` 保持严格音频中立。
+2. **共享纯 `sp` 构造、跨列 Rod、无衬线/Bravura 混排与 Preset 28（`CHORD-SYM-01`、`EMB-04`）**：
+   - `src/layout/annotations.ts` 导出共享 `ACC_GLYPH_MAP` 与 `buildLeadSheetChordLocalItems` 供 `Display` / `Compact` 与 `src/micro/micro.ts` 共用（零重复）；`TextBox.role = 'chordSymbol'` 在 `src/svg/emitter.ts` 输出 `'Helvetica Neue', Arial, sans-serif` 粗体并混排真实 Bravura `accidental*` 字形（支持 Font 与 `standalone: true` `<path>` / HAST）。
+   - 在 `resolveVoicePairCollision` 之后对齐最终符头中心 `headCenterX`；`solveSystemMeasures` 通过 `lastChordByStaff` 施加跨列/跨小节 `textColumnGap = 0.45 sp` 水平 Rod 并将末端超伸纳入 `measureEndInk` 与 DP 折行；`layoutTextAnnotations` 将和弦标记归入 `aboveItems`（`aboveGap = 0.65 sp` / `aboveStaggerGap = 0.25 sp`）并稳居 `\tempo` 与 `\volta` 之下；`playground/main.ts` 新增 Preset 28 展示 `Bbmaj7/D`、`G7#11` 等和弦与罗马数字双行对齐及 2 行自动折行。
+3. **三遍 Terser 压缩管线与净体积收敛（`vite.lib.config.ts`）**：
+   - `vite.lib.config.ts` 将 `notula-terser-compress` 升级为 `compress: { passes: 3 }` 与 `mangle: true`（衔接 `notula-es-minify`），实现构建产物体积压缩 net-gain，同时保持全部导出 API 与 `tests/` 语义不变。

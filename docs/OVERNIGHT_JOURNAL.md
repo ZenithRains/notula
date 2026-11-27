@@ -475,3 +475,22 @@
 - **真机浏览器实拍（`http://localhost:5179`，`233bb541`）**：
   - `1280×800`：`.presets-bar` 高 `41 px` 单行横向滚动（27 枚按钮同处一行），滚至右侧点击 Preset 27 不归零滚动位置，`#dslInput`（`435.5 px`）与 `#previewStage`（`253.59 px`）空间充裕，`0` 控制台错误。
   - `1440×1200`：核验 `Bravura 1.482 (121 glyphs)`、Preset 27（`Wrap 52 sp` 2 系统，`0 issues`、`gClef8vb` / `gClef8va` / `fClef8vb` 清晰无碰撞；Standalone Paths 模式 `0` `text.notula-glyph`、`44` `<path data-glyph>`；`#proseShowcase` 15 枚 `svg.notula-micro` 含 `\clef{treble_8}` 基线自然），截图存档于 `browser_evidence/233bb541-ef52-4035-8057-f9900d613b49/final_step_12.png`，Vite 守护进程已关闭。
+
+---
+
+## Cycle 21 — 2026-11-27 19:46 CST (Sprint 2: Display/Compact 实用和弦标记 `CHORD-SYM-01` + 共享 Micro 解析/排版器 + esbuild→Terser 体积扩容)
+
+- **Cycle 21 焦点（Antigravity × Codex 共识）**：
+  1. **`CHORD-SYM-01` Display / Compact 实用和弦标记（`\ch "..."` / `^\ch "..."`）**：将原本仅存在于 `Micro-Inline` 的流行/爵士和弦解析与真实 Bravura 变音排版器抽离共用（零新增 SMuFL 字形、零重复），打通 Display 与 Compact 谱表的和弦符号后缀、音符中心左对齐、跨列/跨小节水平 Rod 与换行尾宽预留、`aboveItems` 垂直清障（置于圆滑线/指法/八度线之上、反复方括号与 `\tempo` 之下）、复调同拍去重/冲突告警以及 Web Audio 时间轴 100% 音频中立。
+  2. **构建净空扩容与浏览器兼容性加固**：根据 Codex 实测调换 `vite.lib.config.ts` 压缩流水线为 **`esbuild`（Chrome 87 / Safari 14 / ES2020）→ `Terser`（3-pass compress + `mangle: true`）**，在严格保留 `../src/` sourcemap 与全部导出的前提下回收约 **`5+ KiB gz`** 体积净空；并全局将运行时 `Object.hasOwn` 替换为 Safari 14 兼容的 `Object.prototype.hasOwnProperty.call`（`hasOwn`）。
+- **核心改动**：
+  - DSL & IR（`src/dsl/ast.ts`, `src/dsl/parser.ts`, `src/ir/types.ts`, `src/ir/analyze.ts`）：抽离共享 `parseLeadSheetChordText`（支持 `G7alt` 与 `(b5)`/`(#9)` 等变化延伸音并排斥常规英文散文词）及 Safari 14 `hasOwn`；新增 `LeadSheetChordAst`、`LeadSheetChordIR` 与 `AnnotationIR.chordSymbol`；完整校验 `\ch`/`^\ch`、拒绝 `_\ch`/`-\ch`（`PARSE_INVALID_CHORD_PLACEMENT`）、`PARSE_INVALID_CHORD`、`PARSE_DUPLICATE_CHORD`、`PARSE_ORPHAN_POSTFIX`、倚音 `IR_UNSUPPORTED_GRACE_MARK` 与复调同拍合并/冲突（`IR_CONFLICTING_CHORD_SYMBOL`）。
+  - 共享和弦排印、Rod 间距、Micro 复用与 SVG/HAST 输出（`src/layout/types.ts`, `src/layout/annotations.ts`, `src/layout/polyphony.ts`, `src/layout/systems.ts`, `src/micro/micro.ts`, `src/svg/emitter.ts`）：新增 `buildLeadSheetChordLocalItems` 与 `buildChordSymbolLocalSpec`（全组件粗体无衬线 `notula-chordSymbol` 配真实 Bravura `accidental*` 字形，`micro.ts` 复用同一构造器实现零重复）；修正 `estimateTextWidthSp` 中等宽数字 `'1'` 宽度及粗体宽裕系数，确保 `"C111111111111"` 等长和弦永不溢出小节线；第 5 线半线宽计入 `staffTopInkY = 2.065 sp` 以保证 `>= 0.65 sp` 净空；`systems.ts` 接入 `lastChordByStaff` 跨列/跨小节水平 Rod 与系统末和弦 DP 换行尾宽预留。
+  - 规范、Preset 28 与文档（`spec/01`, `spec/09`, `spec/10`, `spec/REVIEW_CHECKLIST.md`, `playground/main.ts`, `README.md`, `ROADMAP.md`）：补全 `CHORD-SYM-01`（唯一主规则 ID 升至 `105`），新增 **Preset 28 (`28. Lead-Sheet Chord Symbols (\ch) & Dual Analysis`)** 展示 `\tempo "Swing ballad"` + `\ch "Bbmaj7/D"`/`"G7#11"` + 下方罗马数字双层分析。
+- **Codex Diff 对抗式审查与闭环修复（`task-7064`）**：
+  - 发现并当场修复全部 5 项具体问题：① Safari 14 缺少 `Object.hasOwn` 报错（已全局切换 `hasOwn` 并加入测试）；② `"C111111111111"` 因 `'1'` 宽估过窄而在 Chrome 越过终止线（已修正 `'1'` 与 `bold` 安全系数）；③ 第 5 线顶边半线厚导致 `c'4\ch "C"` 净空 `0.585 < 0.65 sp`（已对齐 `staffTopInkY = 2.065 sp`）；④ `quality` 与 `/` 缺少 `bold: true`（已统一 `boldText`）；⑤ `"G7alt"` 在 Wrap 测试中被拒触发 `PARSE_INVALID_CHORD`（已扩展正则支持并锁定测试 `diagnostics.length === 0`）。
+- **全门禁实测验证（全部修复后）**：
+  - `npm run typecheck && npm run build && npm run build:lib && npm run build:obsidian && npm test` 全绿：**`33/33` 测试文件、`289/289` 单测全通过**（含新增 `tests/chord-symbols.test.ts` 8 项与扩展的 `embedding-modes` / `audio-timeline` 测试）；`spec/*.md` 唯一主规则 ID **`105`** 条无重复。
+  - `dist-lib` 闭包体积（`esbuild` → `terser` 3-pass）：`audio: 33,054 B gz`（<= 35,840 B）、`integrations: 92,562 B gz`（<= 97,280 B，余 **4,718 B**）、`index: 101,907 B gz`（<= 107,520 B，余 **5,613 B**）、`all JS: 102,091 B gz`（<= 112,640 B，余 **10,549 B**），`sourcemaps with ../src/: 3/5`，`runtime deps: []`；`dist-obsidian/main.js: 297,468 B`。
+- **真机浏览器实拍（`http://localhost:5179`，`1440×1200`，`da3a23fd`）**：
+  - Preset 28（`Wrap 52 sp` 2 系统，`0 issues`、`0` 控制台错误）：`Bbmaj7/D`、`G7#11`、`Cm7`、`F7b9`、`F#dim7`、`Bb6` 全为粗体无衬线配清晰 Bravura 升降号，与 `Swing ballad (♩ = 76)`、连线、第 5 线、小节线及下方 `IV⁶`/`V⁷/V` 罗马数字零重叠；Standalone Paths 模式 `0` `text.notula-glyph`、`8` 枚 `accidentalFlat` + `4` 枚 `accidentalSharp` `<path>` 渲染无误；实测极端长和弦 `c'4\ch "C111111111111" |.` 在 Display 与 Compact 下严格位于终止双小节线及 `viewBox` 之内（余量 `>= 31 px`）。截图存档于 `browser_evidence/da3a23fd-be8e-462e-8c02-ee0d3120fa20/final_step_14.png`，Vite 守护进程已关闭。

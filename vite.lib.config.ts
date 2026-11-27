@@ -8,21 +8,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   plugins: [
     {
-      name: 'notula-terser-compress',
-      enforce: 'post',
-      async renderChunk(code) {
-        const out = await terserMinify(code, {
-          module: true,
-          ecma: 2020,
-          compress: { passes: 1 },
-          mangle: false,
-          format: { comments: false },
-          sourceMap: true,
-        });
-        return out.code !== undefined ? { code: out.code, map: out.map ?? null } : null;
-      },
-    },
-    {
       name: 'notula-es-minify',
       enforce: 'post',
       async renderChunk(code, chunk) {
@@ -33,6 +18,21 @@ export default defineConfig({
           sourcemap: true,
         });
         return { code: out.code, map: out.map };
+      },
+    },
+    {
+      name: 'notula-terser-compress',
+      enforce: 'post',
+      async renderChunk(code) {
+        const out = await terserMinify(code, {
+          module: true,
+          ecma: 2020,
+          compress: { passes: 3 },
+          mangle: true,
+          format: { comments: false },
+          sourceMap: true,
+        });
+        return out.code !== undefined ? { code: out.code, map: out.map ?? null } : null;
       },
     },
   ],

@@ -13,6 +13,7 @@ import type {
   MarkPlacement,
   OrnamentKind,
   OttavaShift,
+  ParsedLeadSheetChord,
   PedalKind,
   PitchLetter,
   BreathMarkKind,
@@ -73,11 +74,16 @@ export interface ScaleDegreeIR {
   readonly placement: 'above' | 'below';
 }
 
+export interface LeadSheetChordIR extends ParsedLeadSheetChord {
+  readonly raw: string;
+}
+
 export interface AnnotationIR {
   readonly above: readonly string[];
   readonly below: readonly string[];
   readonly fingerings: readonly FingeringIR[];
   readonly scaleDegrees?: readonly ScaleDegreeIR[];
+  readonly chordSymbol?: LeadSheetChordIR;
 }
 
 export interface PitchIR {

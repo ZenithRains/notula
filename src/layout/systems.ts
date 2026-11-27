@@ -35,6 +35,7 @@ import type {
 } from '../ir/types.js';
 import { BRAVURA_METRICS, type SmuflGlyphName, type SmuflMetrics } from '../metrics/bravura-metrics.js';
 import {
+  buildChordSymbolLocalSpec,
   buildTempoMarkLocalItems,
   collectObstacleBoxes,
   estimateTextWidthSp,
@@ -326,17 +327,26 @@ interface PreparedStaff {
   readonly measures: PreparedMeasureStaff[];
 }
 
-function attachDynamicLocal(
+function attachPostCollisionLocals(
   col: ColumnLayout,
   palette: Readonly<Record<string, string>> | undefined,
   metrics: SmuflMetrics
 ): ColumnLayout {
-  if (!col.event.dynamic) return col;
+  const dyn = col.event.dynamic;
+  const ch = col.event.annotations?.chordSymbol;
+  if (!dyn && !ch) return col;
   const evHl = col.event.kind === 'notes' ? col.event.highlight : undefined;
   const color = resolveHighlightColor(evHl, palette);
+  const headCenterRelX =
+    col.heads.length > 0
+      ? bboxCenterX(col.heads[0]!.glyph.bbox)
+      : metrics.glyphs.noteheadBlack.width / 2;
   return {
     ...col,
-    dynamicLocal: buildDynamicLocalSpec(col.event.dynamic, col.event.id, color, evHl, metrics),
+    ...(dyn ? { dynamicLocal: buildDynamicLocalSpec(dyn, col.event.id, color, evHl, metrics) } : {}),
+    ...(ch
+      ? { chordSymbolLocal: buildChordSymbolLocalSpec(ch, headCenterRelX, color, evHl, metrics) }
+      : {}),
   };
 }
 
@@ -501,7 +511,7 @@ function buildPreparedStaves(
         } else {
           rawCols = [bucket.v1 ?? bucket.v2!];
         }
-        beatSlices.set(k, rawCols.map((c) => attachDynamicLocal(c, palette, metrics)));
+        beatSlices.set(k, rawCols.map((c) => attachPostCollisionLocals(c, palette, metrics)));
       }
 
       return {
@@ -830,6 +840,7 @@ function solveSystemMeasures(
   const commonSharedRelX = metrics.glyphs.noteheadBlack.width / 2;
 
   const lastBelowByStaff = new Array<{ x: number; relMaxX: number } | null>(staffCount).fill(null);
+  const lastChordByStaff = new Array<{ x: number; relMaxX: number } | null>(staffCount).fill(null);
   const lastDynByStaffSide = new Map<string, { anchorX: number; rightInkRel: number }>();
   const beat0DynTimelineSides = new Set<string>();
   const hasBeat0Side = (m: number, s: number, side: string): boolean =>
@@ -1238,7 +1249,7 @@ function solveSystemMeasures(
           x = reqX;
         }
 
-        // PED-04 cross-column & cross-bar below-label Rod + left-edge clamp per staff
+        // PED-04 / CHORD-SYM-01 cross-column & cross-bar rod + left-edge clamp per staff
         for (const sl of slice.slots) {
           if (isFullMeasureRestCol(sl.col)) continue;
           x = clampColBelowLabelX(x, sl.col, staffStartX);
@@ -1250,6 +1261,20 @@ function solveSystemMeasures(
               sl.col.belowLabelLocal.minX +
               PEDAGOGY_CONSTANTS.textColumnGap;
             if (x < minXForLabel) x = minXForLabel;
+          }
+          if (sl.col.chordSymbolLocal) {
+            if (x + sl.col.chordSymbolLocal.minX < staffStartX + 0.2) {
+              x = staffStartX + 0.2 - sl.col.chordSymbolLocal.minX;
+            }
+            const prevChord = lastChordByStaff[sl.staffIdx];
+            if (prevChord) {
+              const minXForChord =
+                prevChord.x +
+                prevChord.relMaxX -
+                sl.col.chordSymbolLocal.minX +
+                PEDAGOGY_CONSTANTS.textColumnGap;
+              if (x < minXForChord) x = minXForChord;
+            }
           }
         }
 
@@ -1376,6 +1401,9 @@ function solveSystemMeasures(
           if (sl.col.belowLabelLocal) {
             lastBelowByStaff[sl.staffIdx] = { x, relMaxX: sl.col.belowLabelLocal.maxX };
           }
+          if (sl.col.chordSymbolLocal) {
+            lastChordByStaff[sl.staffIdx] = { x, relMaxX: sl.col.chordSymbolLocal.maxX };
+          }
         }
         for (const dyn of sliceDynamics) {
           lastDynByStaffSide.set(`${dyn.staffIdx}:${dyn.spec.placement}`, {
@@ -1405,6 +1433,11 @@ function solveSystemMeasures(
       for (const sp of slicePlacements) {
         if (sp.measureIdx !== mIdx) continue;
         for (const sl of sp.slots) {
+          if (sl.col.chordSymbolLocal) {
+            const chRight = sp.x + sl.col.chordSymbolLocal.maxX;
+            maxRightAfterLast = Math.max(maxRightAfterLast, chRight);
+            maxDynRightWithGap = Math.max(maxDynRightWithGap, chRight + preBarlineGap);
+          }
           const incInfo = incomingByStaffMeasure[sl.staffIdx]?.[mIdx];
           if (!incInfo) continue;
           const pad = incInfo.outgoingTieEventIds.has(sl.col.event.id)

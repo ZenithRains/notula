@@ -1,7 +1,9 @@
-import type { BaseDurationDen, ClefName } from '../dsl/ast.js';
+import { hasOwn, parseLeadSheetChordText, type BaseDurationDen, type ClefName } from '../dsl/ast.js';
 import type { ScaleDegreeIR } from '../ir/types.js';
 import {
+  ACC_GLYPH_MAP,
   buildFiguredBassStack,
+  buildLeadSheetChordLocalItems,
   buildRomanNumeralItems,
   buildScaleDegreeLocalItems,
   getItemBBox,
@@ -68,9 +70,6 @@ const BREATH_GLYPH_MAP: Readonly<Record<string, { readonly glyph: SmuflGlyphName
   caesura: { glyph: 'caesura', scale: 0.92, y: 0.15 },
 };
 
-const CHORD_ROOT_RE = /^([A-G])(##|x|#|bb|b|n)?((?:maj|min|dim|aug|sus|add|m|M|°|ø|\+|-)?(?:\d+(?:(?:##|x|#|bb|b)\d+)*)?(?:(?:sus[24]?|add\d+|(?:##|x|#|bb|b)(?:5|9|11|13)))*)?$/;
-const SLASH_BASS_RE = /^([A-G])(##|x|#|bb|b|n)?$/;
-
 function tokenizeMicro(expr: string): MicroToken[] {
   const bounded = expr.length > MAX_MICRO_LENGTH ? expr.slice(0, MAX_MICRO_LENGTH) : expr;
   const tokens: MicroToken[] = [];
@@ -123,14 +122,6 @@ function tokenizeMicro(expr: string): MicroToken[] {
   return tokens;
 }
 
-const ACC_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
-  '#': 'accidentalSharp',
-  '##': 'accidentalDoubleSharp',
-  x: 'accidentalDoubleSharp',
-  b: 'accidentalFlat',
-  bb: 'accidentalDoubleFlat',
-  n: 'accidentalNatural',
-};
 const REST_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
   '1': 'restWhole',
   '2': 'restHalf',
@@ -140,7 +131,7 @@ const REST_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
   '32': 'rest32nd',
 };
 const mapLookup = <T extends string>(map: Readonly<Record<string, T>>, k: string): T | null =>
-  Object.hasOwn(map, k) ? map[k]! : null;
+  hasOwn(map, k) ? map[k]! : null;
 
 function compileMicroCore(
   expr: string,
@@ -284,7 +275,7 @@ function compileMicroCore(
       }
 
       if (tok.name === 'clef') {
-        const gName = Object.hasOwn(CLEF_SPECS, tok.arg)
+        const gName = hasOwn(CLEF_SPECS, tok.arg)
           ? CLEF_SPECS[tok.arg as ClefName].glyphName
           : null;
         if (gName) {
@@ -356,7 +347,7 @@ function compileMicroCore(
         continue;
       }
 
-      if (Object.hasOwn(BREATH_GLYPH_MAP, tok.name)) {
+      if (hasOwn(BREATH_GLYPH_MAP, tok.name)) {
         const spec = BREATH_GLYPH_MAP[tok.name]!;
         pushScaledGlyph(spec.glyph, 0, spec.y, spec.scale, 'breathMark');
         continue;
@@ -373,45 +364,15 @@ function compileMicroCore(
       continue;
     }
 
-    const slashParts = tok.text.split('/');
-    const rootMatch = slashParts.length <= 2 ? CHORD_ROOT_RE.exec(slashParts[0]!) : null;
-    const bassMatch = slashParts.length === 2 ? SLASH_BASS_RE.exec(slashParts[1]!) : null;
-    const validChord = rootMatch !== null && (slashParts.length === 1 || bassMatch !== null);
-    if (validChord) {
-      const rootLetter = rootMatch[1]!;
-      const rootAcc = rootMatch[2];
-      const qual = rootMatch[3] ?? '';
-      pushText(rootLetter, 2.8);
-      const rootGName = rootAcc ? mapLookup(ACC_GLYPH_MAP, rootAcc) : null;
-      if (rootGName) {
-        pushScaledGlyph(rootGName, 0.08, 1.45, 0.65, 'accidental');
-      }
-      if (qual.length > 0) {
-        const altRe = /(##|x|#|bb|b)(?=\d)/g;
-        let lastIdx = 0;
-        let am: RegExpExecArray | null;
-        while ((am = altRe.exec(qual)) !== null) {
-          if (am.index > lastIdx) {
-            pushText(qual.slice(lastIdx, am.index), 2.25, 0.04);
-          }
-          const qGName = mapLookup(ACC_GLYPH_MAP, am[1]!);
-          if (qGName) {
-            pushScaledGlyph(qGName, 0.05, 1.25, 0.52, 'accidental');
-          }
-          lastIdx = am.index + am[0].length;
-        }
-        if (lastIdx < qual.length) {
-          pushText(qual.slice(lastIdx), 2.25, 0.04);
-        }
-      }
-      if (bassMatch) {
-        pushText('/', 2.4, 0.04);
-        pushText(bassMatch[1]!, 2.65, 0.04);
-        const bassGName = bassMatch[2] ? mapLookup(ACC_GLYPH_MAP, bassMatch[2]) : null;
-        if (bassGName) {
-          pushScaledGlyph(bassGName, 0.06, 1.35, 0.62, 'accidental');
-        }
-      }
+    const parsedChord = parseLeadSheetChordText(tok.text);
+    if (parsedChord) {
+      const built = buildLeadSheetChordLocalItems(parsedChord, metrics, {
+        scale: 1,
+        textRole: 'microText',
+        boldRoot: false,
+      });
+      for (const it of built.items) pushItem(shiftItemX(it, cursorX));
+      cursorX += built.width;
       continue;
     }
 

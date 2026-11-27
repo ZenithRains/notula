@@ -427,6 +427,18 @@ c''4^\\deg "1"_"I" a'4^\\deg "6"_"vi" f'4^\\deg "4"_"IV" <d' g' b'>4_\\deg "5"_"
 }
 `,
   },
+  {
+    label: '28. Lead-Sheet Chord Symbols (\\ch) & Dual Analysis',
+    wrapWidth: 52,
+    code: `% Jazz-classical dual analysis: Lead-Sheet chords (\\ch) & Roman numerals (CHORD-SYM-01)
+\\clef treble \\key bes \\major \\time 4/4
+\\tempo "Swing ballad" 4 = 76
+d'4\\ch "Bbmaj7/D"_"IV^6" f'4^\\ch "G7#11"_"V^7/V"( b'!8 a'8 cis''4) |
+c''4\\ch "Cm7"_"ii^7"( bes'8 a'8) g'4\\ch "F7b9"_"V^7" ges'4 |
+f'4\\ch "F#dim7"_"viio7"( fis'8 a'8) c''4( d''4) |
+bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

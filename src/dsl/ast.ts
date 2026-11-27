@@ -99,6 +99,50 @@ export interface ScaleDegreeAst {
   readonly span: Span;
 }
 
+export interface LeadSheetChordAst {
+  readonly text: string;
+  readonly span: Span;
+}
+
+export interface ParsedLeadSheetChord {
+  readonly root: string;
+  readonly rootAccidental?: string;
+  readonly quality: string;
+  readonly bass?: string;
+  readonly bassAccidental?: string;
+}
+
+export function hasOwn(obj: object, key: PropertyKey): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+const CHORD_ROOT_RE =
+  /^([A-G])(##|x|#|bb|b|n)?((?:maj|min|dim|aug|sus|add|m|M|°|ø|\+|-)?(?:\d+(?:(?:##|x|#|bb|b)\d+)*)?(?:(?:sus[24]?|add\d+|alt|\((?:##|x|#|bb|b)(?:5|9|11|13)\)|(?:##|x|#|bb|b)(?:5|9|11|13)))*)?$/;
+const SLASH_BASS_RE = /^([A-G])(##|x|#|bb|b|n)?$/;
+
+export function parseLeadSheetChordText(raw: string): ParsedLeadSheetChord | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const slashParts = trimmed.split('/');
+  if (slashParts.length > 2) return null;
+  const rootMatch = CHORD_ROOT_RE.exec(slashParts[0]!);
+  if (!rootMatch) return null;
+  const bassMatch = slashParts.length === 2 ? SLASH_BASS_RE.exec(slashParts[1]!) : null;
+  if (slashParts.length === 2 && !bassMatch) return null;
+  const root = rootMatch[1]!;
+  const rootAccidental = rootMatch[2];
+  const quality = rootMatch[3] ?? '';
+  const bass = bassMatch ? bassMatch[1]! : undefined;
+  const bassAccidental = bassMatch?.[2];
+  return {
+    root,
+    ...(rootAccidental ? { rootAccidental } : {}),
+    quality,
+    ...(bass ? { bass } : {}),
+    ...(bassAccidental ? { bassAccidental } : {}),
+  };
+}
+
 export interface AstPitch {
   readonly letter: PitchLetter;
   readonly alter: Alteration;
@@ -172,6 +216,7 @@ export type AstStatement =
       readonly belowLabels?: readonly string[];
       readonly fingerings?: readonly FingeringAst[];
       readonly scaleDegrees?: readonly ScaleDegreeAst[];
+      readonly chordSymbol?: LeadSheetChordAst;
       readonly articulations?: readonly ArticulationAst[];
       readonly ornaments?: readonly OrnamentAst[];
       readonly dynamics?: readonly DynamicAst[];
@@ -217,6 +262,7 @@ export type AstStatement =
       readonly belowLabels?: readonly string[];
       readonly fingerings?: readonly FingeringAst[];
       readonly scaleDegrees?: readonly ScaleDegreeAst[];
+      readonly chordSymbol?: LeadSheetChordAst;
       readonly articulations?: readonly ArticulationAst[];
       readonly ornaments?: readonly OrnamentAst[];
       readonly dynamics?: readonly DynamicAst[];
