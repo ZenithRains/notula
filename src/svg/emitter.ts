@@ -318,11 +318,20 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
       if (standalone) {
         const dRaw = Object.hasOwn(pathMap.paths, item.glyphName) ? pathMap.paths[item.glyphName] : '';
         const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
-        attrs.transform = `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`;
+        attrs.transform =
+          item.rotateDeg !== undefined
+            ? `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) rotate(${item.rotateDeg}) scale(${fmtSvgNumber(s)})`
+            : `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`;
         attrs.d = typeof dRaw === 'string' ? dRaw : '';
       } else {
-        attrs.x = fmtSvgNumber(gx);
-        attrs.y = fmtSvgNumber(gy);
+        if (item.rotateDeg !== undefined) {
+          attrs.x = '0';
+          attrs.y = '0';
+          attrs.transform = `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) rotate(${item.rotateDeg})`;
+        } else {
+          attrs.x = fmtSvgNumber(gx);
+          attrs.y = fmtSvgNumber(gy);
+        }
         attrs['font-family'] = 'Bravura, serif';
         attrs['font-size'] = fmtSvgNumber(4 * item.scale * pxPerSp);
         const glyphMetric = Object.hasOwn(metrics.glyphs, item.glyphName)

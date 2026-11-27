@@ -3,6 +3,7 @@ import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { ACCIDENTAL_CONSTANTS } from './accidentals.js';
 import { getItemBBox } from './annotations.js';
 import { GRACE_CONSTANTS } from './grace.js';
+import { ARPEGGIO_CONSTANTS } from './stems-chords.js';
 import {
   shiftItemX,
   shiftItemY,
@@ -33,6 +34,7 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
     })),
     ledgerLines: col.ledgerLines.map((l) => shiftItemX(l, dx)),
     accidentals: col.accidentals.map((a) => shiftItemX(a, dx)),
+    arpeggios: col.arpeggios.map((a) => shiftItemX(a, dx)),
     dots: col.dots.map((d) => shiftItemX(d, dx)),
     restGlyph: col.restGlyph ? shiftItemX(col.restGlyph, dx) : null,
     unBeamedStem: col.unBeamedStem ? shiftItemX(col.unBeamedStem, dx) : null,
@@ -65,6 +67,7 @@ export function recomputeColumnExtents(col: ColumnLayout): ColumnLayout {
   for (const h of col.heads) spanB(h.glyph.bbox);
   for (const ll of col.ledgerLines) spanX(ll.x1, ll.x2);
   for (const acc of col.accidentals) spanB(acc.bbox);
+  for (const arp of col.arpeggios) spanB(arp.bbox);
   for (const d of col.dots) spanB(d.bbox);
   if (col.restGlyph) spanB(col.restGlyph.bbox);
   if (col.unBeamedFlag) spanB(col.unBeamedFlag.bbox);
@@ -185,7 +188,12 @@ function resolveCrossVoiceAccidentals(
   v1: ColumnLayout,
   v2: ColumnLayout
 ): { v1: ColumnLayout; v2: ColumnLayout } {
-  if (v1.accidentals.length === 0 && v2.accidentals.length === 0) {
+  if (
+    v1.accidentals.length === 0 &&
+    v2.accidentals.length === 0 &&
+    v1.arpeggios.length === 0 &&
+    v2.arpeggios.length === 0
+  ) {
     return { v1, v2 };
   }
 
@@ -223,9 +231,42 @@ function resolveCrossVoiceAccidentals(
     fixedV2Accs.push(...resolved.glyphs);
   }
 
+  const arpObstacles: BBox[] = [
+    ...staticObstacles,
+    ...fixedV1Accs.map((a) => a.bbox),
+    ...fixedV2Accs.map((a) => a.bbox),
+  ];
+  const shiftArpeggiosClear = (arps: readonly GlyphBox[]): GlyphBox[] => {
+    if (arps.length === 0) return [];
+    let arpMinY = Infinity;
+    let arpMaxY = -Infinity;
+    let arpMaxX = -Infinity;
+    for (const a of arps) {
+      arpMinY = Math.min(arpMinY, a.bbox.minY);
+      arpMaxY = Math.max(arpMaxY, a.bbox.maxY);
+      arpMaxX = Math.max(arpMaxX, a.bbox.maxX);
+    }
+    let reqMaxX = arpMaxX;
+    for (const obs of arpObstacles) {
+      if (obs.maxY >= arpMinY - 0.1 && obs.minY <= arpMaxY + 0.1) {
+        reqMaxX = Math.min(reqMaxX, obs.minX - ARPEGGIO_CONSTANTS.toObstacleGap);
+      }
+    }
+    const dx = reqMaxX - arpMaxX;
+    return dx < -1e-6 ? arps.map((a) => shiftItemX(a, dx)) : [...arps];
+  };
+
   return {
-    v1: recomputeColumnExtents({ ...v1, accidentals: fixedV1Accs }),
-    v2: recomputeColumnExtents({ ...v2, accidentals: fixedV2Accs }),
+    v1: recomputeColumnExtents({
+      ...v1,
+      accidentals: fixedV1Accs,
+      arpeggios: shiftArpeggiosClear(v1.arpeggios),
+    }),
+    v2: recomputeColumnExtents({
+      ...v2,
+      accidentals: fixedV2Accs,
+      arpeggios: shiftArpeggiosClear(v2.arpeggios),
+    }),
   };
 }
 

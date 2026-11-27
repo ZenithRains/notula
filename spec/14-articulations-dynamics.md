@@ -1,6 +1,6 @@
 # Spec 14 — 奏法记号、装饰音、力度记号、延长音与渐变力度连线规范
 
-本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）、渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）与钢琴延音踏板记号（`PEDAL-01`–`PEDAL-02`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络、调性感知装饰音与物理踏板延音实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`、`AUD-09`）。
+本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）、渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）、钢琴延音踏板记号（`PEDAL-01`–`PEDAL-02`）与和弦琶音记号（`ARP-01`–`ARP-02`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络、调性感知装饰音、物理踏板延音与琶音滚动发声实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`、`AUD-09`、`AUD-10`）。
 
 ---
 
@@ -311,7 +311,67 @@
 
 ---
 
-## 6. 黄金测试乐句（Golden Test Snippets）
+## 6. 琶音记号（Chord Arpeggios: `\arpeggio` / `\arpeggioUp` / `\arpeggioDown`）
+
+### `ARP-01` DSL 后缀语法、Music IR 归一与诊断码 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法与单事件和弦琶音语义约束。
+- **定义**：
+  1. **支持种类（3 类 `ArpeggioKind`）**：
+     - `\arpeggio`（`'normal'`，无方向箭头波浪线，试听按由低到高滚奏）；
+     - `\arpeggioUp`（`'up'`，顶部带向上箭头波浪线）；
+     - `\arpeggioDown`（`'down'`，底部带向下箭头波浪线）。
+  2. **宿主约束与诊断码**：
+     - 仅允许附着于音符/和弦语法节点（可与 `~`、`(`、`)`、奏法、力度、踏板、装饰音、文本标注及 `@tag` 交错附着）；
+     - 休止符（`r<dur>` / `\measureRest`）附着报 `PARSE_REST_POSTFIX`；空白占位符（`s<dur>`）附着报 `PARSE_SPACER_POSTFIX`；孤立命令报 `PARSE_ORPHAN_POSTFIX`；
+     - 显式方向前缀（`^\arpeggio` / `_\arpeggio` 等）报警告 `PARSE_INVALID_ARPEGGIO_PLACEMENT` 并忽略方向按普通后缀处理；
+     - 倚音块（`\grace` / `\acciaccatura`）内附着报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  3. **IR 归一（`normalizeArpeggio`）**：
+     - 同事件多琶音冲突时，若种类不同报警告 `IR_CONFLICTING_ARPEGGIO` 并保留首个种类；
+     - 在和弦同音高去重（`IR_DUPLICATE_PITCH`）之后检查音高数量：若 `notes.length < 2`（单音或去重后仅剩 1 音的和弦如 `<c' c'>`），报警告 `IR_ARPEGGIO_SINGLE_NOTE` 并丢弃琶音；否则写入 `NoteOrChordEventIR.arpeggio: ArpeggioKind`。
+- **可测不变量（Invariants）**：
+  - `<c' e' g'>2\arpeggio`、`<c' e' g'>2\arpeggioUp`、`<c' e' g'>2\arpeggioDown` 均合法且零诊断。
+  - `c'4\arpeggio` 与 `<c' c'>4\arpeggio` 触发 `IR_ARPEGGIO_SINGLE_NOTE` 且 `ev.arpeggio === undefined`；`r4\arpeggio`、`s4\arpeggio`、独立 `\arpeggioUp`、`^\arpeggio` 与 `\grace { c'8\arpeggio }` 分别稳定触发对应诊断码。
+
+---
+
+### `ARP-02` Bravura 1.482 琶音度量、`-90°` 旋转 BBox 与垂直拼贴排版 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 112`）与 Gould *Behind Bars* p. 129–130。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**：
+
+| `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) | `advanceWidth` (`sp`) | `anchors.repeatOffset` (`[x, y]`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `wiggleArpeggiatoUp` | `U+EAA9` | `[-0.132, 0]` | `[1.168, 0.476]` | `1.3` | `0.476` | `1.02` | `[1.02, 0]` |
+| `wiggleArpeggiatoDown` | `U+EAAA` | `[-0.132, 0]` | `[1.168, 0.476]` | `1.3` | `0.476` | `1.02` | `[1.02, 0]` |
+| `wiggleArpeggiatoUpArrow` | `U+EAAD` | `[-0.148, -0.232]` | `[2.104, 0.708]` | `2.252` | `0.94` | `2.104` | `[2.064, 0]` |
+| `wiggleArpeggiatoDownArrow` | `U+EAAE` | `[-0.036, -0.172]` | `[2.216, 0.768]` | `2.252` | `0.94` | `2.064` | `[2.064, 0]` |
+
+- **SVG `-90°`（Y-up `+90°` 逆时针）旋转几何与 BBox 变换 `[STANDARD]`**：
+  - SMuFL 琶音波浪与箭头字形在字体原点坐标系下水平向右铺排；垂直竖放时 `GlyphBox` 携带 `rotateDeg: -90`（`makeGlyphBox` 同步支持 `rotateDeg?: -90 | 90`），`emitter.ts` 在 `standalone` 模式下发射 `transform="translate(gx,gy) rotate(-90) scale(s)"`、在 `font` 模式下发射 `x="0" y="0" transform="translate(gx,gy) rotate(-90)"`。
+  - 对本地未旋转角点 `(u, v) ∈ [bBoxSW[0], bBoxNE[0]] × [bBoxSW[1], bBoxNE[1]]`，SVG `-90°`（即 Y-up `+90°` 逆时针变换 $(u, v) \mapsto (-v, u)$）缩放 `scale` 后的精确 Y-up 包围盒为：
+    $$\min X = x - \text{bBoxNE}[1] \cdot s,\quad \max X = x - \text{bBoxSW}[1] \cdot s$$
+    $$\min Y = y + \text{bBoxSW}[0] \cdot s,\quad \max Y = y + \text{bBoxNE}[0] \cdot s$$
+    （对应 `rotateDeg === 90` 顺时针 $(u, v) \mapsto (v, -u)$：$\min X = x + \text{bBoxSW}[1] \cdot s,\; \max X = x + \text{bBoxNE}[1] \cdot s,\; \min Y = y - \text{bBoxNE}[0] \cdot s,\; \max Y = y - \text{bBoxSW}[0] \cdot s$）。
+- **布局常量、垂直拼贴与多声部防碰撞 `[VERIFY-BOOK]`**：
+  1. **`ARPEGGIO_CONSTANTS`**：`scale = 1.0`、`toObstacleGap = 0.35 sp`、`verticalOverhang = 0.45 sp`。
+  2. **垂直拼贴与居中对齐**：
+     - 令最底与最高符头中心为 `botY = heads[0].y`、`topY = heads[last].y`，覆盖目标范围 `[botY - 0.45, topY + 0.45]`（跨度 `targetSpan = (topY - botY) + 0.90 sp`），令拼贴总序列垂直中点对齐 `(botY + topY) / 2`；
+     - 波浪步距 `repeatW = gmUp.anchors?.repeatOffset?.[0] ?? gmUp.advanceWidth`（`1.02 sp`）：
+       - `'normal'`：`nW = max(2, ceil(targetSpan / repeatW))` 段 `wiggleArpeggiatoUp` 依次向上间隔 `+repeatW`；
+       - `'up'`：`arrowLen = gmUpArrow.bBoxNE[0]`（`2.104 sp`），`nW = max(0, ceil((targetSpan - arrowLen) / repeatW))` 段 `wiggleArpeggiatoUp` 接顶部 `wiggleArpeggiatoUpArrow`；
+       - `'down'`：`arrowAdv = gmDownArrow.anchors?.repeatOffset?.[0] ?? gmDownArrow.advanceWidth`（`2.064 sp`），底部 `wiggleArpeggiatoDownArrow` 接 `nW = max(0, ceil((targetSpan - arrowAdv) / repeatW))` 段 `wiggleArpeggiatoDown`。
+  3. **水平净空、Gourlay 列扩展与复调防碰撞**：
+     - 扫描垂直重叠 `[spanMinY - 0.1, spanMaxY + 0.1]` 内的全部 `heads`、`ledgerLines` 与已排布 `accidentals` 取最左墨迹 `obsLeftX`，设 `waveMaxX = obsLeftX - 0.35 sp`，并按箭头翼伸出余量 `maxRightOverhang = max(0, max(-bBoxSW[1] * scale))` 求解共线原点 `originX = waveMaxX - maxRightOverhang`，确保所有子字形 `bbox.maxX <= obsLeftX - 0.35 sp`；
+     - 将所有琶音字形纳入 `ColumnLayout.arpeggios` 与 `leftExtent` / `rightExtent`，驱动 Gourlay 水平间距为琶音留出与前音符/小节线之间的宽度；
+     - 在复调 `resolveCrossVoiceAccidentals` 完成后二次校验两声部 `arpeggios` 对双声部 `heads`、`ledgerLines` 与错位后 `accidentals` 的水平净空，若侵入则左移对应声部琶音至 `arpMaxX <= obsMinX - 0.35 sp` 并重算列宽；
+     - 产出的 `GlyphBox` 使用 `role: 'arpeggio'`（`.notula-arpeggio`），不纳入 `PLAYBACK_OWNED_GLYPH_ROLES`（无 `data-event-id`），同时完整保留 `@hl` `data-hl` / `fill` 教学高亮与 `standalone: true` 矢量 `<path>` 渲染。
+- **可测不变量（Invariants）**：
+  - 全部琶音字形旋转后 `bbox` 与理论公式误差 `<= 0.001 sp`，且任何子字形（含箭头翼）右缘均满足 `bbox.maxX <= obsLeftX - 0.35 + 1e-6 sp`。
+  - 含密集临时记号和弦（如 `<cis' eis' gis' b'>2\arpeggioUp`）与跨声部碰撞列中，琶音绝不与升降号、加线或符头重叠，且 `leftExtent` 防止撞击前一小节线或前驱音符。
+  - `.notula-arpeggio` 不携带 `data-event-id`，`font` 与 `standalone` 模式均发射 `rotate(-90)` 且完整支持 `@hl` 着色。
+
+---
+
+## 7. 黄金测试乐句（Golden Test Snippets）
 
 ```lilypond
 % 1. 复合奏法、非豁免圆滑线与延长音同步时钟
@@ -338,5 +398,11 @@ c'2\p\< ~ c'2 ~ | \break c'4 d'4\sfz e'4 f'4\f | g'2\> e'2\! |.
 \grandStaff {
   \staff { \clef treble \key g \major \time 3/4 b'4(\p\< d''2\trill | g''4\f) r2 |. }
   \staff { \clef bass \key g \major \time 3/4 g,8\sustainOn_"I" d8 b8 d'8 b8 d8 | c8\sustainOff\sustainOn_"IV" g8 c'8 e'8 c'4\sustainOff |. }
+}
+
+% 5. Eb 大调和弦琶音（上行、下行箭头、密集变音避让、踏板联合延音与滚奏）
+\grandStaff {
+  \staff { \clef treble \key ees \major \time 4/4 <ees' g' bes' ees''>2\arpeggio <bes d' f' aes'>2\arpeggioUp | <ces' ees' ges' bes'>2\arpeggioDown r2 |. }
+  \staff { \clef bass \key ees \major \time 4/4 <ees, bes, ees>2\arpeggio\sustainOn_"I" <bes, f aes>2_"V^7" | <g, d g b>2\arpeggio\sustainOff_"V/vi" <ees, bes, ees>2\arpeggio_"I" |. }
 }
 ```

@@ -1,4 +1,6 @@
 import type {
+  ArpeggioAst,
+  ArpeggioKind,
   ArticulationAst,
   ArticulationKind,
   AstDocument,
@@ -38,6 +40,7 @@ const STEADY_DYNAMICS = new Set<DynamicKind>(['ppp', 'pp', 'p', 'mp', 'mf', 'f',
 const ALL_DYNAMICS = new Set<DynamicKind>([...STEADY_DYNAMICS, 'sfz', 'fp']);
 const ALL_ORNAMENTS = new Set<OrnamentKind>(['trill', 'prall', 'mordent', 'turn']);
 const PEDAL_MAP: Readonly<Record<string, PedalKind>> = { sustainOn: 'on', sustainOff: 'off' };
+const ARPEGGIO_MAP: Readonly<Record<string, ArpeggioKind>> = { arpeggio: 'normal', arpeggioUp: 'up', arpeggioDown: 'down' };
 
 function mergeSpan(a: Span, b: Span): Span {
   return { start: a.start, end: b.end };
@@ -198,6 +201,7 @@ export function parse(source: string): AstDocument {
     dynamics: DynamicAst[];
     hairpins: HairpinMarkAst[];
     pedals: PedalMarkAst[];
+    arpeggios: ArpeggioAst[];
     extraBeams: AstStatement[];
     endSpan: Span | null;
   } => {
@@ -213,6 +217,7 @@ export function parse(source: string): AstDocument {
     const dynamics: DynamicAst[] = [];
     const hairpins: HairpinMarkAst[] = [];
     const pedals: PedalMarkAst[] = [];
+    const arpeggios: ArpeggioAst[] = [];
     const extraBeams: AstStatement[] = [];
     let endSpan: Span | null = null;
 
@@ -246,6 +251,15 @@ export function parse(source: string): AstDocument {
         return;
       }
       dynamics.push({ kind, placement, span });
+    };
+
+    const pushArpeggio = (kind: ArpeggioKind, span: Span): boolean => {
+      if (hostKind === 'rest' || hostKind === 'spacer') {
+        pushHostError(`Arpeggio invalid on ${hostKind}`, span);
+        return false;
+      }
+      arpeggios.push({ kind, span });
+      return true;
     };
 
     const parseArticPostfix = (opSpan: Span, placement: MarkPlacement): boolean => {
@@ -324,7 +338,7 @@ export function parse(source: string): AstDocument {
           // handled above
         } else if (
           arg.type === 'command' &&
-          (arg.name === 'fermata' || ALL_DYNAMICS.has(arg.name as DynamicKind) || ALL_ORNAMENTS.has(arg.name as OrnamentKind) || arg.name in PEDAL_MAP)
+          (arg.name === 'fermata' || ALL_DYNAMICS.has(arg.name as DynamicKind) || ALL_ORNAMENTS.has(arg.name as OrnamentKind) || arg.name in PEDAL_MAP || arg.name in ARPEGGIO_MAP)
         ) {
           const cmdTok = next() as Extract<Token, { type: 'command' }>;
           endSpan = cmdTok.span;
@@ -334,6 +348,10 @@ export function parse(source: string): AstDocument {
           else if (cmdTok.name in PEDAL_MAP) {
             warn('PARSE_INVALID_PEDAL_PLACEMENT', 'Placement ignored on sustain pedal', sp);
             pedals.push({ kind: PEDAL_MAP[cmdTok.name]!, span: sp });
+          } else if (cmdTok.name in ARPEGGIO_MAP) {
+            if (pushArpeggio(ARPEGGIO_MAP[cmdTok.name]!, sp)) {
+              warn('PARSE_INVALID_ARPEGGIO_PLACEMENT', 'Placement ignored on arpeggio', sp);
+            }
           } else pushDynamic(cmdTok.name as DynamicKind, placement, sp);
         } else if (arg.type === 'hairpin') {
           const hpTok = next() as Extract<Token, { type: 'hairpin' }>;
@@ -397,6 +415,12 @@ export function parse(source: string): AstDocument {
           pedals.push({ kind: PEDAL_MAP[t.name]!, span: cmdTok.span });
           continue;
         }
+        if (t.name in ARPEGGIO_MAP) {
+          const cmdTok = next() as Extract<Token, { type: 'command' }>;
+          endSpan = cmdTok.span;
+          pushArpeggio(ARPEGGIO_MAP[t.name]!, cmdTok.span);
+          continue;
+        }
       }
       break;
     }
@@ -414,6 +438,7 @@ export function parse(source: string): AstDocument {
       dynamics,
       hairpins,
       pedals,
+      arpeggios,
       extraBeams,
       endSpan,
     };
@@ -1037,7 +1062,7 @@ export function parse(source: string): AstDocument {
       }
 
       default: {
-        if (cmd.name === 'fermata' || ALL_DYNAMICS.has(cmd.name as DynamicKind) || ALL_ORNAMENTS.has(cmd.name as OrnamentKind) || cmd.name in PEDAL_MAP) {
+        if (cmd.name === 'fermata' || ALL_DYNAMICS.has(cmd.name as DynamicKind) || ALL_ORNAMENTS.has(cmd.name as OrnamentKind) || cmd.name in PEDAL_MAP || cmd.name in ARPEGGIO_MAP) {
           err('PARSE_ORPHAN_POSTFIX', `Orphan \\${cmd.name}`, cmd.span);
         } else {
           err('PARSE_UNKNOWN_COMMAND', `Unknown "\\${cmd.name}"`, cmd.span);
@@ -1118,6 +1143,7 @@ export function parse(source: string): AstDocument {
     highlight: post.highlight,
     ...pickRestMarks(post),
     ornaments: post.ornaments.length > 0 ? post.ornaments : undefined,
+    arpeggios: post.arpeggios.length > 0 ? post.arpeggios : undefined,
     fingerings: post.fingerings.length > 0 ? post.fingerings : undefined,
   });
 

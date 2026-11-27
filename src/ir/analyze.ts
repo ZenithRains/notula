@@ -15,6 +15,8 @@ import {
 } from '../core/rational.js';
 import type {
   Alteration,
+  ArpeggioAst,
+  ArpeggioKind,
   ArticulationAst,
   AstDocument,
   AstPitch,
@@ -214,6 +216,18 @@ const normalizeOrnament = (
   raw: readonly { readonly kind: OrnamentIR['kind']; readonly placement: MarkPlacement; readonly span: Span }[] | undefined,
   d: Diagnostic[]
 ): OrnamentIR | undefined => normalizeSingleMark(raw, 'IR_CONFLICTING_ORNAMENT', '', d);
+
+const normalizeArpeggio = (
+  raw: readonly ArpeggioAst[] | undefined,
+  d: Diagnostic[]
+): ArpeggioKind | undefined => {
+  if (!raw || raw.length === 0) return undefined;
+  const kind = raw[0]!.kind;
+  for (let i = 1; i < raw.length; i++) {
+    if (raw[i]!.kind !== kind) warnD(d, 'IR_CONFLICTING_ARPEGGIO', `Conflicting "\\arpeggio"`, raw[i]!.span);
+  }
+  return kind;
+};
 
 interface RawHairpinDraft {
   readonly eventId: string;
@@ -1681,7 +1695,8 @@ function analyzeVoiceStream(
           (st.ornaments && st.ornaments.length > 0) ||
           (st.dynamics && st.dynamics.length > 0) ||
           (st.hairpins && st.hairpins.length > 0) ||
-          (st.pedals && st.pedals.length > 0)
+          (st.pedals && st.pedals.length > 0) ||
+          (st.arpeggios && st.arpeggios.length > 0)
         ) {
           warn('IR_UNSUPPORTED_GRACE_MARK', `Marks on grace ${st.kind}s unsupported`, st.span);
         }
@@ -2661,6 +2676,12 @@ function analyzeVoiceStream(
 
           const articulations = normalizeArticulations(stmt.articulations, diagnostics);
           const ornament = normalizeOrnament(stmt.ornaments, diagnostics);
+          const rawArp = normalizeArpeggio(stmt.arpeggios, diagnostics);
+          let arpeggio: ArpeggioKind | undefined;
+          if (rawArp !== undefined) {
+            if (notes.length < 2) warn('IR_ARPEGGIO_SINGLE_NOTE', 'Arpeggio ignored on single note', stmt.arpeggios![0]!.span);
+            else arpeggio = rawArp;
+          }
           const dynamic = normalizeDynamics(stmt.dynamics, diagnostics);
 
           const ev: NoteOrChordEventIR = {
@@ -2677,6 +2698,7 @@ function analyzeVoiceStream(
             annotations,
             articulations,
             ...(ornament ? { ornament } : {}),
+            ...(arpeggio ? { arpeggio } : {}),
             dynamic,
             gracePrefix,
             tupletIds: tupIds,

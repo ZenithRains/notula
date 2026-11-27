@@ -2016,4 +2016,98 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(voltaPedalTl.events.map((e) => e.midi)).toEqual([60, 62, 60, 64]);
     expect(voltaPedalTl.events.map((e) => e.durationSec)).toEqual([0.5, 2.0, 0.5, 0.5]);
   });
+
+  it('AUD-10: rolls arpeggiated chords up/down with bounded stagger, short-chord fallback, ornament/pedal composition, and visualSpans invariance', () => {
+    // 1. Ascending roll for \arpeggio and \arpeggioUp (bounded step <= 0.045s, aligned release at hostEnd)
+    for (const cmd of ['\\arpeggio', '\\arpeggioUp']) {
+      const upTl = buildPlaybackTimeline(
+        analyze(parse(`\\clef treble \\time 4/4 <c' e' g' c''>2${cmd} r2 |.`)),
+        { bpm: 120 }
+      );
+      expect(upTl.events).toHaveLength(4);
+      expect(upTl.events.map((e) => e.midi)).toEqual([60, 64, 67, 72]);
+      [0, 0.045, 0.09, 0.135].forEach((t, i) => expect(upTl.events[i]!.startSec).toBeCloseTo(t, 9));
+      for (const ev of upTl.events) {
+        expect(ev.startSec + ev.durationSec).toBeCloseTo(1.0, 9);
+      }
+    }
+
+    // Proportional step (< 0.045s) on an 8th-note chord (0.25s >= 0.08s -> step = 0.25 * 0.45 / 3 = 0.0375s)
+    const propTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c' e' g' c''>8\\arpeggio r8 r4 r2 |.")),
+      { bpm: 120 }
+    );
+    [0, 0.0375, 0.075, 0.1125].forEach((t, i) => expect(propTl.events[i]!.startSec).toBeCloseTo(t, 9));
+    for (const ev of propTl.events) {
+      expect(ev.startSec + ev.durationSec).toBeCloseTo(0.25, 9);
+    }
+
+    // 2. Descending roll for \arpeggioDown (highest MIDI first, lowest last; enharmonic tie-break by diatonicPitch desc)
+    const downTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c' e' g' c''>2\\arpeggioDown r2 |.")),
+      { bpm: 120 }
+    );
+    expect(downTl.events.map((e) => e.midi)).toEqual([72, 67, 64, 60]);
+    [0, 0.045, 0.09, 0.135].forEach((t, i) => expect(downTl.events[i]!.startSec).toBeCloseTo(t, 9));
+    for (const ev of downTl.events) {
+      expect(ev.startSec + ev.durationSec).toBeCloseTo(1.0, 9);
+    }
+
+    const tieBreakTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <cis' des' e'>2\\arpeggioDown r2 |.")),
+      { bpm: 120 }
+    );
+    expect(tieBreakTl.events.map((e) => e.midi)).toEqual([64, 61, 61]);
+    [0, 0.045, 0.09].forEach((t, i) => expect(tieBreakTl.events[i]!.startSec).toBeCloseTo(t, 9));
+
+    // 3. Short-chord fallback (< 0.08s -> simultaneous onset stepSec = 0)
+    const shortTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c' e' g'>32\\arpeggio r32 r16 r8 r4 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(shortTl.events).toHaveLength(3);
+    for (const ev of shortTl.events) {
+      expect(ev.startSec).toBe(0);
+      expect(ev.durationSec).toBeCloseTo(0.0625, 9);
+    }
+
+    // 4. Rolled chord + \sustainOn ... \sustainOff (AUD-09 holds all staggered pitches until pedal release) + visualSpans invariance
+    const pedalRollTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <ees' g' bes' ees''>2\\arpeggio\\sustainOn r4 r4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    expect(pedalRollTl.events.map((e) => e.midi)).toEqual([63, 67, 70, 75]);
+    [0, 0.045, 0.09, 0.135].forEach((t, i) =>
+      expect(pedalRollTl.events[i]!.startSec).toBeCloseTo(t, 9)
+    );
+    for (const ev of pedalRollTl.events) {
+      expect(ev.startSec + ev.durationSec).toBeCloseTo(1.5, 9);
+    }
+    expect(pedalRollTl.visualSpans).toHaveLength(1);
+    expect(pedalRollTl.visualSpans[0]).toMatchObject({
+      eventId: 'ev-1',
+      startSec: 0,
+      endSec: 1.0,
+      isGrace: false,
+    });
+
+    // 5. Rolled chord + top-note ornament (\trill starts at top note's staggered pitchStartSec over pitchDurSec)
+    const ornRollTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key c \\major \\time 4/4 <c' e' g'>2\\arpeggio\\trill r2 |.")),
+      { bpm: 120 }
+    );
+    expect(ornRollTl.events[0]!.midi).toBe(60);
+    expect(ornRollTl.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(ornRollTl.events[1]!.midi).toBe(64);
+    expect(ornRollTl.events[1]!.startSec).toBeCloseTo(0.045, 9);
+    const trillSlices = ornRollTl.events.slice(2);
+    expect(trillSlices.length).toBeGreaterThanOrEqual(4);
+    expect(trillSlices[0]!.midi).toBe(67);
+    expect(trillSlices[0]!.startSec).toBeCloseTo(0.09, 9);
+    const lastSlice = trillSlices[trillSlices.length - 1]!;
+    expect(lastSlice.startSec + lastSlice.durationSec).toBeCloseTo(1.0, 9);
+    expect(ornRollTl.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+  });
 });

@@ -33,6 +33,7 @@ export type GlyphRole =
   | 'tempoGlyph'
   | 'ottava'
   | 'pedal'
+  | 'arpeggio'
   | 'microNote'
   | 'microRest';
 
@@ -42,6 +43,7 @@ export interface GlyphBox {
   readonly x: number;     // sp, glyph origin X
   readonly y: number;     // sp, glyph origin Y (Y-up)
   readonly scale: number; // default 1.0
+  readonly rotateDeg?: -90 | 90;
   readonly bbox: BBox;    // absolute sp bbox in LayoutTree
   readonly role: GlyphRole;
   readonly color?: string;
@@ -219,6 +221,7 @@ export interface ColumnLayout {
   readonly heads: readonly PositionedHead[];
   readonly ledgerLines: readonly LineShape[];
   readonly accidentals: readonly GlyphBox[];
+  readonly arpeggios: readonly GlyphBox[];
   readonly dots: readonly GlyphBox[];
   readonly restGlyph: GlyphBox | null;
   readonly unisonMergedIntoV1?: boolean;
@@ -241,21 +244,43 @@ export function makeGlyphBox(
   scale = 1,
   sourceId?: string,
   color?: string,
-  highlightTag?: string
+  highlightTag?: string,
+  rotateDeg?: -90 | 90
 ): GlyphBox {
   const m = metrics.glyphs[glyphName];
+  const [swX, swY] = m.bBoxSW;
+  const [neX, neY] = m.bBoxNE;
+  let bbox: BBox;
+  if (rotateDeg === -90) {
+    bbox = {
+      minX: x - neY * scale,
+      minY: y + swX * scale,
+      maxX: x - swY * scale,
+      maxY: y + neX * scale,
+    };
+  } else if (rotateDeg === 90) {
+    bbox = {
+      minX: x + swY * scale,
+      minY: y - neX * scale,
+      maxX: x + neY * scale,
+      maxY: y - swX * scale,
+    };
+  } else {
+    bbox = {
+      minX: x + swX * scale,
+      minY: y + swY * scale,
+      maxX: x + neX * scale,
+      maxY: y + neY * scale,
+    };
+  }
   return {
     kind: 'glyph',
     glyphName,
     x,
     y,
     scale,
-    bbox: {
-      minX: x + m.bBoxSW[0] * scale,
-      minY: y + m.bBoxSW[1] * scale,
-      maxX: x + m.bBoxNE[0] * scale,
-      maxY: y + m.bBoxNE[1] * scale,
-    },
+    ...(rotateDeg !== undefined ? { rotateDeg } : {}),
+    bbox,
     role,
     color,
     highlightTag,

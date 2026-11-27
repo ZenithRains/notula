@@ -18,6 +18,8 @@
 | `OTT-03` | `spec/02-staff-clefs-key-time.md` | `glyphScale = 0.85`, `minClearance = 0.75 sp`, `parenGap = 0.04 sp`, `labelToLineGap = 0.35 sp`, `endRightPad = 0.25 sp`, `hookLength = 0.85 sp`, `dashArray = [0.55, 0.45] sp`, `minDashSpan = 0.45 sp` | 八度字形缩放比、括号紧密度、虚线步长与断行 `(8va)`/`(8vb)` 视觉平衡 | Gould p. 30–33 |
 | `PEDAL-02` | `spec/14-articulations-dynamics.md` | `glyphScale = 0.80`, `verticalGap = 0.65 sp`, `floorMaxY = -2.6 sp`, `sameOnsetGap = 0.30 sp`, `minHorizontalGap = 0.35 sp` | `Ped.`/`*` 缩放比、同拍换踏板紧密度、相邻水平间隙与统一下方基线距 | Gould p. 332–335 |
 | `AUD-09` | `spec/13-standalone-audio-ecosystem.md` | Grand Staff 全谱表共享制音踏板作用域、同 MIDI 重击截断至次音起音、`visualSpans` 保持记谱门控不变 | 钢琴半踏板衰减曲线与高频连续同音重击释音过渡自然度 | 试听主观与声学校验 |
+| `ARP-02` | `spec/14-articulations-dynamics.md` | `scale = 1.0`, `toObstacleGap = 0.35 sp`, `verticalOverhang = 0.45 sp`；`-90°` 旋转 BBox 拼贴、箭头余量右对齐与复调跨声部二次清障 | 波浪段垂直超伸量、与变音记号间隙及带箭头宽度留白平衡 | Gould p. 129–130 |
+| `AUD-10` | `spec/13-standalone-audio-ecosystem.md` | 滚奏最大步长 `0.045 s`、总偏移上限 `0.45 * baseDurSec`、短和弦回退 `< 0.08 s`、最小残余时长 `0.04 s` | 不同速度与声部数下的琶音手速自然度与短音符齐奏临界值 | 试听主观与声学校验 |
 | `STEM-03` | `spec/03-stems-chords-dots.md` | 8/16 分基础符干 `3.5 sp`，32 分 `4.25 sp`；边缘音高暂不缩短 | 16 分符干是否需微延至 `3.75 sp`；五线谱内侧边音高习惯微缩 vs 统一 `3.5 sp` 的美感取舍 | Gould p. 22–24 / Ross p. 82–85 |
 | `CHORD-01` | `spec/03-stems-chords-dots.md` | 全音符二度错位间距 `noteheadWhole.width - 0.12` | 全音符无符干，错位贴紧程度对椭圆形边弧视觉敏感 | Gould p. 48–49 |
 | `DOT-01` | `spec/03-stems-chords-dots.md` | `dotStartX = rightEdge + 0.45 sp`；双附点步进 `+0.35 sp` 间隙 | 独立朝上 8 分符尾是否让附点避开符尾或收进符尾下方 | Gould p. 33–35 |
@@ -345,3 +347,18 @@ Cycle 12 聚焦钢琴延音踏板记号（`\sustainOn` / `\sustainOff`）的 DSL
 3. **物理延音试听、同音重击截断、Grand Staff 联动与 Volta 隔离（`AUD-09`）**：
    - `buildPlaybackTimeline` 基于共用速度+延长音时钟收集各谱表 `[downSec, upSec]`（`step.restoreOnEntry` 立即闭合未关闭踏板防止 Ending 1 泄漏至第 2 遍/Ending 2，隐式重踩与切分换踏板精确切分区间，曲末开踏板延至 `tCursor`）。
    - `ir.groupKind === 'grandStaff'` 时跨全部谱表共享踏板区间与同 MIDI 重击截断，在 `shiftSec` 前仅扩展 `rawAudioEvents.durationSec` 而保持 `visualSpans` 100% 不变；`dist-lib/audio.js` 维持零排版/路径/集成静态闭包隔离与体积上限。
+
+---
+
+## 20. Cycle 13 收敛不变量
+
+Cycle 13 聚焦和弦琶音记号（`\arpeggio` / `\arpeggioUp` / `\arpeggioDown`）的 DSL/IR 归一（`ARP-01`）、Bravura 1.482 `112` 字形 `-90°` 旋转拼贴排版（`ARP-02`）与错峰滚动发声（`AUD-10`），核心闭环不变量如下：
+
+1. **琶音后缀语法、去重后单音校验与 IR 归一（`ARP-01`）**：
+   - 支持音符/和弦附着 `\arpeggio`（`'normal'`）、`\arpeggioUp`（`'up'`）、`\arpeggioDown`（`'down'`），拒绝休止符/空白占位符/孤立命令，对 `^`/`_` 方向前缀与倚音内记号分别报 `PARSE_INVALID_ARPEGGIO_PLACEMENT` 与 `IR_UNSUPPORTED_GRACE_MARK`。
+   - `normalizeArpeggio` 检出同事件冲突种类报 `IR_CONFLICTING_ARPEGGIO` 并保留首选；在 `IR_DUPLICATE_PITCH` 去重后校验 `notes.length >= 2`（否则报 `IR_ARPEGGIO_SINGLE_NOTE` 并忽略），合规和弦写入 `NoteOrChordEventIR.arpeggio`。
+2. **Bravura 1.482 `112` 字形、`-90°` 旋转几何与复调清障（`ARP-02`）**：
+   - `spec/smufl-mvp-metrics.json`（`glyphCount = 112`）锁定 `wiggleArpeggiatoUp`（`U+EAA9`）、`wiggleArpeggiatoDown`（`U+EAAA`）、`wiggleArpeggiatoUpArrow`（`U+EAAD`）、`wiggleArpeggiatoDownArrow`（`U+EAAE`）及其 `repeatOffset` 锚点；`makeGlyphBox` 与 SVG Emitter 精确支持 `rotateDeg?: -90 | 90` 的 Y-up 包围盒与 `rotate(-90)` 变换。
+   - 依 `ARPEGGIO_CONSTANTS`（`scale = 1.0`、`toObstacleGap = 0.35 sp`、`verticalOverhang = 0.45 sp`）沿垂直跨度居中拼贴，按箭头翼最大右探量反推 `originX` 并计入 `ColumnLayout.leftExtent`，在 `resolveCrossVoiceAccidentals` 中对双声部碰撞列二次左移保距；产出 `role: 'arpeggio'`（无 `data-event-id`、保留 `@hl` 着色与 `<path>` 矢量输出）。
+3. **有界错峰滚奏试听、装饰音/踏板联动与 `visualSpans` 不变性（`AUD-10`）**：
+   - 对 `ev.notes.length >= 2` 的琶音和弦按 `midi`（同音高按 `diatonicPitch`）升序/降序滚奏，`stepSec = baseDurSec >= 0.08 ? min(0.045, 0.45 * baseDurSec / (n - 1)) : 0`，使错峰音高同止于 `hostStartSec + durationSec`（`< 0.08 s` 回退齐奏），顶音装饰音与 `gainContour` 跟随 `pitchStartSec`/`pitchDurSec`、`AUD-09` 踏板自然延留全组错峰音、而 `visualSpans` 严格保持拍点原始区间不变；`dist-lib/audio.js` 维持零排版/路径/集成静态闭包隔离与压缩体积上限。

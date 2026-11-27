@@ -1106,8 +1106,31 @@ export function buildPlaybackTimeline(
       let visMaxEnd = -Infinity;
       const entryGate = getGateMultiplier(ev.articulations);
       const ornamentTargetPitch = ev.ornament ? selectHighestPitch(ev.notes) : null;
+      let arpeggioRanks: number[] | null = null;
+      let arpeggioStepSec = 0;
+      if (ev.arpeggio && ev.notes.length >= 2) {
+        const desc = ev.arpeggio === 'down';
+        const order = ev.notes.map((_, idx) => idx);
+        order.sort((ia, ib) => {
+          const a = ev.notes[ia]!;
+          const b = ev.notes[ib]!;
+          const dm = desc ? b.midi - a.midi : a.midi - b.midi;
+          if (dm !== 0) return dm;
+          const dd = desc ? b.diatonicPitch - a.diatonicPitch : a.diatonicPitch - b.diatonicPitch;
+          return dd !== 0 ? dd : ia - ib;
+        });
+        arpeggioRanks = new Array<number>(ev.notes.length);
+        for (let r = 0; r < order.length; r++) {
+          arpeggioRanks[order[r]!] = r;
+        }
+        arpeggioStepSec =
+          hostDurSec >= 0.08
+            ? Math.min(0.045, (hostDurSec * 0.45) / (ev.notes.length - 1))
+            : 0;
+      }
 
-      for (const pitch of ev.notes) {
+      for (let pIdx = 0; pIdx < ev.notes.length; pIdx++) {
+        const pitch = ev.notes[pIdx]!;
         const forward = findContiguousNextEntry(entry, pitch.diatonicPitch, pitch.alter);
         const segStart = hostStartSec;
         const segEnd = forward
@@ -1143,14 +1166,21 @@ export function buildPlaybackTimeline(
           priorMappedDur + terminalMappedDur * gate
         );
         const velocity = Math.min(1.0, entry.attackVel * attackBoost);
+        const rollIdx = arpeggioRanks ? arpeggioRanks[pIdx]! : 0;
+        const pitchStartSec =
+          arpeggioStepSec > 0 ? hostStartSec + rollIdx * arpeggioStepSec : hostStartSec;
+        const pitchDurSec =
+          arpeggioStepSec > 0
+            ? Math.max(0.04, durationSec - rollIdx * arpeggioStepSec)
+            : durationSec;
 
         if (ev.ornament && pitch === ornamentTargetPitch) {
           const slices = buildOrnamentSlices(
             ev.ornament.kind,
             pitch,
             entry.keyFifths,
-            hostStartSec,
-            durationSec,
+            pitchStartSec,
+            pitchDurSec,
             entry.beatSec
           );
           for (let sIdx = 0; sIdx < slices.length; sIdx++) {
@@ -1190,7 +1220,7 @@ export function buildPlaybackTimeline(
         }
 
         const gainContour = hasStaffHairpins
-          ? buildGainContour(contourSegments, hostStartSec, hostStartSec + durationSec)
+          ? buildGainContour(contourSegments, pitchStartSec, pitchStartSec + pitchDurSec)
           : undefined;
 
         const baseEvent: AudioNoteEvent = {
@@ -1199,8 +1229,8 @@ export function buildPlaybackTimeline(
           voiceId,
           midi: pitch.midi,
           frequencyHz: midiToFrequency(pitch.midi),
-          startSec: hostStartSec,
-          durationSec,
+          startSec: pitchStartSec,
+          durationSec: pitchDurSec,
           velocity,
           ...(entry.sustainVel !== undefined ? { sustainVelocity: entry.sustainVel } : {}),
           ...(gainContour ? { gainContour } : {}),

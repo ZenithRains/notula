@@ -70,7 +70,7 @@
 | `pedalLineThickness` | `0.16` | 钢琴延音踏板线条线宽（SMuFL 默认线宽基线） |
 
 ### `ARCH-04` 核心字形 BBox 与锚点真值摘要 `[VERIFIED-SMUFL]`
-- **出处**：`spec/smufl-mvp-metrics.json`（完整 **108 个** SMuFL 字形以该 JSON 文件为唯一真值源，`glyphCount = 108`）。
+- **出处**：`spec/smufl-mvp-metrics.json`（完整 **112 个** SMuFL 字形以该 JSON 文件为唯一真值源，`glyphCount = 112`）。
 - **定义**：字形定位原点 `(glyph.x, glyph.y)` 对应字形字体坐标系的 `(0, 0)`；字形实际包围盒在 LayoutTree 中为 `[x + bBoxSW[0], y + bBoxSW[1]]` 至 `[x + bBoxNE[0], y + bBoxNE[1]]`。关键真值如下：
 
 | 字形名 (`glyphName`) | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` | 关键锚点 (`glyphsWithAnchors`) |
@@ -101,6 +101,10 @@
 | `octaveParensRight` | `U+E51B` | `[-0.104, -0.068]` | `[0.548, 1.936]` | `0.652` | `null` |
 | `keyboardPedalPed` | `U+E650` | `[0, -0.032]` | `[4.076, 2.22]` | `4.076` | `null` |
 | `keyboardPedalUp` | `U+E655` | `[0, 0]` | `[1.8, 1.8]` | `1.8` | `null` |
+| `wiggleArpeggiatoUp` | `U+EAA9` | `[-0.132, 0]` | `[1.168, 0.476]` | `1.3` | `repeatOffset:[1.02,0]` |
+| `wiggleArpeggiatoDown` | `U+EAAA` | `[-0.132, 0]` | `[1.168, 0.476]` | `1.3` | `repeatOffset:[1.02,0]` |
+| `wiggleArpeggiatoUpArrow` | `U+EAAD` | `[-0.148, -0.232]` | `[2.104, 0.708]` | `2.252` | `repeatOffset:[2.064,0]` |
+| `wiggleArpeggiatoDownArrow` | `U+EAAE` | `[-0.036, -0.172]` | `[2.216, 0.768]` | `2.252` | `repeatOffset:[2.064,0]` |
 
 ---
 

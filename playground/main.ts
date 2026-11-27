@@ -307,6 +307,27 @@ d''4\\f e''4 a'4\\turn g'4 |.
 }
 `,
   },
+  {
+    label: '22. Rolled Chord Arpeggios (Up & Down)',
+    wrapWidth: 52,
+    code: `% Eb major piano/harp Grand Staff: \\arpeggio, \\arpeggioUp, \\arpeggioDown (dense accidentals), \\sustainOn/\\sustainOff & cadence
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key ees \\major \\time 4/4
+    \\tempo "Espressivo" 4 = 84
+    <ees' g' bes' ees''>2\\arpeggio\\p\\< <bes d' f' aes'>2\\arpeggioUp |
+    <ces' ees' ges' bes'>2\\arpeggioDown\\mf\\> <bes d' f' aes'>2\\arpeggioUp\\p\\! |
+    <ees' g' bes' ees''>1\\arpeggio\\pp |.
+  }
+  \\staff {
+    \\clef bass \\key ees \\major \\time 4/4
+    <ees, bes, ees>2\\arpeggio\\sustainOn_"I" <bes, f aes>2_"V^7" |
+    <ces, ges, ces>2\\sustainOff\\sustainOn_"bVI" <bes, f bes>2\\sustainOff\\sustainOn_"V^7" |
+    <g, d g b>2\\arpeggio\\sustainOff_"V/vi" <ees, bes, ees>2\\arpeggio_"I" |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

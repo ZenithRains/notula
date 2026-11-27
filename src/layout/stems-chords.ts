@@ -12,6 +12,12 @@ import {
   type PositionedHead,
 } from './types.js';
 
+export const ARPEGGIO_CONSTANTS = {
+  scale: 1.0,
+  toObstacleGap: 0.35,
+  verticalOverhang: 0.45,
+} as const;
+
 export function chooseStemDirection(steps: readonly number[]): 'up' | 'down' {
   if (steps.length === 0) return 'down';
   if (steps.length === 1) {
@@ -155,6 +161,7 @@ export function layoutRestColumn(
     heads: [],
     ledgerLines: [],
     accidentals: [],
+    arpeggios: [],
     dots,
     restGlyph,
     unBeamedStem: null,
@@ -243,6 +250,86 @@ export function layoutNoteColumn(
     1,
     palette
   );
+
+  // ARP-02: Vertical arpeggio wave (with optional up/down arrow) clearing noteheads, ledgers & accidentals
+  const arpeggios: GlyphBox[] = [];
+  if (event.arpeggio && heads.length >= 2) {
+    const scale = ARPEGGIO_CONSTANTS.scale;
+    const botY = heads[0]!.y;
+    const topY = heads[heads.length - 1]!.y;
+    const spanMinY = botY - ARPEGGIO_CONSTANTS.verticalOverhang;
+    const spanMaxY = topY + ARPEGGIO_CONSTANTS.verticalOverhang;
+    const targetSpan = spanMaxY - spanMinY;
+    const overlapMinY = spanMinY - 0.1;
+    const overlapMaxY = spanMaxY + 0.1;
+
+    let obsLeftX = Infinity;
+    const considerObs = (minX: number, minY: number, maxY: number): void => {
+      if (maxY >= overlapMinY && minY <= overlapMaxY) {
+        obsLeftX = Math.min(obsLeftX, minX);
+      }
+    };
+    for (const h of heads) considerObs(h.glyph.bbox.minX, h.glyph.bbox.minY, h.glyph.bbox.maxY);
+    for (const ll of ledgerLines) {
+      const ht = ll.thickness / 2;
+      considerObs(Math.min(ll.x1, ll.x2), Math.min(ll.y1, ll.y2) - ht, Math.max(ll.y1, ll.y2) + ht);
+    }
+    for (const acc of accidentals) considerObs(acc.bbox.minX, acc.bbox.minY, acc.bbox.maxY);
+    if (!Number.isFinite(obsLeftX)) obsLeftX = heads[0]!.glyph.bbox.minX;
+
+    const waveMaxX = obsLeftX - ARPEGGIO_CONSTANTS.toObstacleGap;
+    const gmUp = metrics.glyphs.wiggleArpeggiatoUp;
+    const repeatW = (gmUp.anchors?.repeatOffset?.[0] ?? gmUp.advanceWidth) * scale;
+    const midY = (botY + topY) / 2;
+    const segments: Array<{ glyphName: SmuflGlyphName; gy: number }> = [];
+
+    if (event.arpeggio === 'normal') {
+      const nW = Math.max(2, Math.ceil(targetSpan / repeatW));
+      const y0 = midY - (nW * repeatW) / 2;
+      for (let k = 0; k < nW; k++) {
+        segments.push({ glyphName: 'wiggleArpeggiatoUp', gy: y0 + k * repeatW });
+      }
+    } else if (event.arpeggio === 'up') {
+      const arrowLen = metrics.glyphs.wiggleArpeggiatoUpArrow.bBoxNE[0] * scale;
+      const nW = Math.max(0, Math.ceil((targetSpan - arrowLen) / repeatW));
+      const y0 = midY - (nW * repeatW + arrowLen) / 2;
+      for (let k = 0; k < nW; k++) {
+        segments.push({ glyphName: 'wiggleArpeggiatoUp', gy: y0 + k * repeatW });
+      }
+      segments.push({ glyphName: 'wiggleArpeggiatoUpArrow', gy: y0 + nW * repeatW });
+    } else {
+      const gmDownArrow = metrics.glyphs.wiggleArpeggiatoDownArrow;
+      const arrowAdv = (gmDownArrow.anchors?.repeatOffset?.[0] ?? gmDownArrow.advanceWidth) * scale;
+      const nW = Math.max(0, Math.ceil((targetSpan - arrowAdv) / repeatW));
+      const y0 = midY - (arrowAdv + nW * repeatW) / 2;
+      segments.push({ glyphName: 'wiggleArpeggiatoDownArrow', gy: y0 });
+      for (let k = 0; k < nW; k++) {
+        segments.push({ glyphName: 'wiggleArpeggiatoDown', gy: y0 + arrowAdv + k * repeatW });
+      }
+    }
+
+    const maxRightOverhang = Math.max(
+      0,
+      ...segments.map((seg) => -metrics.glyphs[seg.glyphName].bBoxSW[1] * scale)
+    );
+    const originX = waveMaxX - maxRightOverhang;
+    for (const seg of segments) {
+      arpeggios.push(
+        makeGlyphBox(
+          seg.glyphName,
+          originX,
+          seg.gy,
+          'arpeggio',
+          metrics,
+          scale,
+          event.id,
+          sharedColor,
+          sharedTag,
+          -90
+        )
+      );
+    }
+  }
 
   // Stem & Flag (un-beamed)
   let stemCenterXRel: number | null = null;
@@ -367,6 +454,7 @@ export function layoutNoteColumn(
   for (const h of heads) ext(h.glyph.bbox.minX, h.glyph.bbox.maxX);
   for (const ll of ledgerLines) ext(ll.x1, ll.x2);
   for (const acc of accidentals) ext(acc.bbox.minX, acc.bbox.maxX);
+  for (const arp of arpeggios) ext(arp.bbox.minX, arp.bbox.maxX);
   for (const d of dots) ext(d.bbox.minX, d.bbox.maxX);
   if (unBeamedFlag) ext(unBeamedFlag.bbox.minX, unBeamedFlag.bbox.maxX);
   if (unBeamedStem) {
@@ -397,6 +485,7 @@ export function layoutNoteColumn(
     heads,
     ledgerLines,
     accidentals,
+    arpeggios,
     dots,
     restGlyph: null,
     unBeamedStem,

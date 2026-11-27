@@ -142,6 +142,11 @@ const MVP_GLYPHS = [
   // Cycle 12 Piano Sustain Pedal (2)
   'keyboardPedalPed',
   'keyboardPedalUp',
+  // Cycle 13 Chord Arpeggios (4)
+  'wiggleArpeggiatoUp',
+  'wiggleArpeggiatoDown',
+  'wiggleArpeggiatoUpArrow',
+  'wiggleArpeggiatoDownArrow',
 ];
 
 async function fetchJson(url) {
@@ -296,8 +301,8 @@ export const BRAVURA_METRICS: SmuflMetrics = {
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 108) {
-    throw new Error(`Expected 108 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 112) {
+    throw new Error(`Expected 112 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

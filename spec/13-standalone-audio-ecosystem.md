@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音与踏板物理延音实现（`AUD-01`–`AUD-09`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音、踏板物理延音与和弦琶音滚动发声实现（`AUD-01`–`AUD-10`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -249,6 +249,31 @@
   - 隐式 `\sustainOn -> \sustainOn` 与切分 `\sustainOff\sustainOn` 均在重踩时刻精确截断前序延音并重新开启下一踏板区间；未闭合曲末 `\sustainOn` 延留至 `totalDurationSec`。
   - 踏板期内同音高重击（如 `c'4\sustainOn d'4 c'4 e'4\sustainOff`）将首音 `c'4` 严格截断至次次 `c'4` 起音处，而 `d'4` 完整延续至 `\sustainOff`。
   - Grand Staff 下左手 `\sustainOn ... \sustainOff` 同时延留右手跳音旋律，`stacked` 多谱表则互不干涉；`\volta 1` 内未闭合 `\sustainOn` 在 `restoreOnEntry` 处闭合，第 2 遍与 `\volta 2` 保持干净无踏板。
+
+---
+
+## AUD-10：和弦琶音错峰滚动发声（Chord Arpeggio Roll）
+- **置信度**：`[STANDARD]` / `[VERIFY-BOOK]`
+- **规则出处**：`ARP-01` (`NoteOrChordEventIR.arpeggio`)、`AUD-08` 装饰音展开、`AUD-09` 物理延音踏板与 `AUD-04` 视觉跟随高亮。
+- **数学定义**：
+  1. **音高滚动排序（Pitch Ordering）**：
+     - 当 `NoteOrChordEventIR` 携带 `ev.arpeggio`（`'normal' | 'up' | 'down'`）且 `ev.notes.length >= 2` 时，按方向对 `ev.notes` 索引排序分配滚奏序号 `rollIdx ∈ [0, n - 1]`：
+       - `'normal'` / `'up'`：按 `midi` 升序排列（同音高以 `diatonicPitch` 升序及原索引稳定决断）；
+       - `'down'`：按 `midi` 降序排列（同音高以 `diatonicPitch` 降序及原索引稳定决断）。
+  2. **有界错峰步长与极短音回退**：
+     - 基于事件基础记谱时长 `baseDurSec = hostDurSec`（即同一出现内 `mappedEndSec - hostStartSec`）计算每音阶梯偏移：
+       $$\text{stepSec} = \begin{cases} \min\!\left(0.045,\; \dfrac{0.45 \cdot \text{baseDurSec}}{n - 1}\right), & \text{if } \text{baseDurSec} \ge 0.08\text{ s} \\ 0, & \text{otherwise} \end{cases}$$
+     - 对序号为 `rollIdx` 的音高：
+       - 起音时刻：$\text{pitchStartSec} = \text{hostStartSec} + \text{rollIdx} \cdot \text{stepSec}$；
+       - 发声时长：当 $\text{stepSec} > 0$ 时 $\text{pitchDurSec} = \max(0.04,\; \text{durationSec} - \text{rollIdx} \cdot \text{stepSec})$（常规及非极短门控下各音同步收尾于 `hostStartSec + durationSec`）；当 $\text{stepSec} = 0$ 时保留原 `durationSec`（同步齐奏且不破坏 `4 ms` 门控地板）。
+  3. **装饰音、渐变增益、踏板延音与 `visualSpans` 不变性**：
+     - 若顶音同时携带 `ev.ornament`（`pitch === ornamentTargetPitch`），`buildOrnamentSlices` 直接从 `pitchStartSec` 起跨 `pitchDurSec` 展开颤音/波音/回音；
+     - `gainContour` 在 `[pitchStartSec, pitchStartSec + pitchDurSec]` 上独立截取；
+     - `AUD-09` 踏板后处理按实际滚奏 `startSec` 参与 `[downSec, upSec]` 相交判定与同 MIDI 重击截断（`\sustainOn` 下全部错峰音均被延留至 `\sustainOff`）；
+     - `rawVisualSpans` / `visualSpans` 保持 `[hostStartSec, hostStartSec + maxPitchDur]` 不变，确保高亮框自拍点起覆盖整组和弦。
+- **可测不变量（Invariants）**：
+  - 120 BPM 下 `<c' e' g' c''>2\arpeggio` 与 `\arpeggioUp` 按 `[60, 64, 67, 72]` 于 `[0, 0.045, 0.09, 0.135] s` 起音并同止于 `1.0 s`；`<c' e' g' c''>8\arpeggio` 按比例步长 `0.0375 s` 错峰；`\arpeggioDown` 按 `[72, 67, 64, 60]` 自高向低滚奏。
+  - `<c' e' g'>32\arpeggio`（`0.0625 s < 0.08 s`）安全回退为 `stepSec = 0` 齐奏；`<ees' g' bes' ees''>2\arpeggio\sustainOn r4 r4\sustainOff` 中 4 个错峰音全部延留至 `1.5 s`，而 `visualSpans` 保持 `[0, 1.0)` 不变。
 
 ---
 

@@ -1,6 +1,7 @@
 import type { Rational } from '../core/rational.js';
 import type {
   Alteration,
+  ArpeggioKind,
   ArticulationKind,
   BarlineKind,
   BaseDurationDen,
@@ -19,6 +20,7 @@ import type {
 } from '../dsl/ast.js';
 
 export type {
+  ArpeggioKind,
   ArticulationKind,
   DynamicKind,
   HairpinKind,
@@ -109,6 +111,7 @@ export interface NoteOrChordEventIR {
   readonly annotations?: AnnotationIR;
   readonly articulations?: readonly ArticulationIR[];
   readonly ornament?: OrnamentIR;
+  readonly arpeggio?: ArpeggioKind;
   readonly dynamic?: DynamicIR;
   readonly gracePrefix?: readonly GraceEventIR[];
   readonly tupletIds?: readonly string[];

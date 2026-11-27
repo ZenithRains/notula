@@ -2273,6 +2273,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         staffCols.push(placed);
 
         for (const gi of col.graceItems) colItems.push(shiftItemX(gi, x));
+        for (const arp of col.arpeggios) colItems.push(shiftItemX(arp, x));
         for (const ll of col.ledgerLines) colItems.push(shiftItemX(ll, x));
         if (!col.unisonMergedIntoV1) {
           for (const h of col.heads) colItems.push(shiftItemX(h.glyph, x));
