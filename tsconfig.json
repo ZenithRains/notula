@@ -11,7 +11,12 @@
     "skipLibCheck": true,
     "noEmit": true,
     "resolveJsonModule": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "paths": {
+      "notula": ["./src/index.ts"],
+      "notula/audio": ["./src/audio/index.ts"],
+      "notula/integrations": ["./src/integrations/index.ts"]
+    }
   },
   "include": ["src", "playground", "tests"]
 }
