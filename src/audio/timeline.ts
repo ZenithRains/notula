@@ -8,6 +8,7 @@ import type {
   MeasureIR,
   NoteOrChordEventIR,
   OrnamentKind,
+  PedalMarkIR,
   PitchIR,
   ScoreIR,
   TempoMarkIR,
@@ -228,6 +229,11 @@ interface TempoSegment {
   readonly b0: number;
   readonly b1: number;
   readonly secPerWhole: number;
+}
+
+interface PedalInterval {
+  readonly downSec: number;
+  readonly upSec: number;
 }
 
 function clampBpm(bpm: number): number {
@@ -704,6 +710,7 @@ export function buildPlaybackTimeline(
 
   const rawAudioEvents: AudioNoteEvent[] = [];
   const rawVisualSpans: PlaybackVisualSpan[] = [];
+  const pedalIntervalsByStaff = new Map<string, PedalInterval[]>();
 
   for (const staff of ir.staves) {
     // Index forward ties within staff
@@ -1211,6 +1218,103 @@ export function buildPlaybackTimeline(
           voiceId,
           isGrace: false,
         });
+      }
+    }
+
+    if (staff.pedals && staff.pedals.length > 0) {
+      const pedalsByMeasure = new Map<number, PedalMarkIR[]>();
+      for (const pd of staff.pedals) {
+        const list = pedalsByMeasure.get(pd.measureIndex) ?? [];
+        list.push(pd);
+        pedalsByMeasure.set(pd.measureIndex, list);
+      }
+      for (const list of pedalsByMeasure.values()) {
+        list.sort((a, b) => cmp(a.beatStart, b.beatStart));
+      }
+
+      const intervals: PedalInterval[] = [];
+      let pedalDownStart: number | null = null;
+      for (let occIdx = 0; occIdx < steps.length; occIdx++) {
+        const step = steps[occIdx]!;
+        if (step.restoreOnEntry) {
+          if (pedalDownStart !== null && occStartSec[occIdx]! > pedalDownStart + 1e-12) {
+            intervals.push({ downSec: pedalDownStart, upSec: occStartSec[occIdx]! });
+          }
+          pedalDownStart = null;
+        }
+        const mPedals = pedalsByMeasure.get(step.mIdx);
+        if (!mPedals) continue;
+        for (const mark of mPedals) {
+          const onsetSec = mapTimeSec(occIdx, mark.beatStart, toNumber(mark.beatStart));
+          if (mark.kind === 'on') {
+            if (pedalDownStart !== null && onsetSec > pedalDownStart + 1e-12) {
+              intervals.push({ downSec: pedalDownStart, upSec: onsetSec });
+            }
+            pedalDownStart = onsetSec;
+          } else if (pedalDownStart !== null) {
+            if (onsetSec > pedalDownStart + 1e-12) {
+              intervals.push({ downSec: pedalDownStart, upSec: onsetSec });
+            }
+            pedalDownStart = null;
+          }
+        }
+      }
+      if (pedalDownStart !== null && tCursor > pedalDownStart + 1e-12) {
+        intervals.push({ downSec: pedalDownStart, upSec: tCursor });
+      }
+      if (intervals.length > 0) {
+        pedalIntervalsByStaff.set(staff.id, intervals);
+      }
+    }
+  }
+
+  // AUD-09: Extend damper-pedaled audio events before opening-grace pre-roll shift (visualSpans unchanged)
+  if (pedalIntervalsByStaff.size > 0 && rawAudioEvents.length > 0) {
+    const isGrandStaff = ir.groupKind === 'grandStaff';
+    const grandIntervals = isGrandStaff
+      ? Array.from(pedalIntervalsByStaff.values()).flat()
+      : undefined;
+    const onsetsByKey = new Map<string, number[]>();
+    for (const ev of rawAudioEvents) {
+      const key = isGrandStaff ? String(ev.midi) : `${ev.staffId}:${ev.midi}`;
+      let arr = onsetsByKey.get(key);
+      if (!arr) {
+        arr = [];
+        onsetsByKey.set(key, arr);
+      }
+      arr.push(ev.startSec);
+    }
+    for (const arr of onsetsByKey.values()) {
+      arr.sort((a, b) => a - b);
+    }
+
+    for (let i = 0; i < rawAudioEvents.length; i++) {
+      const ev = rawAudioEvents[i]!;
+      const intervals = isGrandStaff ? grandIntervals! : pedalIntervalsByStaff.get(ev.staffId);
+      if (!intervals || intervals.length === 0) continue;
+      const evEnd = ev.startSec + ev.durationSec;
+      let targetEnd = evEnd;
+      let matched = false;
+      for (const iv of intervals) {
+        if (ev.startSec < iv.upSec - 1e-6 && evEnd > iv.downSec + 1e-6) {
+          matched = true;
+          if (iv.upSec > targetEnd) targetEnd = iv.upSec;
+        }
+      }
+      if (!matched || targetEnd <= evEnd + 1e-12) continue;
+
+      const key = isGrandStaff ? String(ev.midi) : `${ev.staffId}:${ev.midi}`;
+      const pitchOnsets = onsetsByKey.get(key);
+      if (pitchOnsets) {
+        for (const nextStart of pitchOnsets) {
+          if (nextStart <= ev.startSec + 1e-6) continue;
+          if (nextStart < targetEnd) targetEnd = nextStart;
+          break;
+        }
+      }
+      const newDur = Math.max(ev.durationSec, targetEnd - ev.startSec);
+      if (newDur > ev.durationSec + 1e-12) {
+        rawAudioEvents[i] = { ...ev, durationSec: newDur };
       }
     }
   }

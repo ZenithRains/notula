@@ -25,6 +25,7 @@ export type FingeringDigit = 0 | 1 | 2 | 3 | 4 | 5;
 export type TimeSignatureSymbol = 'numeric' | 'common' | 'cut';
 export type ArticulationKind = 'staccato' | 'tenuto' | 'accent' | 'marcato' | 'fermata';
 export type OrnamentKind = 'trill' | 'prall' | 'mordent' | 'turn';
+export type PedalKind = 'on' | 'off';
 export type OttavaShift = -1 | 0 | 1;
 export type MarkPlacement = 'auto' | 'above' | 'below';
 export type DynamicKind = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff' | 'sfz' | 'fp';
@@ -45,6 +46,11 @@ export interface ArticulationAst {
 export interface OrnamentAst {
   readonly kind: OrnamentKind;
   readonly placement: MarkPlacement;
+  readonly span: Span;
+}
+
+export interface PedalMarkAst {
+  readonly kind: PedalKind;
   readonly span: Span;
 }
 
@@ -135,6 +141,7 @@ export type AstStatement =
       readonly ornaments?: readonly OrnamentAst[];
       readonly dynamics?: readonly DynamicAst[];
       readonly hairpins?: readonly HairpinMarkAst[];
+      readonly pedals?: readonly PedalMarkAst[];
       readonly span: Span;
     }
   | {
@@ -145,6 +152,7 @@ export type AstStatement =
       readonly articulations?: readonly ArticulationAst[];
       readonly dynamics?: readonly DynamicAst[];
       readonly hairpins?: readonly HairpinMarkAst[];
+      readonly pedals?: readonly PedalMarkAst[];
       readonly span: Span;
     }
   | {
@@ -154,6 +162,7 @@ export type AstStatement =
       readonly articulations?: readonly ArticulationAst[];
       readonly dynamics?: readonly DynamicAst[];
       readonly hairpins?: readonly HairpinMarkAst[];
+      readonly pedals?: readonly PedalMarkAst[];
       readonly span: Span;
     }
   | {
@@ -171,6 +180,7 @@ export type AstStatement =
       readonly ornaments?: readonly OrnamentAst[];
       readonly dynamics?: readonly DynamicAst[];
       readonly hairpins?: readonly HairpinMarkAst[];
+      readonly pedals?: readonly PedalMarkAst[];
       readonly span: Span;
     }
   | {
@@ -216,6 +226,7 @@ export type AstStatement =
       readonly duration: AstDuration | null;
       readonly dynamics?: readonly DynamicAst[];
       readonly hairpins?: readonly HairpinMarkAst[];
+      readonly pedals?: readonly PedalMarkAst[];
       readonly span: Span;
     }
   | {

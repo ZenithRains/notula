@@ -19,6 +19,8 @@ import type {
   OrnamentAst,
   OrnamentKind,
   OttavaShift,
+  PedalKind,
+  PedalMarkAst,
   Span,
 } from './ast.js';
 import { MAX_INPUT_LENGTH, tokenize, type Token } from './lexer.js';
@@ -35,6 +37,7 @@ const VALID_BARLINES = new Set<BarlineKind>(['|', '||', '|.', '|:', ':|', ':|:']
 const STEADY_DYNAMICS = new Set<DynamicKind>(['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff']);
 const ALL_DYNAMICS = new Set<DynamicKind>([...STEADY_DYNAMICS, 'sfz', 'fp']);
 const ALL_ORNAMENTS = new Set<OrnamentKind>(['trill', 'prall', 'mordent', 'turn']);
+const PEDAL_MAP: Readonly<Record<string, PedalKind>> = { sustainOn: 'on', sustainOff: 'off' };
 
 function mergeSpan(a: Span, b: Span): Span {
   return { start: a.start, end: b.end };
@@ -194,6 +197,7 @@ export function parse(source: string): AstDocument {
     ornaments: OrnamentAst[];
     dynamics: DynamicAst[];
     hairpins: HairpinMarkAst[];
+    pedals: PedalMarkAst[];
     extraBeams: AstStatement[];
     endSpan: Span | null;
   } => {
@@ -208,6 +212,7 @@ export function parse(source: string): AstDocument {
     const ornaments: OrnamentAst[] = [];
     const dynamics: DynamicAst[] = [];
     const hairpins: HairpinMarkAst[] = [];
+    const pedals: PedalMarkAst[] = [];
     const extraBeams: AstStatement[] = [];
     let endSpan: Span | null = null;
 
@@ -319,14 +324,17 @@ export function parse(source: string): AstDocument {
           // handled above
         } else if (
           arg.type === 'command' &&
-          (arg.name === 'fermata' || ALL_DYNAMICS.has(arg.name as DynamicKind) || ALL_ORNAMENTS.has(arg.name as OrnamentKind))
+          (arg.name === 'fermata' || ALL_DYNAMICS.has(arg.name as DynamicKind) || ALL_ORNAMENTS.has(arg.name as OrnamentKind) || arg.name in PEDAL_MAP)
         ) {
           const cmdTok = next() as Extract<Token, { type: 'command' }>;
           endSpan = cmdTok.span;
           const sp = mergeSpan(opTok.span, cmdTok.span);
           if (cmdTok.name === 'fermata') pushArticulation('fermata', placement, sp);
           else if (ALL_ORNAMENTS.has(cmdTok.name as OrnamentKind)) pushOrnament(cmdTok.name as OrnamentKind, placement, sp);
-          else pushDynamic(cmdTok.name as DynamicKind, placement, sp);
+          else if (cmdTok.name in PEDAL_MAP) {
+            warn('PARSE_INVALID_PEDAL_PLACEMENT', 'Placement ignored on sustain pedal', sp);
+            pedals.push({ kind: PEDAL_MAP[cmdTok.name]!, span: sp });
+          } else pushDynamic(cmdTok.name as DynamicKind, placement, sp);
         } else if (arg.type === 'hairpin') {
           const hpTok = next() as Extract<Token, { type: 'hairpin' }>;
           const combinedSpan = mergeSpan(opTok.span, hpTok.span);
@@ -383,6 +391,12 @@ export function parse(source: string): AstDocument {
           pushDynamic(cmdTok.name as DynamicKind, 'auto', cmdTok.span);
           continue;
         }
+        if (t.name in PEDAL_MAP) {
+          const cmdTok = next() as Extract<Token, { type: 'command' }>;
+          endSpan = cmdTok.span;
+          pedals.push({ kind: PEDAL_MAP[t.name]!, span: cmdTok.span });
+          continue;
+        }
       }
       break;
     }
@@ -399,6 +413,7 @@ export function parse(source: string): AstDocument {
       ornaments,
       dynamics,
       hairpins,
+      pedals,
       extraBeams,
       endSpan,
     };
@@ -1022,7 +1037,7 @@ export function parse(source: string): AstDocument {
       }
 
       default: {
-        if (cmd.name === 'fermata' || ALL_DYNAMICS.has(cmd.name as DynamicKind) || ALL_ORNAMENTS.has(cmd.name as OrnamentKind)) {
+        if (cmd.name === 'fermata' || ALL_DYNAMICS.has(cmd.name as DynamicKind) || ALL_ORNAMENTS.has(cmd.name as OrnamentKind) || cmd.name in PEDAL_MAP) {
           err('PARSE_ORPHAN_POSTFIX', `Orphan \\${cmd.name}`, cmd.span);
         } else {
           err('PARSE_UNKNOWN_COMMAND', `Unknown "\\${cmd.name}"`, cmd.span);
@@ -1094,6 +1109,7 @@ export function parse(source: string): AstDocument {
     articulations: post.articulations.length > 0 ? post.articulations : undefined,
     dynamics: post.dynamics.length > 0 ? post.dynamics : undefined,
     hairpins: post.hairpins.length > 0 ? post.hairpins : undefined,
+    pedals: post.pedals.length > 0 ? post.pedals : undefined,
   });
   const pickNoteMarks = (post: ParsedPost) => ({
     tie: post.tie || undefined,
@@ -1163,6 +1179,7 @@ export function parse(source: string): AstDocument {
             duration,
             dynamics: post.dynamics.length > 0 ? post.dynamics : undefined,
             hairpins: post.hairpins.length > 0 ? post.hairpins : undefined,
+            pedals: post.pedals.length > 0 ? post.pedals : undefined,
             span: mergeSpan(st.span, endSpan),
           });
           break;

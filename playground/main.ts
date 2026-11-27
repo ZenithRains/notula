@@ -284,6 +284,29 @@ d''4\\f e''4 a'4\\turn g'4 |.
 }
 `,
   },
+  {
+    label: '21. Piano Sustain Pedal (Ped. / * & Nocturne)',
+    wrapWidth: 52,
+    code: `% Nocturne-inspired G major 3/4 Grand Staff with LH arpeggios, Ped./*, syncopated re-pedal, trill, slurs & hairpins
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key g \\major \\time 3/4
+    \\tempo "Andante cantabile" 4 = 72
+    b'4(\\p\\< d''2\\trill |
+    g''4\\f) fis''8(\\prall\\> e''8 d''8 c''8\\p\\!) |
+    b'4(\\mp a'8 g'8 fis'8\\trill g'8 |
+    a'2\\> g'4\\pp) |.
+  }
+  \\staff {
+    \\clef bass \\key g \\major \\time 3/4
+    g,8\\sustainOn_"I" d8 b8 d'8 b8 d8 |
+    c8\\sustainOff\\sustainOn_"IV" g8 c'8 e'8 c'8 g8 |
+    d8\\sustainOff\\sustainOn_"V^7" a8 c'8 d'8 c'8 a8\\sustainOff |
+    g,8\\sustainOn_"I" d8 b8 d'8 g4\\sustainOff |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

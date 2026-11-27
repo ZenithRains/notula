@@ -7,7 +7,7 @@
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 106,
+  "glyphCount": 108,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -1955,6 +1955,38 @@
       "width": 0.652,
       "height": 2.004,
       "advanceWidth": 0.548,
+      "anchors": null
+    },
+    "keyboardPedalPed": {
+      "codepoint": "U+E650",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.032
+      ],
+      "bBoxNE": [
+        4.076,
+        2.22
+      ],
+      "width": 4.076,
+      "height": 2.252,
+      "advanceWidth": 4.076,
+      "anchors": null
+    },
+    "keyboardPedalUp": {
+      "codepoint": "U+E655",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        0
+      ],
+      "bBoxNE": [
+        1.8,
+        1.8
+      ],
+      "width": 1.8,
+      "height": 1.8,
+      "advanceWidth": 1.8,
       "anchors": null
     }
   }

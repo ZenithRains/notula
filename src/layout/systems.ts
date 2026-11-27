@@ -55,6 +55,7 @@ import {
   layoutDynamicsAndHairpins,
   layoutInnerArticulations,
   layoutOuterArticulations,
+  layoutSystemPedals,
   type DynamicAnchorInput,
   type HairpinFragmentInput,
 } from './articulations.js';
@@ -2551,6 +2552,20 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         ...textAnnRes.belowItems,
         ...textAnnRes.aboveItems,
       ];
+
+      if (staffIr.pedals && staffIr.pedals.length > 0) {
+        staffItems.push(
+          ...layoutSystemPedals(
+            staffIr.pedals,
+            { startM: sys.startM, endM: sys.endM },
+            sys.anchorXByEventId,
+            staffItems,
+            staffStartX,
+            metrics,
+            sys.measureSlicesX
+          )
+        );
+      }
 
       if (sIdx === 0 && ir.voltas && ir.voltas.length > 0) {
         staffItems.push(...layoutSystemVoltas(ir.voltas, sys, staffStartX, staffItems, metrics));

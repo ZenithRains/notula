@@ -12,6 +12,7 @@ import type {
   MarkPlacement,
   OrnamentKind,
   OttavaShift,
+  PedalKind,
   PitchLetter,
   Span,
   TimeSignatureSymbol,
@@ -24,6 +25,7 @@ export type {
   MarkPlacement,
   OrnamentKind,
   OttavaShift,
+  PedalKind,
   TimeSignatureSymbol,
 } from '../dsl/ast.js';
 
@@ -231,6 +233,14 @@ export interface OttavaSpanIR {
   readonly endEventId: string;
 }
 
+export interface PedalMarkIR {
+  readonly id: string;
+  readonly kind: PedalKind;
+  readonly measureIndex: number;
+  readonly eventId: string;
+  readonly beatStart: Rational;
+}
+
 export interface StaffIR {
   readonly id: string;
   readonly index: number;
@@ -240,6 +250,7 @@ export interface StaffIR {
   readonly tuplets: readonly TupletIR[];
   readonly hairpins?: readonly HairpinIR[];
   readonly ottavas?: readonly OttavaSpanIR[];
+  readonly pedals?: readonly PedalMarkIR[];
 }
 
 export interface TempoMarkIR {

@@ -16,6 +16,8 @@
 | `STAFF-06` | `spec/02-staff-clefs-key-time.md` | 相邻音符加线水平最小净空 `minLedgerGap = 0.4 sp` | 密集 16 分音符都在加线区时，加线极易粘连成一条长横线 | Gould p. 25–27 |
 | `STAFF-07` | `spec/02-staff-clefs-key-time.md` | 转调取消还原组间空隙 `keyCancelGroupGap = 0.35 sp`（组内 `0.25 sp`） | 多降/升号跨家族或同向减号时，还原组与新调号组之间视觉分离度 | Gould p. 79–81 |
 | `OTT-03` | `spec/02-staff-clefs-key-time.md` | `glyphScale = 0.85`, `minClearance = 0.75 sp`, `parenGap = 0.04 sp`, `labelToLineGap = 0.35 sp`, `endRightPad = 0.25 sp`, `hookLength = 0.85 sp`, `dashArray = [0.55, 0.45] sp`, `minDashSpan = 0.45 sp` | 八度字形缩放比、括号紧密度、虚线步长与断行 `(8va)`/`(8vb)` 视觉平衡 | Gould p. 30–33 |
+| `PEDAL-02` | `spec/14-articulations-dynamics.md` | `glyphScale = 0.80`, `verticalGap = 0.65 sp`, `floorMaxY = -2.6 sp`, `sameOnsetGap = 0.30 sp`, `minHorizontalGap = 0.35 sp` | `Ped.`/`*` 缩放比、同拍换踏板紧密度、相邻水平间隙与统一下方基线距 | Gould p. 332–335 |
+| `AUD-09` | `spec/13-standalone-audio-ecosystem.md` | Grand Staff 全谱表共享制音踏板作用域、同 MIDI 重击截断至次音起音、`visualSpans` 保持记谱门控不变 | 钢琴半踏板衰减曲线与高频连续同音重击释音过渡自然度 | 试听主观与声学校验 |
 | `STEM-03` | `spec/03-stems-chords-dots.md` | 8/16 分基础符干 `3.5 sp`，32 分 `4.25 sp`；边缘音高暂不缩短 | 16 分符干是否需微延至 `3.75 sp`；五线谱内侧边音高习惯微缩 vs 统一 `3.5 sp` 的美感取舍 | Gould p. 22–24 / Ross p. 82–85 |
 | `CHORD-01` | `spec/03-stems-chords-dots.md` | 全音符二度错位间距 `noteheadWhole.width - 0.12` | 全音符无符干，错位贴紧程度对椭圆形边弧视觉敏感 | Gould p. 48–49 |
 | `DOT-01` | `spec/03-stems-chords-dots.md` | `dotStartX = rightEdge + 0.45 sp`；双附点步进 `+0.35 sp` 间隙 | 独立朝上 8 分符尾是否让附点避开符尾或收进符尾下方 | Gould p. 33–35 |
@@ -327,3 +329,19 @@ Cycle 11 聚焦八度移调记号（`\ottava 1` / `\ottava -1` / `\ottava 0`）�
 3. **Bravura 1.482 106 字形、虚线折钩、跨系统 `(8va)`/`(8vb)` 与 HAST `strokeDashArray`（`OTT-03`）**：
    - `spec/smufl-mvp-metrics.json`（`glyphCount = 106`）锁定 `ottavaAlta`（`U+E511`）、`ottavaBassaVb`（`U+E51C`）、`octaveParensLeft`（`U+E51A`）、`octaveParensRight`（`U+E51B`）与 `octaveLineThickness = 0.16 sp`；`layoutSystemOttavas` 严格运行于 `layoutFingerings` 之后、`layoutDynamicsAndHairpins` / `layoutTextAnnotations` / `layoutSystemVoltas` / `layoutTempoMarks` 之前并驱动 `GRAND-02` 与 `SYS-05`。
    - 单音跨度仅输出居中缩放 `0.85` 的字形（无虚线无钩）；多音跨度按 `OTTAVA_CONSTANTS` 清障放置并绘制 `[0.55, 0.45] sp` 虚线，仅在最终系统发射终止垂直折钩，续行系统于前导后输出三字形 `(8va)` / `(8vb)`；`src/svg/emitter.ts` 对带 `dashArray` 的 `LineShape` 强制发射 `<line stroke-dasharray>`（HAST `strokeDashArray`）而不折叠为 `<rect>`。
+
+---
+
+## 19. Cycle 12 收敛不变量
+
+Cycle 12 聚焦钢琴延音踏板记号（`\sustainOn` / `\sustainOff`）的 DSL/IR 归约（`PEDAL-01`）、Bravura 1.482 `108` 字形度量防碰撞排版（`PEDAL-02`）与物理延音试听映射（`AUD-09`），核心闭环不变量如下：
+
+1. **踏板后缀语法、切片排序与 IR 状态机（`PEDAL-01`）**：
+   - 支持音符/和弦/休止符/空白占位符附着 `\sustainOn` 与 `\sustainOff`（`^`/`_` 方向前缀触发警告 `PARSE_INVALID_PEDAL_PLACEMENT` 并忽略；孤立命令报 `PARSE_ORPHAN_POSTFIX`；倚音内报警告 `IR_UNSUPPORTED_GRACE_MARK`）。
+   - `resolveStaffPedals` 按 `buildOnsetSlots` 顺序处理各声部，检出并报告 `IR_PEDAL_DUPLICATE`、`IR_PEDAL_ZERO_DURATION` 与 `IR_PEDAL_UNMATCHED_OFF`，同时合法保留同拍位切分换踏板 `\sustainOff\sustainOn`、隐式重踩 `\sustainOn -> \sustainOn` 与曲末开踏板。
+2. **Bravura 1.482 `108` 字形、统一下方基线与大谱表联动（`PEDAL-02`）**：
+   - `spec/smufl-mvp-metrics.json`（`glyphCount = 108`）锁定 `keyboardPedalPed`（`U+E650`）、`keyboardPedalUp`（`U+E655`）与 `pedalLineThickness = 0.16 sp`；`layoutSystemPedals` 运行于 `layoutTextAnnotations` 之后、`layoutSystemVoltas` / `GRAND-02` / `computeItemsFullBBox` 之前。
+   - 保持 `glyphScale = 0.80`、`sameOnsetGap >= 0.30 sp`、`minHorizontalGap >= 0.35 sp`、左界 `minX >= staffStartX` 与同 `(staff, system)` 统一基线（`verticalGap >= 0.65 sp`、`maxY <= -2.6 sp`），产出的 `role: 'pedal'` 字形不输出 `data-event-id` 并完整支持 Font 与 Standalone `<path>` 渲染。
+3. **物理延音试听、同音重击截断、Grand Staff 联动与 Volta 隔离（`AUD-09`）**：
+   - `buildPlaybackTimeline` 基于共用速度+延长音时钟收集各谱表 `[downSec, upSec]`（`step.restoreOnEntry` 立即闭合未关闭踏板防止 Ending 1 泄漏至第 2 遍/Ending 2，隐式重踩与切分换踏板精确切分区间，曲末开踏板延至 `tCursor`）。
+   - `ir.groupKind === 'grandStaff'` 时跨全部谱表共享踏板区间与同 MIDI 重击截断，在 `shiftSec` 前仅扩展 `rawAudioEvents.durationSec` 而保持 `visualSpans` 100% 不变；`dist-lib/audio.js` 维持零排版/路径/集成静态闭包隔离与体积上限。

@@ -1928,4 +1928,92 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(rh[1]!.startSec).toBeCloseTo(lh[0]!.startSec, 9);
     expect(rh[2]!.startSec).toBeCloseTo(lh[1]!.startSec, 9);
   });
+
+  it('AUD-09: extends damper-pedaled audio events, handles re-pedal/re-strike/Grand Staff/Volta isolation, and keeps visualSpans unchanged', () => {
+    // 1. Basic \sustainOn ... \sustainOff hold across rests/beats + unclosed pedal to timeline end
+    const basicTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn d'4 r4 e'4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    expect(basicTl.events).toHaveLength(3);
+    expect(basicTl.events[0]!.durationSec).toBeCloseTo(1.5, 6);
+    expect(basicTl.events[1]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(basicTl.events[2]!.durationSec).toBeCloseTo(0.5, 6);
+    expect(basicTl.visualSpans.map((s) => s.endSec - s.startSec)).toEqual([0.5, 0.5, 0.5]);
+
+    const openEndTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn r2. |.")),
+      { bpm: 120 }
+    );
+    expect(openEndTl.events[0]!.durationSec).toBeCloseTo(2.0, 6);
+    expect(openEndTl.totalDurationSec).toBeCloseTo(2.0, 6);
+
+    // 2. Implicit \sustainOn -> \sustainOn re-pedal release & re-hold
+    const repedalTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn d'4 e'4\\sustainOn f'4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    expect(repedalTl.events.map((e) => e.durationSec)).toEqual([1.0, 0.5, 0.5, 0.5]);
+
+    // 3. Syncopated \sustainOff\sustainOn clean release & re-hold
+    const syncopatedTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn d'4 e'4\\sustainOff\\sustainOn f'4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    expect(syncopatedTl.events.map((e) => e.durationSec)).toEqual([1.0, 0.5, 0.5, 0.5]);
+
+    // 4. Same-pitch re-strike cap (no overlap across repeated MIDI pitch under sustained pedal)
+    const restrikeTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\sustainOn d'4 c'4 e'4\\sustainOff |.")),
+      { bpm: 120 }
+    );
+    // c'4 at 0s capped at 1.0s by re-struck c'4 at 1.0s; d'4 at 0.5s holds to 1.5s; 2nd c'4 holds 1.0->1.5s
+    expect(restrikeTl.events[0]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(restrikeTl.events[1]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(restrikeTl.events[2]!.durationSec).toBeCloseTo(0.5, 6);
+    expect(restrikeTl.events[3]!.durationSec).toBeCloseTo(0.5, 6);
+
+    // 5. Grand Staff LH \sustainOn ... \sustainOff sustains RH staccato arpeggio while keeping visualSpans unextended
+    const gsTl = buildPlaybackTimeline(
+      analyze(
+        parse(`
+          \\grandStaff {
+            \\staff { \\clef treble \\time 4/4 e'4-. g'4-. c''4-. e''4-. |. }
+            \\staff { \\clef bass \\time 4/4 c4\\sustainOn g4 c'4 g4\\sustainOff |. }
+          }
+        `)
+      ),
+      { bpm: 120 }
+    );
+    const rhEvents = gsTl.events.filter((e) => e.staffId === 's1');
+    const rhVisuals = gsTl.visualSpans.filter((s) => s.staffId === 's1');
+    expect(rhEvents.map((e) => e.startSec + e.durationSec)).toEqual([1.5, 1.5, 1.5, 1.75]);
+    expect(rhVisuals.map((s) => s.endSec - s.startSec)).toEqual([0.25, 0.25, 0.25, 0.25]);
+
+    // Stacked (non-Grand-Staff) keeps pedal isolated per staff
+    const stackedTl = buildPlaybackTimeline(
+      analyze(
+        parse(`
+          \\staff { \\clef treble \\time 4/4 e'4-. g'4-. r2 |. }
+          \\staff { \\clef bass \\time 4/4 c4\\sustainOn g4 c'4\\sustainOff r4 |. }
+        `)
+      ),
+      { bpm: 120 }
+    );
+    const stackedRh = stackedTl.events.filter((e) => e.staffId === 's1');
+    expect(stackedRh.map((e) => e.durationSec)).toEqual([0.25, 0.25]);
+
+    // 6. Volta / repeat restoreOnEntry closes unclosed Ending 1 pedal at repeat boundary
+    const voltaPedalTl = buildPlaybackTimeline(
+      analyze(
+        parse(
+          "\\clef treble \\time 4/4 |: c'4 r2. | \\volta 1 d'4\\sustainOn r2. :| \\volta 2 e'4 r2. ||"
+        )
+      ),
+      { bpm: 120, expandRepeats: true }
+    );
+    // Pass 1: c'4 [0, 0.5], d'4 [2.0, 4.0] (closed at restoreOnEntry=4.0); Pass 2: c'4 [4.0, 4.5], e'4 [6.0, 6.5]
+    expect(voltaPedalTl.events.map((e) => e.midi)).toEqual([60, 62, 60, 64]);
+    expect(voltaPedalTl.events.map((e) => e.durationSec)).toEqual([0.5, 2.0, 0.5, 0.5]);
+  });
 });

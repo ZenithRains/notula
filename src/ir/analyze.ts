@@ -28,6 +28,7 @@ import type {
   HairpinKind,
   MarkPlacement,
   OttavaShift,
+  PedalKind,
   PitchLetter,
   Span,
   TimeSignatureSymbol,
@@ -45,6 +46,7 @@ import type {
   NoteOrChordEventIR,
   OrnamentIR,
   OttavaSpanIR,
+  PedalMarkIR,
   PitchIR,
   RestEventIR,
   ScoreIR,
@@ -221,6 +223,13 @@ interface RawHairpinDraft {
   readonly sourceOrder: number;
 }
 
+interface RawPedalDraft {
+  readonly eventId: string;
+  readonly kind: PedalKind;
+  readonly span: Span;
+  readonly sourceOrder: number;
+}
+
 const HAIRPIN_STEADY_VELOCITIES: Readonly<Record<DynamicKind, number>> = {
   ppp: 0.24,
   pp: 0.35,
@@ -254,6 +263,43 @@ function doesSpanCrossRepeat(
   return false;
 }
 
+interface IndexedEvent {
+  readonly event: MeasureEventIR;
+  readonly measureIndex: number;
+  readonly voiceIndex: number;
+}
+
+interface OnsetSlot {
+  readonly measureIndex: number;
+  readonly beatStart: Rational;
+  readonly events: IndexedEvent[];
+}
+
+function buildOnsetSlots(measures: readonly MeasureIR[]): OnsetSlot[] {
+  const slots: OnsetSlot[] = [];
+  for (let mIdx = 0; mIdx < measures.length; mIdx++) {
+    const m = measures[mIdx]!;
+    const slotMap = new Map<string, OnsetSlot>();
+    for (let vIdx = 0; vIdx < m.voices.length; vIdx++) {
+      for (const ev of m.voices[vIdx]!.events) {
+        const bKey = `${ev.beatStart.num}/${ev.beatStart.den}`;
+        let slot = slotMap.get(bKey);
+        if (!slot) {
+          slot = { measureIndex: mIdx, beatStart: ev.beatStart, events: [] };
+          slotMap.set(bKey, slot);
+        }
+        slot.events.push({ event: ev, measureIndex: mIdx, voiceIndex: vIdx });
+      }
+    }
+    const measureSlots = Array.from(slotMap.values()).sort((a, b) => cmp(a.beatStart, b.beatStart));
+    for (const sl of measureSlots) {
+      sl.events.sort((a, b) => a.voiceIndex - b.voiceIndex);
+      slots.push(sl);
+    }
+  }
+  return slots;
+}
+
 function resolveStaffHairpins(
   measures: readonly MeasureIR[],
   rawMarks: readonly RawHairpinDraft[],
@@ -263,12 +309,6 @@ function resolveStaffHairpins(
 ): HairpinIR[] {
   if (rawMarks.length === 0) return [];
 
-  interface IndexedEvent {
-    readonly event: MeasureEventIR;
-    readonly measureIndex: number;
-    readonly voiceIndex: number;
-  }
-
   const marksByEvent = new Map<string, RawHairpinDraft[]>();
   for (const mark of rawMarks) {
     const arr = marksByEvent.get(mark.eventId) ?? [];
@@ -276,34 +316,7 @@ function resolveStaffHairpins(
     marksByEvent.set(mark.eventId, arr);
   }
 
-  interface OnsetSlot {
-    readonly measureIndex: number;
-    readonly beatStart: Rational;
-    readonly events: IndexedEvent[];
-  }
-  const slots: OnsetSlot[] = [];
-
-  for (let mIdx = 0; mIdx < measures.length; mIdx++) {
-    const m = measures[mIdx]!;
-    const slotMap = new Map<string, OnsetSlot>();
-    for (let vIdx = 0; vIdx < m.voices.length; vIdx++) {
-      for (const ev of m.voices[vIdx]!.events) {
-        const indexed: IndexedEvent = { event: ev, measureIndex: mIdx, voiceIndex: vIdx };
-        const bKey = `${ev.beatStart.num}/${ev.beatStart.den}`;
-        let slot = slotMap.get(bKey);
-        if (!slot) {
-          slot = { measureIndex: mIdx, beatStart: ev.beatStart, events: [] };
-          slotMap.set(bKey, slot);
-        }
-        slot.events.push(indexed);
-      }
-    }
-    const measureSlots = Array.from(slotMap.values()).sort((a, b) => cmp(a.beatStart, b.beatStart));
-    for (const sl of measureSlots) {
-      sl.events.sort((a, b) => a.voiceIndex - b.voiceIndex);
-      slots.push(sl);
-    }
-  }
+  const slots = buildOnsetSlots(measures);
 
   interface ActiveHairpin {
     readonly kind: 'cresc' | 'dim';
@@ -507,6 +520,67 @@ function resolveStaffHairpins(
 
   if (active !== null) {
     warnD(diagnostics, 'IR_HAIRPIN_UNCLOSED', 'Unclosed hairpin ignored', active.span);
+  }
+
+  return out;
+}
+
+function resolveStaffPedals(
+  measures: readonly MeasureIR[],
+  rawMarks: readonly RawPedalDraft[],
+  diagnostics: Diagnostic[],
+  pedalCounter: { next: number }
+): PedalMarkIR[] {
+  if (rawMarks.length === 0) return [];
+  const marksByEvent = new Map<string, RawPedalDraft[]>();
+  for (const mark of rawMarks) {
+    const arr = marksByEvent.get(mark.eventId) ?? [];
+    arr.push(mark);
+    marksByEvent.set(mark.eventId, arr);
+  }
+
+  const out: PedalMarkIR[] = [];
+  let pedalDown = false;
+
+  for (const slot of buildOnsetSlots(measures)) {
+    const rawSlot: Array<{ mark: RawPedalDraft; eventId: string; voiceIndex: number }> = [];
+    for (const item of slot.events) {
+      for (const mark of marksByEvent.get(item.event.id) ?? []) {
+        rawSlot.push({ mark, eventId: item.event.id, voiceIndex: item.voiceIndex });
+      }
+    }
+    if (rawSlot.length === 0) continue;
+    rawSlot.sort((a, b) => a.voiceIndex - b.voiceIndex || a.mark.sourceOrder - b.mark.sourceOrder);
+
+    const deduped: Array<{ mark: RawPedalDraft; eventId: string }> = [];
+    const seenKinds = new Set<PedalKind>();
+    for (const entry of rawSlot) {
+      if (seenKinds.has(entry.mark.kind)) {
+        warnD(diagnostics, 'IR_PEDAL_DUPLICATE', `Duplicate \\sustain${entry.mark.kind === 'on' ? 'On' : 'Off'} ignored`, entry.mark.span);
+        continue;
+      }
+      seenKinds.add(entry.mark.kind);
+      deduped.push(entry);
+    }
+
+    if (deduped.length === 2 && deduped[0]!.mark.kind === 'on' && deduped[1]!.mark.kind === 'off') {
+      warnD(diagnostics, 'IR_PEDAL_ZERO_DURATION', 'Zero-duration sustain pedal ignored', deduped[0]!.mark.span);
+      continue;
+    }
+
+    for (const { mark, eventId } of deduped) {
+      if (mark.kind === 'off') {
+        if (!pedalDown) {
+          warnD(diagnostics, 'IR_PEDAL_UNMATCHED_OFF', 'Unmatched \\sustainOff ignored', mark.span);
+          continue;
+        }
+        out.push({ id: `ped-${pedalCounter.next++}`, kind: 'off', measureIndex: slot.measureIndex, eventId, beatStart: slot.beatStart });
+        pedalDown = false;
+      } else {
+        out.push({ id: `ped-${pedalCounter.next++}`, kind: 'on', measureIndex: slot.measureIndex, eventId, beatStart: slot.beatStart });
+        pedalDown = true;
+      }
+    }
   }
 
   return out;
@@ -1109,6 +1183,7 @@ interface VoiceStreamResult {
   readonly slurs: SlurLinkIR[];
   readonly tuplets: TupletIR[];
   readonly rawHairpins: RawHairpinDraft[];
+  readonly rawPedals: RawPedalDraft[];
   readonly tempos: TempoMarkIR[];
   readonly rawVoltas: RawVoltaMarker[];
   readonly ottavas: OttavaSpanIR[];
@@ -1147,6 +1222,7 @@ function analyzeVoiceStream(
   const slurs: SlurLinkIR[] = [];
   const tuplets: TupletIR[] = [];
   const rawHairpins: RawHairpinDraft[] = [];
+  const rawPedals: RawPedalDraft[] = [];
   const tempos: TempoMarkIR[] = [];
   const rawVoltas: RawVoltaMarker[] = [];
   const ottavas: OttavaSpanIR[] = [];
@@ -1154,6 +1230,7 @@ function analyzeVoiceStream(
   let hasInvalidRepeat = false;
   const seenTempoKeys = new Set<string>();
   let hairpinSourceCounter = 0;
+  let pedalSourceCounter = 0;
   let currentOttava: OttavaShift = cfg.startOttavaShift ?? 0;
   let openOttava: {
     shift: -1 | 1;
@@ -1441,6 +1518,21 @@ function analyzeVoiceStream(
     }
   };
 
+  const recordPedals = (
+    eventId: string,
+    pedals: readonly { kind: PedalKind; span: Span }[] | undefined
+  ): void => {
+    if (!pedals) return;
+    for (const pd of pedals) {
+      rawPedals.push({
+        eventId,
+        kind: pd.kind,
+        span: pd.span,
+        sourceOrder: pedalSourceCounter++,
+      });
+    }
+  };
+
   const advanceTimedBarPos = (nextBarPos: Rational, span: Span, passSpanOnOverflow: boolean): void => {
     cfg.staffBudget.events += 1;
     barPos = nextBarPos;
@@ -1588,7 +1680,8 @@ function analyzeVoiceStream(
           (st.articulations && st.articulations.length > 0) ||
           (st.ornaments && st.ornaments.length > 0) ||
           (st.dynamics && st.dynamics.length > 0) ||
-          (st.hairpins && st.hairpins.length > 0)
+          (st.hairpins && st.hairpins.length > 0) ||
+          (st.pedals && st.pedals.length > 0)
         ) {
           warn('IR_UNSUPPORTED_GRACE_MARK', `Marks on grace ${st.kind}s unsupported`, st.span);
         }
@@ -1853,12 +1946,18 @@ function analyzeVoiceStream(
     slurs.push(...sub1.slurs, ...sub2.slurs);
     tuplets.push(...sub1.tuplets, ...sub2.tuplets);
     rawHairpins.push(...sub1.rawHairpins, ...sub2.rawHairpins);
+    rawPedals.push(...sub1.rawPedals, ...sub2.rawPedals);
     const droppedFullMeasureIds = new Set<string>();
     const stripHairpinsForDropped = (): void => {
       if (droppedFullMeasureIds.size === 0) return;
       for (let hIdx = rawHairpins.length - 1; hIdx >= 0; hIdx -= 1) {
         if (droppedFullMeasureIds.has(rawHairpins[hIdx]!.eventId)) {
           rawHairpins.splice(hIdx, 1);
+        }
+      }
+      for (let pIdx = rawPedals.length - 1; pIdx >= 0; pIdx -= 1) {
+        if (droppedFullMeasureIds.has(rawPedals[pIdx]!.eventId)) {
+          rawPedals.splice(pIdx, 1);
         }
       }
     };
@@ -2589,6 +2688,7 @@ function analyzeVoiceStream(
           events.push(ev);
           if (!cfg.inPolyphony) touchOttava(currentMeasureGlobalIndex(), evId);
           recordHairpins(evId, stmt.hairpins);
+          recordPedals(evId, stmt.pedals);
           lastNoteEventId = evId;
           if (cadenzaActive) cadenzaEventIds.add(evId);
 
@@ -2681,6 +2781,7 @@ function analyzeVoiceStream(
                 }
           );
           recordHairpins(evId, stmt.hairpins);
+          recordPedals(evId, stmt.pedals);
           advanceTimedBarPos(nextBarPos, stmt.span, true);
           break;
         }
@@ -2731,6 +2832,7 @@ function analyzeVoiceStream(
             span: stmt.span,
           });
           recordHairpins(evId, stmt.hairpins);
+          recordPedals(evId, stmt.pedals);
           cfg.staffBudget.events += 1;
           barPos = dur;
           pendingAutoClose = true;
@@ -2847,6 +2949,7 @@ function analyzeVoiceStream(
     slurs,
     tuplets,
     rawHairpins,
+    rawPedals,
     tempos,
     rawVoltas,
     ottavas,
@@ -2881,6 +2984,7 @@ function analyzeSingleStaffStatements(
 ): {
   staff: StaffIR;
   rawHairpins: readonly RawHairpinDraft[];
+  rawPedals: readonly RawPedalDraft[];
   tempos: readonly TempoMarkIR[];
   rawVoltas: readonly RawVoltaMarker[];
   sigChangeMeasures: ReadonlySet<number>;
@@ -2929,6 +3033,7 @@ function analyzeSingleStaffStatements(
       ...(res.ottavas.length > 0 ? { ottavas: res.ottavas } : {}),
     },
     rawHairpins: res.rawHairpins,
+    rawPedals: res.rawPedals,
     tempos: res.tempos,
     rawVoltas: res.rawVoltas,
     sigChangeMeasures: res.sigChangeMeasures,
@@ -2976,6 +3081,7 @@ export function analyze(ast: AstDocument): ScoreIR {
 
   let staves: StaffIR[];
   let staffRawHairpins: Array<readonly RawHairpinDraft[]>;
+  let staffRawPedals: Array<readonly RawPedalDraft[]>;
   let rawScoreTempos: readonly TempoMarkIR[];
   let rawScoreVoltas: readonly RawVoltaMarker[];
   let rawTopCount = 0;
@@ -3002,6 +3108,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     rawTopCount = analyzed[0]?.staff.measures.length ?? 0;
     authoredMeasures = staves.length > 1 ? staves.map((s) => s.measures) : undefined;
     staffRawHairpins = analyzed.map((a) => a.rawHairpins);
+    staffRawPedals = analyzed.map((a) => a.rawPedals);
     rawScoreTempos = analyzed[0]?.tempos ?? [];
     rawScoreVoltas = analyzed[0]?.rawVoltas ?? [];
 
@@ -3093,6 +3200,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     staves = [res.staff];
     rawTopCount = res.staff.measures.length;
     staffRawHairpins = [res.rawHairpins];
+    staffRawPedals = [res.rawPedals];
     rawScoreTempos = res.tempos;
     rawScoreVoltas = res.rawVoltas;
     for (const m of res.sigChangeMeasures) scoreSigChangeMeasures.add(m);
@@ -3126,6 +3234,7 @@ export function analyze(ast: AstDocument): ScoreIR {
   scoreTempos.sort((a, b) => a.measureIndex - b.measureIndex || cmp(a.beatStart, b.beatStart));
 
   const hairpinCounter = { next: 1 };
+  const pedalCounter = { next: 1 };
   const crossRepeatHairpins: Array<{ startMeasure: number; endMeasure: number }> = [];
   staves = staves.map((s, idx) => {
     const resolvedHairpins = resolveStaffHairpins(
@@ -3135,9 +3244,16 @@ export function analyze(ast: AstDocument): ScoreIR {
       hairpinCounter,
       crossRepeatHairpins
     );
+    const resolvedPedals = resolveStaffPedals(
+      s.measures,
+      staffRawPedals[idx] ?? [],
+      diagnostics,
+      pedalCounter
+    );
     return {
       ...s,
       ...(resolvedHairpins.length > 0 ? { hairpins: resolvedHairpins } : {}),
+      ...(resolvedPedals.length > 0 ? { pedals: resolvedPedals } : {}),
     };
   });
 

@@ -1,3 +1,4 @@
+import { cmp, type Rational } from '../core/rational.js';
 import type {
   ArticulationIR,
   ArticulationKind,
@@ -6,6 +7,7 @@ import type {
   MarkPlacement,
   OrnamentIR,
   OrnamentKind,
+  PedalMarkIR,
 } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { getItemBBox, resolveHighlightColor } from './annotations.js';
@@ -918,4 +920,193 @@ export function layoutDynamics(
   metrics: SmuflMetrics
 ): GlyphBox[] {
   return layoutDynamicsAndHairpins(dynamicAnchors, [], existingItems, palette, metrics).dynamicItems;
+}
+
+export const PEDAL_CONSTANTS = {
+  glyphScale: 0.80,
+  verticalGap: 0.65,
+  floorMaxY: -2.6,
+  sameOnsetGap: 0.30,
+  minHorizontalGap: 0.35,
+} as const;
+
+interface PedalGlyphCandidate {
+  readonly glyphName: 'keyboardPedalPed' | 'keyboardPedalUp';
+  x: number;
+  minX: number;
+  maxX: number;
+  readonly topRel: number;
+}
+
+/**
+ * Places sustain pedal glyphs (`Ped.` and `*`) on a single unified baseline
+ * per `(staff, system)` below all overlapping staff content and below `floorMaxY`.
+ */
+export function layoutSystemPedals(
+  pedals: readonly PedalMarkIR[],
+  measureRange: { readonly startM: number; readonly endM: number },
+  anchorXByEventId: ReadonlyMap<string, number>,
+  existingStaffItems: readonly LayoutItem[],
+  staffStartX: number,
+  metrics: SmuflMetrics,
+  measureSlicesX?: ReadonlyMap<number, ReadonlyArray<{ readonly time: Rational; readonly x: number }>>
+): GlyphBox[] {
+  if (pedals.length === 0) return [];
+
+  const scale = PEDAL_CONSTANTS.glyphScale;
+  const gmPed = metrics.glyphs.keyboardPedalPed;
+  const gmUp = metrics.glyphs.keyboardPedalUp;
+  const fallbackAnchorRelX = metrics.glyphs.noteheadBlack.width / 2;
+
+  const groupsMap = new Map<
+    string,
+    {
+      readonly measureIndex: number;
+      readonly beatStart: Rational;
+      off?: { readonly mark: PedalMarkIR; readonly anchorX: number };
+      on?: { readonly mark: PedalMarkIR; readonly anchorX: number };
+    }
+  >();
+
+  for (const p of pedals) {
+    if (p.measureIndex < measureRange.startM || p.measureIndex > measureRange.endM) continue;
+    let anchorX = anchorXByEventId.get(`${p.eventId}:below`) ?? anchorXByEventId.get(p.eventId);
+    if (anchorX === undefined && measureSlicesX) {
+      const mSlices = measureSlicesX.get(p.measureIndex);
+      if (mSlices && mSlices.length > 0) {
+        const match =
+          mSlices.find((sl) => cmp(sl.time, p.beatStart) >= 0) ?? mSlices[mSlices.length - 1]!;
+        anchorX = match.x + fallbackAnchorRelX;
+      }
+    }
+    if (anchorX === undefined || !Number.isFinite(anchorX)) continue;
+
+    const key = `${p.measureIndex}:${p.beatStart.num}/${p.beatStart.den}`;
+    let grp = groupsMap.get(key);
+    if (!grp) {
+      grp = { measureIndex: p.measureIndex, beatStart: p.beatStart };
+      groupsMap.set(key, grp);
+    }
+    if (p.kind === 'off') {
+      grp.off = { mark: p, anchorX };
+    } else {
+      grp.on = { mark: p, anchorX };
+    }
+  }
+
+  if (groupsMap.size === 0) return [];
+
+  const sortedGroups = Array.from(groupsMap.values()).sort(
+    (a, b) => a.measureIndex - b.measureIndex || cmp(a.beatStart, b.beatStart)
+  );
+
+  const candidates: PedalGlyphCandidate[] = [];
+  let prevGlyphMaxX = -Infinity;
+
+  for (const grp of sortedGroups) {
+    const groupGlyphs: PedalGlyphCandidate[] = [];
+
+    if (grp.off && grp.on) {
+      const anchorX = grp.on.anchorX;
+      const onWidth = gmPed.width * scale;
+      const onLeftInk = anchorX - 0.35 * onWidth;
+      const onGx = onLeftInk - gmPed.bBoxSW[0] * scale;
+      const onRightInk = onGx + gmPed.bBoxNE[0] * scale;
+
+      const offRightInk = onLeftInk - PEDAL_CONSTANTS.sameOnsetGap;
+      const offGx = offRightInk - gmUp.bBoxNE[0] * scale;
+      const offLeftInk = offGx + gmUp.bBoxSW[0] * scale;
+
+      groupGlyphs.push(
+        {
+          glyphName: 'keyboardPedalUp',
+          x: offGx,
+          minX: offLeftInk,
+          maxX: offRightInk,
+          topRel: gmUp.bBoxNE[1] * scale,
+        },
+        {
+          glyphName: 'keyboardPedalPed',
+          x: onGx,
+          minX: onLeftInk,
+          maxX: onRightInk,
+          topRel: gmPed.bBoxNE[1] * scale,
+        }
+      );
+    } else if (grp.on) {
+      const gx = grp.on.anchorX - ((gmPed.bBoxSW[0] + gmPed.bBoxNE[0]) / 2) * scale;
+      groupGlyphs.push({
+        glyphName: 'keyboardPedalPed',
+        x: gx,
+        minX: gx + gmPed.bBoxSW[0] * scale,
+        maxX: gx + gmPed.bBoxNE[0] * scale,
+        topRel: gmPed.bBoxNE[1] * scale,
+      });
+    } else if (grp.off) {
+      const gx = grp.off.anchorX - ((gmUp.bBoxSW[0] + gmUp.bBoxNE[0]) / 2) * scale;
+      groupGlyphs.push({
+        glyphName: 'keyboardPedalUp',
+        x: gx,
+        minX: gx + gmUp.bBoxSW[0] * scale,
+        maxX: gx + gmUp.bBoxNE[0] * scale,
+        topRel: gmUp.bBoxNE[1] * scale,
+      });
+    }
+
+    if (groupGlyphs.length === 0) continue;
+
+    let groupMinX = groupGlyphs[0]!.minX;
+    if (groupMinX < staffStartX) {
+      const shift = staffStartX - groupMinX;
+      for (const g of groupGlyphs) {
+        g.x += shift;
+        g.minX += shift;
+        g.maxX += shift;
+      }
+      groupMinX = groupGlyphs[0]!.minX;
+    }
+
+    if (
+      Number.isFinite(prevGlyphMaxX) &&
+      groupMinX < prevGlyphMaxX + PEDAL_CONSTANTS.minHorizontalGap
+    ) {
+      const shift = prevGlyphMaxX + PEDAL_CONSTANTS.minHorizontalGap - groupMinX;
+      for (const g of groupGlyphs) {
+        g.x += shift;
+        g.minX += shift;
+        g.maxX += shift;
+      }
+    }
+
+    prevGlyphMaxX = groupGlyphs[groupGlyphs.length - 1]!.maxX;
+    candidates.push(...groupGlyphs);
+  }
+
+  if (candidates.length === 0) return [];
+
+  const obstacles = itemToObstacleBoxes(existingStaffItems);
+  let maxGlyphTopRel = 0;
+  for (const c of candidates) {
+    if (c.topRel > maxGlyphTopRel) maxGlyphTopRel = c.topRel;
+  }
+
+  let baselineY = PEDAL_CONSTANTS.floorMaxY - maxGlyphTopRel;
+  for (const c of candidates) {
+    let localWorstMinY = Infinity;
+    for (const obs of obstacles) {
+      if (overlapsHorizontally(obs, c.minX, c.maxX, 0.1)) {
+        localWorstMinY = Math.min(localWorstMinY, obs.minY);
+      }
+    }
+    if (Number.isFinite(localWorstMinY)) {
+      baselineY = Math.min(
+        baselineY,
+        localWorstMinY - PEDAL_CONSTANTS.verticalGap - c.topRel
+      );
+    }
+  }
+
+  return candidates.map((c) =>
+    makeGlyphBox(c.glyphName, c.x, baselineY, 'pedal', metrics, scale)
+  );
 }

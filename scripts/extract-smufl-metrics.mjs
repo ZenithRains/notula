@@ -139,6 +139,9 @@ const MVP_GLYPHS = [
   'ottavaBassaVb',
   'octaveParensLeft',
   'octaveParensRight',
+  // Cycle 12 Piano Sustain Pedal (2)
+  'keyboardPedalPed',
+  'keyboardPedalUp',
 ];
 
 async function fetchJson(url) {
@@ -293,8 +296,8 @@ export const BRAVURA_METRICS: SmuflMetrics = {
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 106) {
-    throw new Error(`Expected 106 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 108) {
+    throw new Error(`Expected 108 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

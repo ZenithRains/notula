@@ -1,6 +1,6 @@
 # Spec 14 — 奏法记号、装饰音、力度记号、延长音与渐变力度连线规范
 
-本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）与渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络与调性感知装饰音实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`）。
+本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）、渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）与钢琴延音踏板记号（`PEDAL-01`–`PEDAL-02`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络、调性感知装饰音与物理踏板延音实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`、`AUD-09`）。
 
 ---
 
@@ -263,7 +263,55 @@
 
 ---
 
-## 5. 黄金测试乐句（Golden Test Snippets）
+## 5. 钢琴延音踏板记号（Sustain Pedal: `Ped.` / `*`）
+
+### `PEDAL-01` DSL 后缀语法与 `StaffIR.pedals` 状态机归一 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法与单谱表拍位切片踏板状态机。
+- **定义**：
+  1. **DSL 记法**：支持后缀 `\sustainOn`（`kind: 'on'`）与 `\sustainOff`（`kind: 'off'`），可附着于音符、和弦、休止符 `r<dur>` 与空白占位符 `s<dur>`（支持与其他后缀交错以及同事件连写 `\sustainOff\sustainOn` 切分换踏板）。
+  2. **诊断守卫**：
+     - 显式方向前缀 `^\sustainOn` / `_\sustainOn` / `^\sustainOff` / `_\sustainOff` 报警告 `PARSE_INVALID_PEDAL_PLACEMENT` 并忽略方向，按默认谱表下方踏板处理；
+     - 孤立命令报 `PARSE_ORPHAN_POSTFIX`；倚音块（`\grace` / `\acciaccatura`）内附着踏板命令报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  3. **`StaffIR.pedals`（`PedalMarkIR[]`）归约规则（`resolveStaffPedals`）**：
+     - 按 `buildOnsetSlots(measures)` 拍位切片顺次处理各声部（按 `voiceIndex`、`sourceOrder` 稳定排序）：
+       - 同拍位重复相同 `kind` 报警告 `IR_PEDAL_DUPLICATE` 并去重；
+       - 同拍位先踩后抬（`[on, off]`）构成零时长踏板，报警告 `IR_PEDAL_ZERO_DURATION` 并整对丢弃；
+       - 同拍位先抬后踩（`[off, on]`，如 `\sustainOff\sustainOn`）合法保留为先释放再踩下；
+       - 踏板处于抬起状态时的 `\sustainOff` 报警告 `IR_PEDAL_UNMATCHED_OFF` 并忽略；
+       - 允许踩下态再遇 `\sustainOn`（隐式重踩）以及乐曲末尾未显式闭合的开踏板。
+     - 产出的每条 `PedalMarkIR` 记录 `{ id, kind, measureIndex, eventId, beatStart }`。
+- **可测不变量（Invariants）**：
+  - `c'4\sustainOn d'4 e'4\sustainOff\sustainOn f'4\sustainOff` 零诊断产出 `[on, off, on, off]` 序列，且同拍位 `\sustainOff\sustainOn` 严格保留 `off` 在前、`on` 在后。
+  - 首音 `\sustainOff`、同拍位 `\sustainOn\sustainOff` 与重复 `\sustainOn\sustainOn` 分别触发 `IR_PEDAL_UNMATCHED_OFF`、`IR_PEDAL_ZERO_DURATION` 与 `IR_PEDAL_DUPLICATE`。
+
+---
+
+### `PEDAL-02` Bravura 1.482 踏板度量、水平防碰撞与统一下方基线 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 108`，`engravingDefaults.pedalLineThickness = 0.16 sp`）与 Gould *Behind Bars* p. 332–335。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**：
+
+| `PedalKind` | `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `'on'` | `keyboardPedalPed` | `U+E650` | `[0, -0.032]` | `[4.076, 2.22]` | `4.076` | `2.252` |
+| `'off'` | `keyboardPedalUp` | `U+E655` | `[0, 0]` | `[1.8, 1.8]` | `1.8` | `1.8` |
+
+- **布局常量、水平排布与统一基线 `[VERIFY-BOOK]`**：
+  1. **`PEDAL_CONSTANTS`**：`glyphScale = 0.80`、`verticalGap = 0.65 sp`、`floorMaxY = -2.6 sp`、`sameOnsetGap = 0.30 sp`、`minHorizontalGap = 0.35 sp`。
+  2. **水平锚定与单调防碰撞**：
+     - 独立 `'on'` / `'off'` 记号水平光学居中于宿主列 `anchorX`（`gx = anchorX - ((bBoxSW[0] + bBoxNE[0]) / 2) * scale`），且左墨迹夹紧至 `minX >= staffStartX`；
+     - 同拍位 `[off, on]` 切分换踏板组：`Ped.` 左墨迹锚于 `onLeftInk = anchorX - 0.35 * onWidth`，`*` 右墨迹紧邻其左保留 `sameOnsetGap = 0.30 sp`（`offRightInk = onLeftInk - 0.30`）；若 `*` 左缘小于 `staffStartX`，整对右移确保不越过系统左界；
+     - 系统内全部踏板组按时序从左至右强制维持相邻墨迹间距 `groupMinX >= prevGlyphMaxX + minHorizontalGap (0.35 sp)`。
+  3. **统一下方基线与流水线层级**：
+     - `layoutSystemPedals` 运行于 `layoutTextAnnotations` 之后、`layoutSystemVoltas` 与 `measureItemsVerticalEnvelope` / `GRAND-02` / `computeItemsFullBBox` 之前；
+     - 对同 `(staff, system)` 扫描所有踏板组在水平重叠区间（±`0.1 sp`）上的全部谱表已有墨迹（含谱面、加线、圆滑线、奏法、指法、力度、渐变连线、八度线及罗马数字/数字低音），求解统一水平基线 `baselineY`，使全组满足 `maxY <= -2.6 sp` 且清除重叠最底墨迹至少 `verticalGap = 0.65 sp`；
+     - 产出的 `GlyphBox` 使用 `role: 'pedal'`（`.notula-pedal`）、`scale: 0.80`、不设置 `sourceId`（严禁输出 `data-event-id`），支持 Font 与 Standalone `<path>` 渲染并联动 `GRAND-02` 大谱表距与全图边界。
+- **可测不变量（Invariants）**：
+  - 同 `(staff, system)` 内所有踏板 `GlyphBox` 严格对齐同一 `baselineY`（`|y_i - y_j| <= 0.001 sp`），与上方最底重叠墨迹净空 `>= 0.65 sp` 且 `maxY <= -2.6 sp`。
+  - `\sustainOff\sustainOn` 同拍位组间距 `>= 0.30 sp`；相邻踏板组水平间距 `>= 0.35 sp`；首音踏板左缘 `minX >= staffStartX`；`.notula-pedal` 不携带 `data-event-id`；`standalone: true` 下产出 `path.notula-glyph.notula-pedal`。
+
+---
+
+## 6. 黄金测试乐句（Golden Test Snippets）
 
 ```lilypond
 % 1. 复合奏法、非豁免圆滑线与延长音同步时钟
@@ -285,4 +333,10 @@
 % 3. 跨系统渐变连线、延音包络与中间 \sfz 避让裁剪（显式 \break 触发跨系统拆分）
 \clef treble \key c \major \time 4/4
 c'2\p\< ~ c'2 ~ | \break c'4 d'4\sfz e'4 f'4\f | g'2\> e'2\! |.
+
+% 4. 大谱表夜曲踏板（Ped. / *、切分换踏板、罗马数字避让与物理延音）
+\grandStaff {
+  \staff { \clef treble \key g \major \time 3/4 b'4(\p\< d''2\trill | g''4\f) r2 |. }
+  \staff { \clef bass \key g \major \time 3/4 g,8\sustainOn_"I" d8 b8 d'8 b8 d8 | c8\sustainOff\sustainOn_"IV" g8 c'8 e'8 c'4\sustainOff |. }
+}
 ```

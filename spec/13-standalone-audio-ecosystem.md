@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离与装饰音实现（`AUD-01`–`AUD-08`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音与踏板物理延音实现（`AUD-01`–`AUD-09`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -221,6 +221,34 @@
   - G 大调 `e'4\trill` 严格产出 `64/66` 交替序列，F 大调 `a'4\prall` 产出 `[69, 70, 69]`，C 大调 `c'4\mordent` 产出 `[60, 59, 60]`，`e'4\turn` 产出 `[65, 64, 62, 64]`。
   - `<c' e' g'>2\trill` 仅对 `G4`（`67`）展开 `67 <-> 69`，而 `C4` 与 `E4` 维持 `1.0 s` 单音；`e'2\trill~ | e'2` 仅展开一次并覆盖完整 `2.0 s`；`d''2\p\<\trill~ | d''4\f` 各颤音子音呈现单调递增的起音力度与上升 `gainContour`。
   - 低于对应门限（`0.12 / 0.14 / 0.16 s`）的短音符安全回退为单一 `AudioNoteEvent`。
+
+---
+
+## AUD-09：钢琴延音踏板物理延音、重踩截断与大谱表跨谱联动
+- **置信度**：`[STANDARD]` / `[VERIFY-BOOK]`
+- **规则出处**：`PEDAL-01` (`StaffIR.pedals`)、`AUD-03` 共用延长音时钟、`AUD-06` 分段速度时钟与 `AUD-07` Volta 状态隔离。
+- **数学定义**：
+  1. **分谱表踏板区间收集（`[downSec, upSec]`）**：
+     - 遍历展开后的播放小节出现次序 `steps: PlaybackMeasureStep[]` 为每张谱表构建踏板踩下时间区间列表：
+       - **反复/Volta 境界隔离**：遇 `step.restoreOnEntry === true` 时，若当前存在活跃 `pedalDownStart !== null` 且 `occStartSec[occIdx] > pedalDownStart + 1e-12`，立即在 `occStartSec[occIdx]` 处闭合 `[pedalDownStart, occStartSec[occIdx]]` 并重置 `pedalDownStart = null`，确保一房未闭合踏板绝不泄漏至第 2 遍或二房；
+       - 按时序扫描 `staff.pedals` 中归属 `step.mIdx` 的每个 `PedalMarkIR`，以共用速度+延长音时钟计算精确触发时刻 `onsetSec = mapTimeSec(occIdx, mark.beatStart, toNumber(mark.beatStart))`：
+         - `'on'` 且当前抬起：开启 `pedalDownStart = onsetSec`；
+         - `'on'` 且当前已踩下（隐式重踩）：若 `onsetSec > pedalDownStart + 1e-12` 则先闭合 `[pedalDownStart, onsetSec]`，再重开 `pedalDownStart = onsetSec`；
+         - `'off'` 且当前已踩下：若 `onsetSec > pedalDownStart + 1e-12` 则闭合 `[pedalDownStart, onsetSec]`，并置 `pedalDownStart = null`；
+       - 序列末尾若仍处于 `pedalDownStart !== null`，则在全谱原始总时长 `tCursor` 处闭合 `[pedalDownStart, tCursor]`。
+  2. **作用范围（Grand Staff vs 单/独立谱表）**：
+     - 当 `ir.groupKind === 'grandStaff'` 时，合并全部谱表的踏板区间并作用于大谱表内**所有谱表**的音符（真实钢琴制音踏板同时延留左手与右手全部琴弦）；
+     - 其他谱表编组（`'single'` / `'stacked'`）仅将各自 `staff.pedals` 区间应用于同 `staffId` 音符。
+  3. **前置后处理、`visualSpans` 不变性与同音重击截断**：
+     - 在**起首倚音前置平移（`shiftSec`）之前**对 `rawAudioEvents` 执行踏板延音后处理，同时保持 `rawVisualSpans` / `visualSpans` **100% 不变**（跟随高亮仍严格反映记谱与奏法门控时值，不被踏板拉长）；
+     - 对所有（含倚音 `isGrace` 与常规音符）与同作用域内任意 `[downSec, upSec]` 相交（`ev.startSec < upSec - 1e-6 && ev.startSec + ev.durationSec > downSec + 1e-6`）的音符事件，先计算匹配区间并集最大释放边界 `targetEnd = max(evEnd, upSec)`；
+     - **同音高重击截断（Same-Pitch Re-strike Cap）**：若同踏板作用域内存在后续同 MIDI 音高音符起音 `nextStart` 满足 `ev.startSec + 1e-6 < nextStart < targetEnd`，将 `targetEnd` 截断至最早的 `nextStart`（防止踏板期间连续重复同音导致无限重叠共振）；
+     - 最终更新 `durationSec = Math.max(ev.durationSec, targetEnd - ev.startSec)`。
+- **可测不变量（Invariants）**：
+  - `c'4\sustainOn d'4 r4 e'4\sustainOff`（120 BPM）下 `c'4` 与 `d'4` 延音至 `1.5 s`，而 `visualSpans` 保持 `[0, 0.5)` 与 `[0.5, 1.0)` 不变。
+  - 隐式 `\sustainOn -> \sustainOn` 与切分 `\sustainOff\sustainOn` 均在重踩时刻精确截断前序延音并重新开启下一踏板区间；未闭合曲末 `\sustainOn` 延留至 `totalDurationSec`。
+  - 踏板期内同音高重击（如 `c'4\sustainOn d'4 c'4 e'4\sustainOff`）将首音 `c'4` 严格截断至次次 `c'4` 起音处，而 `d'4` 完整延续至 `\sustainOff`。
+  - Grand Staff 下左手 `\sustainOn ... \sustainOff` 同时延留右手跳音旋律，`stacked` 多谱表则互不干涉；`\volta 1` 内未闭合 `\sustainOn` 在 `restoreOnEntry` 处闭合，第 2 遍与 `\volta 2` 保持干净无踏板。
 
 ---
 

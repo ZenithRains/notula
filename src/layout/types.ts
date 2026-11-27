@@ -32,6 +32,7 @@ export type GlyphRole =
   | 'figbass'
   | 'tempoGlyph'
   | 'ottava'
+  | 'pedal'
   | 'microNote'
   | 'microRest';
 
