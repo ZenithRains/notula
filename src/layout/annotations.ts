@@ -1,5 +1,5 @@
 import { hasOwn, type BaseDurationDen, type ParsedLeadSheetChord } from '../dsl/ast.js';
-import type { ScaleDegreeIR, TempoMarkIR } from '../ir/types.js';
+import type { AnalysisBracketIR, ScaleDegreeIR, TempoMarkIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { cubicPoint } from './ties-slurs.js';
 import {
@@ -48,6 +48,16 @@ export const PEDAGOGY_CONSTANTS = {
   figStackMinGap: 0.18,
 } as const;
 
+export const BRACKET_CONSTANTS = {
+  labelFontSizeSp: 1.0,
+  labelPadSp: 0.60,
+  minFragmentWidthSp: 1.2,
+  seamInsetSp: 0.20,
+  hookLengthSp: 0.65,
+  obstacleGapSp: 0.40,
+  labelGapSp: 0.25,
+} as const;
+
 export function resolveHighlightColor(
   tagOrHex: string | undefined,
   customPalette?: Readonly<Record<string, string>>
@@ -79,12 +89,16 @@ export function estimateTextWidthSp(
   let units = 0;
   for (const ch of text) {
     const code = ch.codePointAt(0) ?? 0;
-    if (
+    if (code > 0xffff) {
+      units += 1.3;
+    } else if (
       (code >= 0x4e00 && code <= 0x9fff) ||
       (code >= 0x3000 && code <= 0x30ff) ||
       (code >= 0xff00 && code <= 0xffef)
     ) {
       units += 1.0;
+    } else if (code >= 0x2600 && code <= 0x27bf) {
+      units += 1.1;
     } else if (hasOwn(CHAR_WIDTH_MAP, ch)) {
       units += CHAR_WIDTH_MAP[ch]!;
     } else if ("lj.,:;'|! ".includes(ch)) {
@@ -685,6 +699,18 @@ export function getItemBBox(item: LayoutItem): BBox {
   }
   if (item.kind === 'line') {
     const ht = item.thickness / 2;
+    if (
+      item.role === 'analysisBracket' &&
+      Math.abs(item.x1 - item.x2) < 1e-6 &&
+      Math.abs(item.y1 - item.y2) > 1e-6
+    ) {
+      return {
+        minX: Math.min(item.x1, item.x2) - ht,
+        maxX: Math.max(item.x1, item.x2) + ht,
+        minY: Math.min(item.y1, item.y2),
+        maxY: Math.max(item.y1, item.y2),
+      };
+    }
     const capPad = item.role === 'hairpin' ? ht : 0;
     return {
       minX: Math.min(item.x1, item.x2) - capPad,
@@ -1108,4 +1134,179 @@ export function layoutTempoMarks(
   }
 
   return placed;
+}
+
+export interface SystemBracketInput {
+  readonly bracket: AnalysisBracketIR;
+  readonly staffIdx: number;
+  readonly startSystemIdx: number;
+  readonly endSystemIdx: number;
+  readonly startMinX: number;
+  readonly endMaxX: number;
+}
+
+export function layoutSystemAnalysisBrackets(
+  brackets: readonly SystemBracketInput[],
+  sysIdx: number,
+  staffStartX: number,
+  preambleInkRightByStaff: readonly number[],
+  closingBarlineLeftInkX: number,
+  topStaffTopInkY: number,
+  botStaffBotInkY: number,
+  existingSystemItems: readonly LayoutItem[],
+  metrics: SmuflMetrics
+): LayoutItem[] {
+  if (brackets.length === 0) return [];
+
+  const obstacleBoxes = collectObstacleBoxes(existingSystemItems);
+  const t = metrics.engravingDefaults.thinBarlineThickness;
+  const ht = t / 2;
+  const seamInset = BRACKET_CONSTANTS.seamInsetSp;
+  const hookLen = BRACKET_CONSTANTS.hookLengthSp;
+  const obsGap = BRACKET_CONSTANTS.obstacleGapSp;
+  const labelGap = BRACKET_CONSTANTS.labelGapSp;
+  const labelFontSize = BRACKET_CONSTANTS.labelFontSizeSp;
+  const labelPad = BRACKET_CONSTANTS.labelPadSp;
+  const minFragW = BRACKET_CONSTANTS.minFragmentWidthSp;
+  const ascent = labelFontSize * 0.78;
+  const descent = labelFontSize * 0.22;
+  const out: LayoutItem[] = [];
+
+  for (const entry of brackets) {
+    const { bracket, staffIdx, startSystemIdx, endSystemIdx, startMinX, endMaxX } = entry;
+    if (sysIdx < startSystemIdx || sysIdx > endSystemIdx) continue;
+
+    const isStartSys = sysIdx === startSystemIdx;
+    const isEndSys = sysIdx === endSystemIdx;
+    const hasLeftHook = isStartSys;
+    const hasRightHook = isEndSys;
+
+    const seamLeftX =
+      Math.max(staffStartX, preambleInkRightByStaff[staffIdx] ?? staffStartX) + seamInset + ht;
+    const seamRightX = closingBarlineLeftInkX - seamInset - ht;
+
+    let xStart = isStartSys ? startMinX : seamLeftX;
+    let xEnd = isEndSys ? endMaxX : seamRightX;
+    const labelW = isStartSys ? estimateTextWidthSp(bracket.label, labelFontSize) : 0;
+    const minUsableX = Math.min(seamLeftX, xStart);
+    const maxUsableX = Math.max(seamRightX, xEnd);
+
+    if (xEnd - xStart < minFragW) {
+      if (hasLeftHook && hasRightHook) {
+        const halfPad = (minFragW - (xEnd - xStart)) / 2;
+        xStart = Math.max(minUsableX, xStart - halfPad);
+        xEnd = Math.min(maxUsableX, xEnd + halfPad);
+      } else if (!hasLeftHook && hasRightHook) {
+        xStart = Math.max(minUsableX, xEnd - minFragW);
+      } else {
+        xEnd = Math.min(maxUsableX, xStart + minFragW);
+      }
+    }
+
+    const railX0 = xStart - (hasLeftHook ? ht : 0);
+    const railX1 = xEnd + (hasRightHook ? ht : 0);
+    const railMidX = (railX0 + railX1) / 2;
+    const labelHalfW = labelW / 2;
+    let centerX = railMidX;
+    if (isStartSys) {
+      if (maxUsableX - minUsableX >= labelW) {
+        centerX = Math.max(minUsableX + labelHalfW, Math.min(maxUsableX - labelHalfW, railMidX));
+      } else {
+        centerX = Math.max(minUsableX + labelHalfW, railMidX);
+      }
+    }
+    const xMin = isStartSys ? Math.min(railX0, centerX - labelHalfW) : railX0;
+    const xMax = isStartSys ? Math.max(railX1, centerX + labelHalfW) : railX1;
+    const inwardDepth = hasLeftHook || hasRightHook ? hookLen : ht;
+
+    const placed: LayoutItem[] = [];
+    if (bracket.placement === 'above') {
+      const obsMaxY = overlapYRangeAtX(obstacleBoxes, xMin, xMax, Infinity, topStaffTopInkY).maxY;
+      const railY = obsMaxY + obsGap + inwardDepth;
+      placed.push({
+        kind: 'line',
+        x1: railX0,
+        y1: railY,
+        x2: railX1,
+        y2: railY,
+        thickness: t,
+        role: 'analysisBracket',
+      });
+      if (hasLeftHook) {
+        placed.push({
+          kind: 'line',
+          x1: xStart,
+          y1: railY,
+          x2: xStart,
+          y2: railY - hookLen,
+          thickness: t,
+          role: 'analysisBracket',
+        });
+      }
+      if (hasRightHook) {
+        placed.push({
+          kind: 'line',
+          x1: xEnd,
+          y1: railY,
+          x2: xEnd,
+          y2: railY - hookLen,
+          thickness: t,
+          role: 'analysisBracket',
+        });
+      }
+      if (isStartSys) {
+        const baselineY = railY + ht + labelGap + descent;
+        placed.push(
+          makeTextBox(bracket.label, centerX, baselineY, labelFontSize, 'center', 'analysisBracketLabel')
+        );
+      }
+    } else {
+      const obsMinY = overlapYRangeAtX(obstacleBoxes, xMin, xMax, botStaffBotInkY, -Infinity).minY;
+      const railY = obsMinY - obsGap - inwardDepth;
+      placed.push({
+        kind: 'line',
+        x1: railX0,
+        y1: railY,
+        x2: railX1,
+        y2: railY,
+        thickness: t,
+        role: 'analysisBracket',
+      });
+      if (hasLeftHook) {
+        placed.push({
+          kind: 'line',
+          x1: xStart,
+          y1: railY,
+          x2: xStart,
+          y2: railY + hookLen,
+          thickness: t,
+          role: 'analysisBracket',
+        });
+      }
+      if (hasRightHook) {
+        placed.push({
+          kind: 'line',
+          x1: xEnd,
+          y1: railY,
+          x2: xEnd,
+          y2: railY + hookLen,
+          thickness: t,
+          role: 'analysisBracket',
+        });
+      }
+      if (isStartSys) {
+        const baselineY = railY - ht - labelGap - ascent;
+        placed.push(
+          makeTextBox(bracket.label, centerX, baselineY, labelFontSize, 'center', 'analysisBracketLabel')
+        );
+      }
+    }
+
+    for (const item of placed) {
+      out.push(item);
+      obstacleBoxes.push(getItemBBox(item));
+    }
+  }
+
+  return out;
 }

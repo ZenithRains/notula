@@ -2417,4 +2417,20 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       buildPlaybackTimeline(analyze(parse(plain)))
     );
   });
+
+  it('BRK-01: keeps buildPlaybackTimeline strictly neutral with and without \\bracket / \\bracketEnd', () => {
+    const plain =
+      '\\grandStaff {' +
+      '  \\staff { \\clef treble \\time 4/4 c\'4 d\'4 <e\' g\'>2 | << { c\'\'2 b\'2 } \\\\ { e\'4 f\'4 g\'2 } >> |. }' +
+      '  \\staff { \\clef bass \\time 4/4 c2 g,2 | c1 |. }' +
+      '}';
+    const withBrackets =
+      '\\grandStaff {' +
+      '  \\staff { \\clef treble \\time 4/4 c\'4\\bracket "Motif" d\'4 <e\' g\'>2\\bracketEnd | << { c\'\'2^\\bracket "V1" b\'2\\bracketEnd } \\\\ { e\'4_\\bracket "V2" f\'4\\bracketEnd g\'2 } >> |. }' +
+      '  \\staff { \\clef bass \\time 4/4 c2_\\bracket "HC" g,2 | c1\\bracketEnd |. }' +
+      '}';
+    expect(buildPlaybackTimeline(analyze(parse(withBrackets)))).toEqual(
+      buildPlaybackTimeline(analyze(parse(plain)))
+    );
+  });
 });

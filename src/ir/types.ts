@@ -264,6 +264,15 @@ export interface PedalMarkIR {
   readonly beatStart: Rational;
 }
 
+export interface AnalysisBracketIR {
+  readonly id: string;
+  readonly voiceId: string;
+  readonly placement: 'above' | 'below';
+  readonly label: string;
+  readonly startEventId: string;
+  readonly endEventId: string;
+}
+
 export interface StaffIR {
   readonly id: string;
   readonly index: number;
@@ -274,6 +283,7 @@ export interface StaffIR {
   readonly hairpins?: readonly HairpinIR[];
   readonly ottavas?: readonly OttavaSpanIR[];
   readonly pedals?: readonly PedalMarkIR[];
+  readonly analysisBrackets?: readonly AnalysisBracketIR[];
 }
 
 export interface TempoMarkIR {

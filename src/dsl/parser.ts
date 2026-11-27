@@ -11,6 +11,7 @@ import {
   type AstStatement,
   type BarlineKind,
   type BaseDurationDen,
+  type BracketMarkAst,
   type BreathMarkAst,
   type BreathMarkKind,
   type ClefName,
@@ -67,7 +68,12 @@ const TOKEN_HOST_LABELS: Readonly<Record<string, string>> = {
   lbracket: '[',
   rbracket: ']',
 };
-const ORPHAN_ARG_TYPE: Readonly<Record<string, Token['type']>> = { tremolo: 'int', deg: 'string', ch: 'string' };
+const ORPHAN_ARG_TYPE: Readonly<Record<string, Token['type']>> = {
+  tremolo: 'int',
+  deg: 'string',
+  ch: 'string',
+  bracket: 'string',
+};
 const SIMPLE_STMT_MAP: Readonly<
   Record<
     string,
@@ -105,6 +111,8 @@ function isPostfixCmd(name: string): boolean {
   return (
     name === 'deg' ||
     name === 'ch' ||
+    name === 'bracket' ||
+    name === 'bracketEnd' ||
     name === 'tremolo' ||
     name === 'fermata' ||
     ALL_DYNAMICS.has(name as DynamicKind) ||
@@ -305,6 +313,7 @@ export function parse(source: string): AstDocument {
     arpeggios: ArpeggioAst[];
     breathMarks: BreathMarkAst[];
     tremolos: TremoloAst[];
+    bracketMarks: BracketMarkAst[];
     extraBeams: AstStatement[];
     endSpan: Span | null;
   } => {
@@ -325,6 +334,7 @@ export function parse(source: string): AstDocument {
     const arpeggios: ArpeggioAst[] = [];
     const breathMarks: BreathMarkAst[] = [];
     const tremolos: TremoloAst[] = [];
+    const bracketMarks: BracketMarkAst[] = [];
     const extraBeams: AstStatement[] = [];
     let endSpan: Span | null = null;
 
@@ -445,6 +455,42 @@ export function parse(source: string): AstDocument {
             chordSymbol = { text: trimmed, span: tokSp };
           }
         );
+      } else if (name === 'bracket') {
+        parseArgPostfix(
+          'string',
+          '\\bracket',
+          'PARSE_INVALID_BRACKET',
+          'Expected string after \\bracket',
+          cmdSpan,
+          placementOpSpan,
+          (strTok, tokSp) => {
+            const hasControl = /[\u0000-\u001F\u007F-\u009F]/.test(strTok.value);
+            const trimmed = strTok.value.trim();
+            const cpLen = [...trimmed].length;
+            if (strTok.unclosed || hasControl || cpLen < 1 || cpLen > 24) {
+              err('PARSE_INVALID_BRACKET', `Invalid \\bracket "${strTok.value}"`, tokSp);
+              return;
+            }
+            bracketMarks.push({
+              kind: 'start',
+              placement: placement === 'below' ? 'below' : 'above',
+              label: trimmed,
+              span: tokSp,
+            });
+          }
+        );
+      } else if (name === 'bracketEnd') {
+        if (isRestOrSpacer) {
+          pushHostError(`\\bracketEnd invalid on ${hostKind}`, sp);
+        } else if (placementOpSpan || placement !== 'auto') {
+          err(
+            'PARSE_INVALID_BRACKET_PLACEMENT',
+            '\\bracketEnd cannot have ^ or _ placement prefix',
+            sp
+          );
+        } else {
+          bracketMarks.push({ kind: 'end', span: sp });
+        }
       } else if (ALL_ORNAMENTS.has(name as OrnamentKind)) {
         if (isRestOrSpacer) pushHostError(`Ornament "${name}" invalid on ${hostKind}`, sp);
         else ornaments.push({ kind: name as OrnamentKind, placement, span: sp });
@@ -570,6 +616,17 @@ export function parse(source: string): AstDocument {
           // handled above
         } else if (arg.type === 'int') {
           pushFingering(opTok.span, 'above', '-');
+        } else if (arg.type === 'command' && (arg.name === 'bracket' || arg.name === 'bracketEnd')) {
+          const cmdTok = next();
+          endSpan = cmdTok.span;
+          if (arg.name === 'bracket' && peek().type === 'string') {
+            endSpan = next().span;
+          }
+          err(
+            'PARSE_INVALID_BRACKET_PLACEMENT',
+            `\\${arg.name} cannot use "-" placement prefix`,
+            mergeSpan(opTok.span, endSpan)
+          );
         } else if (arg.type === 'command' && (arg.name in BREATH_MAP || arg.name === 'tremolo' || arg.name === 'ch')) {
           runCmdPostfix(arg.name === 'ch' ? 'below' : 'auto', opTok.span);
         } else {
@@ -608,6 +665,7 @@ export function parse(source: string): AstDocument {
       arpeggios,
       breathMarks,
       tremolos,
+      bracketMarks,
       extraBeams,
       endSpan,
     };
@@ -1222,6 +1280,7 @@ export function parse(source: string): AstDocument {
     ornaments: nonEmpty(post.ornaments),
     arpeggios: nonEmpty(post.arpeggios),
     tremolos: nonEmpty(post.tremolos),
+    bracketMarks: nonEmpty(post.bracketMarks),
     fingerings: nonEmpty(post.fingerings),
     scaleDegrees: nonEmpty(post.scaleDegrees),
     ...(post.chordSymbol ? { chordSymbol: post.chordSymbol } : {}),

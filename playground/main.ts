@@ -439,6 +439,27 @@ f'4\\ch "F#dim7"_"viio7"( fis'8 a'8) c''4( d''4) |
 bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
 `,
   },
+  {
+    label: '29. Analysis Brackets (\\bracket Motiv / HC / PAC)',
+    wrapWidth: 52,
+    code: `% Form & cadence analysis brackets across Grand Staff + \\break (BRK-01)
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    \\grace { d''16 } c''8[@primary(\\bracket "Motiv a" b'8 a'8 g'8]) e''4~ e''4 |
+    d''4( c''4 b'2) | \\break
+    a'4( c''4)\\bracketEnd b'4 c''4 |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    <c, g, e>2\\sustainOn_"I" <f, c f>2\\sustainOff_"IV" |
+    <d, a, f>2\\sustainOn_"ii"_\\bracket "HC" <g, d f>2\\sustainOff_"V^7"\\bracketEnd |
+    <f, c f>2_"IV" <g, d f>4\\sustainOn_"V^7"_\\bracket "PAC"
+    <c, g, e>4\\sustainOff_"I"\\bracketEnd |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

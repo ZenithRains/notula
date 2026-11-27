@@ -56,6 +56,7 @@
 | `PED-03` | `spec/09-pedagogy-annotations.md` | `fingeringGap = 0.55 sp`，和弦指法堆叠间隙 `fingeringStackGap = 0.25 sp` | 密集和弦多指法与高音加线/圆滑线并存时的紧凑度 | Gould p. 308–312 |
 | `PED-04` | `spec/09-pedagogy-annotations.md` | 上方标签 `1.35 sp`（间隙 `0.65` / 错层 `0.25`），下方和声 `1.45 sp`（基线低于 `-2.2` 再降 `0.65 sp`，横距 `0.45 sp`）；`figStackMinGap = 0.18 sp`、`rootToFigGap = 0.08 sp`、1 层 `0.35` / 2+ 层 `-0.05 sp` 锚定；罗马光学宽表（`I=0.36, i=0.30, V=0.72, v=0.52, X=0.70, x=0.52, ♭=0.44, ♯=0.50, °=0.40, ø=0.56, /=0.38, +=0.56`，`safetyBoost = 1.04`） | 数字栈垂直净空过紧或罗马字母与系统默认衬线字体实宽偏差 | 教学排版视觉校验 |
 | `CHORD-SYM-01` | `spec/09-pedagogy-annotations.md` | 共享 `buildLeadSheetChordLocalItems` 无衬线粗体（`role: 'chordSymbol'`）+ Bravura `accidental*`；横距 `textColumnGap = 0.45 sp` 跨列/跨小节 Rod 及末尾超伸预留；纵距 `aboveGap = 0.65 sp` / `aboveStaggerGap = 0.25 sp` 居于 `tempo`/`volta` 之下 | 连续密集变化和弦（如 `Bbmaj7/D` 接 `G7#11`）撑宽拍距与高加线/圆滑线处抬升及 `\tempo` 叠加间距 | Gould p. 360–368 |
+| `BRK-01` | `spec/09-pedagogy-annotations.md` | 线宽 `thinBarlineThickness = 0.16 sp`，端钩 `0.65 sp`，障碍净空 `0.40 sp`，横轨至标签间距 `0.25 sp`，标签字号 `1.0 sp`，最小跨度 `max(1.2, labelW + 0.60) sp`（起始）/ `1.2 sp`（续行），接缝内缩 `0.20 + t/2 sp` | 极窄小节中长动机标签撑宽跨度、跨系统无钩续行可辨度及与大谱表踏板/和声多层叠放紧凑度 | Gould / 曲式分析排版惯例 |
 | `TEMPO-02` | `spec/09-pedagogy-annotations.md` | 粗体 `fontSizeSp = 1.45 sp`（`safetyBoost = 1.06`），节拍器音符 `metNote*` + `metAugmentationDot` 缩放 `0.55`，系统首拍号左缘 `timeSigMinX` 对齐 | 粗体衬线实宽偏差及不同出版流派对节拍器音符高度比（`0.50`–`0.65`）的偏好 | Gould p. 180–183 |
 | `TEMPO-03` | `spec/09-pedagogy-annotations.md` | `tempoGap = 0.85 sp`，下缘最低地板 `3.2 sp`，同系统水平重叠垂向错层、DP 横向预留，仅 `Display` 模式绘制 | 高加线/高圆滑线/上方标注叠加时速度记号抬升高度与极短小节撑宽感 | Gould p. 180–184 |
 | `EMB-02` | `spec/10-embedding-modes.md` | `Compact-Inline` 紧凑留白：`clefLeftPad = 0.40`, `preambleToFirstNoteGap = 0.70`, `preBarlineGap = 0.45`, `emPerSp = 0.22 em` | 压缩前导后首音带低音升降号时的贴紧感 | 正文混排视觉校验 |
@@ -481,3 +482,17 @@ Cycle 21 聚焦实用 Lead-Sheet 与斜线和弦标记（`CHORD-SYM-01`）跨层
    - 在 `resolveVoicePairCollision` 之后对齐最终符头中心 `headCenterX`；`solveSystemMeasures` 通过 `lastChordByStaff` 施加跨列/跨小节 `textColumnGap = 0.45 sp` 水平 Rod 并将末端超伸纳入 `measureEndInk` 与 DP 折行；`layoutTextAnnotations` 将和弦标记归入 `aboveItems`（`aboveGap = 0.65 sp` / `aboveStaggerGap = 0.25 sp`）并稳居 `\tempo` 与 `\volta` 之下；`playground/main.ts` 新增 Preset 28 展示 `Bbmaj7/D`、`G7#11` 等和弦与罗马数字双行对齐及 2 行自动折行。
 3. **三遍 Terser 压缩管线与净体积收敛（`vite.lib.config.ts`）**：
    - `vite.lib.config.ts` 将 `notula-terser-compress` 升级为 `compress: { passes: 3 }` 与 `mangle: true`（衔接 `notula-es-minify`），实现构建产物体积压缩 net-gain，同时保持全部导出 API 与 `tests/` 语义不变。
+
+---
+
+## 29. Cycle 22 收敛不变量（BRK-01）
+
+Cycle 22 聚焦带标签水平曲式与动机分析方括号（`BRK-01`：`\bracket` / `_\bracket` ... `\bracketEnd`）从 DSL、IR 到系统级大谱表 `sp` 排版与 Playground Preset 29 的全链路闭环，核心收敛不变量如下：
+
+1. **后缀文法、原始控制字符校验与声部连续配对（`DSL-01`、`DSL-02`、`IR-06`、`BRK-01`）**：
+   - `NoteEvent` 与 `ChordEvent` 后置支持 `[ "^" | "_" ] "\bracket" QuotedLabel`（默认 `"above"`，拒绝 `-\bracket`/`-\bracketEnd` 与方向前缀修饰 `\bracketEnd`，报 `PARSE_INVALID_BRACKET_PLACEMENT`）及 `"\bracketEnd"`；原始字符串禁止任何控制字符（先于 `.trim()` 校验），裁剪后须为 `1..24` 个 Unicode 码点（否则报 `PARSE_INVALID_BRACKET`）；置于 `rest`/`spacer` 或语句级孤立出现分别报 `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX` / `PARSE_ORPHAN_POSTFIX`。
+   - `StaffIR.analysisBrackets?: readonly AnalysisBracketIR[]` 按单声部单未闭合状态机结算（`v1` 跨 `<< ... >>` 延续配对与嵌套检查、`v2` 独立配对并完整保留不折叠），支持同事件先闭后开链式衔接，`buildPlaybackTimeline` 严格保持音频中立。
+2. **DP 预留、符头真锚定、精确轨中点居中与系统级大谱表清障（`BRK-01`）**：
+   - `solveSystemMeasures` 与 DP 断行前预留可用宽度：`max(1.2, labelWidth + 0.60) sp`（起始系统，`labelFontSizeSp = 1.0 sp`，`estimateTextWidthSp` 已针对 non-BMP Emoji `1.30` / BMP 符号 `1.10` 校准）与 `1.2 sp`（续行片段）。
+   - 碰撞后锚定首尾真实符头边界（仅当片段窄于 `1.2 sp` 时微调至 `1.2 sp`，真端钩绝不因长标签偏移离开目标音符）；采用 `thinBarlineThickness = 0.16 sp` 绘制 `LineShape`（`role: 'analysisBracket'`），真实端绘制 `0.65 sp` 向内折钩，跨系统接缝内缩 `0.20 sp + t/2` 且中段续行不画端钩（`0` hooks）；系统级清障避让全部分谱及大谱表元素保持 `>= 0.40 sp` 净空。
+   - 标签在首段横轨精确中点 `(railX0 + railX1) / 2` 处对齐并夹紧在首系统可用区间内（`TextBox.role = 'analysisBracketLabel'`、`fontSizeSp = 1.0 sp`、轨-标净距 `>= 0.25 sp`），更新系统/全局边界并支持 `standalone: true` SVG / HAST 与 Playground Preset 29。

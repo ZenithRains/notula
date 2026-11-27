@@ -17,6 +17,7 @@
   - **休止符与空白占位符**：`r`（`RestEvent`）与 `s`（`SpacerEvent`）后接可选时值（严格要求关键字后边界，故 `r4` / `s4` 合法，但 `re` 视为非法标识符）。`r` 可附着 `\fermata` 与稳态力度（`\ppp`..`\fff`）；`s` 仅可附着稳态力度（用于多声部隐藏拍位同步驱动力度），拒绝奏法、文本标签、指法、延音线、圆滑线、符杠及瞬态力度 `\sfz`/`\fp`。
   - **奏法与力度后缀**：支持简写后缀 `-.`（`staccato`）、`--`（`tenuto`）、`->`（`accent`）、`-^`（`marcato`）、`\fermata`，显式方向 `^`/`_` 前缀形式（`^.`/`_.`、`^-`/`_-`、`^>`/`_>`、`^^`/`_^`、`^\fermata`/`_\fermata`），以及 10 种力度命令 `\ppp`、`\pp`、`\p`、`\mp`、`\mf`、`\f`、`\ff`、`\fff`、`\sfz`、`\fp`（含 `^\<dyn>` / `_\<dyn>`），详细语法与宿主约束见 [spec/14-articulations-dynamics.md](file:///Users/catoarcus/Scores/spec/14-articulations-dynamics.md)（`ART-01`、`DYN-01`）。
   - **实用和弦标记后缀（`CHORD-SYM-01`）**：`NoteEvent` 与 `ChordEvent` 支持等价上方后缀 `\ch "<chord>"` 与 `^\ch "<chord>"`（拒绝下方放置 `_\ch` / `-\ch`，触发 `PARSE_INVALID_CHORD_PLACEMENT`；缺失/非字符串/未闭合或非法和弦文本触发 `PARSE_INVALID_CHORD`；置于 `rest` / `spacer` 触发 `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX`；孤立 `\ch` 触发 `PARSE_ORPHAN_POSTFIX`；同事件重复 `\ch` 发出 `PARSE_DUPLICATE_CHORD` 告警并保留首个）。
+  - **水平分析方括号后缀（`BRK-01`）**：`NoteEvent` 与 `ChordEvent` 支持后置 `[ "^" | "_" ] "\bracket" QuotedLabel`（默认 `"above"`，`_\bracket` 置于下方；`-\bracket` 或在 `\bracketEnd` 前加 `^`/`_`/`-` 触发 `PARSE_INVALID_BRACKET_PLACEMENT`；缺失/非字符串/未闭合字面量、空串、超出 `24` 个 Unicode 码点或含控制字符的标签触发 `PARSE_INVALID_BRACKET`；置于 `rest` / `spacer` 触发 `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX`；孤立 `\bracket` / `\bracketEnd` 触发 `PARSE_ORPHAN_POSTFIX`）以及闭合后缀 `"\bracketEnd"`。
   - **特殊分隔符与小节线**：`<`、`>`、`[`、`]`、`/`、字符串字面量 `"..."`（`\bar` 支持 `"|"`, `"||"`, `"|."`, `"|:"`, `":|"`, `":|:"`）。裸小节线 token 按**最长匹配**依次识别 `|:` / `|.` / `||` / `|` 与 `:|:` / `:|`。
 
 ### `DSL-02` MVP EBNF 完整文法 `[STANDARD]`
@@ -54,7 +55,9 @@ RestEvent     := "r" Duration? RestPostfix* ;
 SpacerEvent   := "s" Duration? DynamicPostfix* ;
 ChordEvent    := "<" ChordPitch+ ">" Duration? Postfix* ;
 ChordPitch    := Pitch ( "!" | "?" )? ( "@" HighlightRole | "~" )* ;
-ChordPostfix  := "^"? "\ch" StringLit ;  (* 仅允许 NoteEvent / ChordEvent；详见 spec/09 CHORD-SYM-01 *)
+ChordPostfix      := "^"? "\ch" StringLit ;  (* 仅允许 NoteEvent / ChordEvent；详见 spec/09 CHORD-SYM-01 *)
+BracketPostfix    := ( "^" | "_" )? "\bracket" StringLit ; (* 仅允许 NoteEvent / ChordEvent；1..24 非控制码点；详见 spec/09 BRK-01 *)
+BracketEndPostfix := "\bracketEnd" ;        (* 仅允许 NoteEvent / ChordEvent；禁止 ^/_/- 前缀 *)
 
 Pitch         := PitchName OctaveMarks? ;
 PitchName     := [a-g] ( "isis" | "eses" | "is" | "es" )? ;
@@ -156,17 +159,18 @@ BeamClose     := "]" ;
      - 若遇到 `\time` 处于空小节起始或 `pendingAutoClose === true`：先提交挂起小节再切换拍号；若处于非空未满小节中段：先闭合当前不完全小节（告警）再切换拍号；
      - 到达 EOF 时：若 `pendingAutoClose === true` 或当前小节非空，提交最后一个小节（默认 `barline = "|"`）。
 
-### `IR-06` 奏法、力度与实用和弦标记 IR 语义归一与复调声部折叠 `[STANDARD]`
-- **出处**：[spec/14-articulations-dynamics.md](file:///Users/catoarcus/Scores/spec/14-articulations-dynamics.md)（`ART-01`、`DYN-01`）、[spec/09-pedagogy-annotations.md](file:///Users/catoarcus/Scores/spec/09-pedagogy-annotations.md)（`CHORD-SYM-01`）。
+### `IR-06` 奏法、力度、实用和弦标记与水平分析方括号 IR 语义归一与复调折叠 `[STANDARD]`
+- **出处**：[spec/14-articulations-dynamics.md](file:///Users/catoarcus/Scores/spec/14-articulations-dynamics.md)（`ART-01`、`DYN-01`）、[spec/09-pedagogy-annotations.md](file:///Users/catoarcus/Scores/spec/09-pedagogy-annotations.md)（`CHORD-SYM-01`、`BRK-01`）。
 - **定义**：
   - `NoteOrChordEventIR` 与 `RestEventIR` 携带经 `normalizeArticulations` 去重并按 `[staccato, tenuto, accent, marcato, fermata]` 排序的 `articulations?: readonly ArticulationIR[]`；`NoteOrChordEventIR`、`RestEventIR` 与 `SpacerEventIR` 携带经 `normalizeDynamics` 校验的 `dynamic?: DynamicIR`。
   - `AnnotationIR.chordSymbol?: LeadSheetChordIR`（由 `parseLeadSheetChordText` 解析并保留 `raw: string`），仅作用于非倚音的 `note` / `chord` 布局标注层，对音频时间轴完全零影响；出现在 `\grace` / `\acciaccatura` 内部时发出 `IR_UNSUPPORTED_GRACE_MARK` 警告并忽略。
+  - `StaffIR.analysisBrackets?: readonly AnalysisBracketIR[]` 记录闭合的水平分析方括号跨度（含 `id`、`label`、`placement: 'above' | 'below'`、`voiceId`、`startMeasure`、`startEventId`、`endMeasure`、`endEventId`），按声部独立配对（支持单事件先闭后开链式衔接，且复调 `v1` / `v2` 各自保留不折叠）并对音频时间轴零影响；未配对 `\bracketEnd` 报 `IR_ORPHAN_BRACKET_END`、嵌套 `\bracket` 报 `IR_NESTED_BRACKET`、声部末未闭合报 `IR_UNCLOSED_BRACKET`、置于 `\grace`/`\acciaccatura` 内报 `IR_UNSUPPORTED_GRACE_MARK` 告警并忽略。
   - 同一事件上出现种类或显式方向冲突的奏法/力度分别触发警告 `IR_CONFLICTING_ARTICULATION` / `IR_CONFLICTING_DYNAMIC`；倚音内部奏法/力度触发 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
   - 复调 `<< v1 \\ v2 >>` 合并时：
     - 同一谱表、同一拍位若跨 `v1`/`v2` 同时存在力度记号，统一折叠至 `v1`（若种类或显式方向冲突发出警告 `IR_CONFLICTING_DYNAMIC`，若 `v1` 为 `'auto'` 则采用 `v2` 的显式方向）。
     - 同一谱表、同一有理拍位至多保留 1 个 `chordSymbol`：若 `v1` 与 `v2` 均携带且 `raw` 相同则合并保留至 `v1`；若 `raw` 不同则发出警告 `IR_CONFLICTING_CHORD_SYMBOL` 并保留 `v1`；若仅 `v2` 携带则归入谱表上方单行和弦层渲染。
 - **可测不变量（Invariants）**：
-  - 同一谱表同一有理拍位至多保留一个 `DynamicIR` 与至多一个 `LeadSheetChordIR`；`SpacerEventIR` 恒不含 `articulations` 或 `chordSymbol` 字段。
+  - 同一谱表同一有理拍位至多保留一个 `DynamicIR` 与至多一个 `LeadSheetChordIR`；`SpacerEventIR` 恒不含 `articulations` 或 `chordSymbol` 字段；`StaffIR.analysisBrackets` 中任意方括号均存在有效闭合并与所属 `voiceId` 一一对应。
 
 ### 黄金测试乐句（Golden Test Snippets）
 ```lilypond

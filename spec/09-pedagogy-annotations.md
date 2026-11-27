@@ -267,3 +267,61 @@ c''4\ch "Cm7"_"ii^7"( bes'8 a'8) g'4\ch "F7b9"_"V^7" ges'4 |
 f'4\ch "F#dim7"_"viio7"( fis'8 a'8) c''4( d''4) |
 bes'2\ch "Bb6"_"I"( a'8 g'8 f'4) |.
 ```
+
+---
+
+## 5. 水平曲式与动机分析方括号（Horizontal Analysis Brackets）
+
+### `BRK-01` 水平曲式与动机分析方括号（Horizontal Analysis Brackets: `\bracket` / `_\bracket` ... `\bracketEnd`）`[STANDARD]` / `[VERIFY-BOOK]`
+- **出处**：[smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`engravingDefaults.thinBarlineThickness = 0.16 sp` `[VERIFIED-SMUFL]`）、Gould *Behind Bars* 与曲式/动机分析记谱通则（`[STANDARD]` / `[VERIFY-BOOK]`）。
+- **DSL 文法与标签校验（`DSL-01` / `DSL-02`）**：
+  - `NoteEvent` 与 `ChordEvent` 后置支持 `[ "^" | "_" ] "\bracket" QuotedLabel`（`^\bracket "..."` 与裸 `\bracket "..."` 默认 `placement: 'above'`，`_\bracket "..."` 为 `placement: 'below'`；`-\bracket` 与 `-\bracketEnd` 触发 `PARSE_INVALID_BRACKET_PLACEMENT`）及 `"\bracketEnd"`（禁止添加 `^` / `_` / `-` 方向前缀，否则触发 `PARSE_INVALID_BRACKET_PLACEMENT`）。
+  - **标签规则**：须先校验原始未裁剪字符串不含任何控制字符（`U+0000..U+001F`、`U+007F..U+009F`），再对 `QuotedLabel` 去除首尾空白按 Unicode 码点计数须满足 **`1 <= codePoints <= 24`**；缺失参数、非字符串、未闭合字面量、空串、超过 `24` 码点或含控制字符均触发错误 `PARSE_INVALID_BRACKET`。
+  - **宿主与孤立错误**：置于 `rest` / `spacer` 触发 `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX`；语句级孤立 `\bracket` / `\bracketEnd` 触发 `PARSE_ORPHAN_POSTFIX`。
+- **Music IR 配对语义与音频中立性（`IR-06`）**：
+  - 每个合法闭合方括号记录至 `StaffIR.analysisBrackets?: readonly AnalysisBracketIR[]`，按**单声部单未闭合状态机（Per-Voice Single-Open Pairing）**结算：
+    - 同一事件允许同时携带 `\bracketEnd` 与 `\bracket "..."`：**先闭合前一方括号，再开启新方括号**（Close + Open Chaining，如 `a'4\bracketEnd\bracket "b"`）；
+    - 复调 `<< { ... } \\ { ... } >>` 中 **`v1` 延续跨多声部块边界的开启状态**（允许单声部开启而在 `<< v1 \\ ... >>` 闭合，或反之；内部嵌套仍报 `IR_NESTED_BRACKET`），`v2` 在块内独立配对并完整保留，双方均不折叠、不覆盖；
+    - 诊断码：未配对闭合 `\bracketEnd` 报 `IR_ORPHAN_BRACKET_END`；已有未闭合方括号时再次开启 `\bracket` 报 `IR_NESTED_BRACKET`；声部/谱表末尾仍有未闭合方括号报 `IR_UNCLOSED_BRACKET`；置于 `\grace` / `\acciaccatura` 内部报 `IR_UNSUPPORTED_GRACE_MARK` 告警并忽略。
+  - **音频中立性**：`buildPlaybackTimeline` 与 `NotulaPlayer` 完全忽略 `analysisBrackets`（增删 `\bracket` / `\bracketEnd` 对音频时间轴与发音事件深度相等）。
+- **DP 断行前可用宽度预留（Pre-Break Usable Width Reservation）**：
+  - 标签字号固定 **`labelFontSizeSp = 1.0 sp`** `[VERIFY-BOOK]`（使用 `estimateTextWidthSp(label, 1.0, ...)` 计算标签估算宽度 `labelWidth`）。
+  - 在 `solveSystemMeasures` 及 DP 断行前，为分析方括号在所属小节/跨小节跨度内预留最小可用横轨宽度：
+    - 起始系统片段（含单系统完整方括号）：至少预留 **`max(1.2, labelWidth + 0.60) sp`** `[VERIFY-BOOK]`；
+    - 跨系统续行片段（Continuation fragments）：至少预留 **`1.2 sp`** `[VERIFY-BOOK]`。
+- **纯 `sp` 几何锚定、接缝内缩、端钩与系统级大谱表清障**：
+  - **碰撞后符头墨迹锚定**：在二度错位与复调避让（`resolveVoicePairCollision`）之后，以起始事件符头墨迹左缘与结束事件符头墨迹右缘作为真端点锚点。
+  - **跨系统切片、接缝内缩与端钩（`0.65 sp`）**：
+    - 线宽采用 `metrics.engravingDefaults.thinBarlineThickness`（**`0.16 sp`** `[VERIFIED-SMUFL]`），全部横轨与端钩均输出 `LineShape`（`role: 'analysisBracket'`）。
+    - 仅在方括号的**真实起点与真实终点**绘制向内垂直折钩，钩长 **`hookLength = 0.65 sp`** `[VERIFY-BOOK]`（`above` 向下、`below` 向上）；跨系统断行接缝处**不画钩**（中段续行片段恰有 **`0` 条端钩**），且接缝端点相对于小节线/前导可用边界内缩 **`seamInset = 0.20 sp + t / 2`** `[VERIFY-BOOK]`（Bravura 下 `0.20 + 0.08 = 0.28 sp`）。
+  - **系统级大谱表全障碍清障（`0.40 sp`）**：
+    - 在系统内全部分谱局部图元及系统级元素（符干、符杠、延音线、圆滑线、奏法/装饰音/力度/渐变线、指法/罗马数字/音级/和弦标记、踏板 `Ped.`/`*`、速度 `\tempo`、一二房 `\volta` 与大谱表贯通小节线 `connected barlines` 等）安置完成之后执行；
+    - 收集同系统内与当前片段水平重叠的全部障碍包围盒（含先前已放置的分析方括号），向外推离至满足 **`obstacleClearance = 0.40 sp`** `[VERIFY-BOOK]` 最小净空。
+  - **单次居中标签放置与包络更新**：
+    - 标签仅绘制在**第一段（起始片段）**横轨外侧水平中心处，生成 `TextBox`（`role: 'analysisBracketLabel'`、`fontSizeSp = 1.0 sp`、`align: 'center'`）；
+    - 标签墨迹与横轨之间保持 **`railToLabelGap = 0.25 sp`** `[VERIFY-BOOK]` 净空；
+    - 所有 `analysisBracket` 线段与 `analysisBracketLabel` 文本均并入系统与全局图元边界，更新系统 `minY` / `maxY` 与 `LayoutTree` 总包络。
+- **可测不变量（Invariants）**：
+  - 所有方括号线条满足 `LineShape.role === 'analysisBracket'` 且 `thickness === 0.16`；每个有效闭合方括号至多产生 `1` 个 `TextBox`（`role === 'analysisBracketLabel'`、`fontSizeSp === 1.0`），按精确轨中点 `(railX0 + railX1) / 2` 对齐并夹紧在首系统可用区间 `[minUsableX + labelW/2, maxUsableX - labelW/2]` 内，轨-标净距 `>= 0.25 - 1e-6 sp`。
+  - 未断行方括号恰有 `2` 条 `0.65 sp` 垂直端钩并始终锚定在真实起止符头范围（仅当自身不足 `minFragmentWidthSp = 1.2 sp` 时对称扩展至 `1.2 sp`，不因长标签将端钩拖离所标音符）；跨系统方括号仅首段左端与末段右端各具 `1` 条端钩（中段续行 `0` 条端钩），接缝内缩严格等于 `0.20 + t / 2`（`0.28 sp`）。
+  - 任意方括号图元与同系统横向重叠障碍（圆滑线、踏板、罗马数字、速度、一二房、贯通小节线及前序方括号等）保持 `>= 0.40 - 1e-6 sp` 净空；起始系统可用宽度与长标签夹紧保证不越界裁切（`maxUsableX - minUsableX >= max(1.2, labelWidth + 0.60)` 预留），各片段轨跨度 `>= 1.2 - 1e-6 sp`；所有图元边界完全反映在系统 `minY` / `maxY` 与 `LayoutTree.minY` / `maxY` 中。
+  - `standalone: true` SVG 与 HAST 输出均包含 `notula-analysisBracket` 与 `notula-analysisBracketLabel` class；增删 `\bracket` / `\bracketEnd` 后 `buildPlaybackTimeline` 输出深度相等。
+- **黄金测试乐句（Golden Test Snippet）**：
+```lilypond
+% 大谱表 + 显式折行 + 倚音 + 语义高亮 + 踏板 + 罗马数字混合分析方括号
+\grandStaff {
+  \staff {
+    \clef treble \key c \major \time 4/4
+    \grace { d''16 } c''8[@primary(\bracket "Motiv a" b'8 a'8 g'8]) e''4~ e''4 |
+    d''4( c''4 b'2) | \break
+    a'4( c''4)\bracketEnd b'4 c''4 |.
+  }
+  \staff {
+    \clef bass \key c \major \time 4/4
+    <c, g, e>2\sustainOn_"I" <f, c f>2\sustainOff_"IV" |
+    <d, a, f>2\sustainOn_"ii"_\bracket "HC" <g, d f>2\sustainOff_"V^7"\bracketEnd |
+    <f, c f>2_"IV" <g, d f>4\sustainOn_"V^7"_\bracket "PAC"
+    <c, g, e>4\sustainOff_"I"\bracketEnd |.
+  }
+}
+```

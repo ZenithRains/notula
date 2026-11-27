@@ -71,7 +71,8 @@ export interface LineShape {
     | 'microLine'
     | 'hairpin'
     | 'voltaBracket'
-    | 'ottavaBracket';
+    | 'ottavaBracket'
+    | 'analysisBracket';
   readonly dashArray?: readonly [number, number]; // sp
   readonly color?: string;
   readonly highlightTag?: string;
@@ -122,7 +123,8 @@ export interface TextBox {
     | 'tempoText'
     | 'microText'
     | 'voltaLabel'
-    | 'chordSymbol';
+    | 'chordSymbol'
+    | 'analysisBracketLabel';
   readonly italic?: boolean;
   readonly bold?: boolean;
   readonly color?: string;

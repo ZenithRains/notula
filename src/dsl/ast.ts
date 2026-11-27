@@ -104,6 +104,18 @@ export interface LeadSheetChordAst {
   readonly span: Span;
 }
 
+export type BracketMarkAst =
+  | {
+      readonly kind: 'start';
+      readonly placement: 'above' | 'below';
+      readonly label: string;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'end';
+      readonly span: Span;
+    };
+
 export interface ParsedLeadSheetChord {
   readonly root: string;
   readonly rootAccidental?: string;
@@ -225,6 +237,7 @@ export type AstStatement =
       readonly arpeggios?: readonly ArpeggioAst[];
       readonly breathMarks?: readonly BreathMarkAst[];
       readonly tremolos?: readonly TremoloAst[];
+      readonly bracketMarks?: readonly BracketMarkAst[];
       readonly span: Span;
     }
   | {
@@ -271,6 +284,7 @@ export type AstStatement =
       readonly arpeggios?: readonly ArpeggioAst[];
       readonly breathMarks?: readonly BreathMarkAst[];
       readonly tremolos?: readonly TremoloAst[];
+      readonly bracketMarks?: readonly BracketMarkAst[];
       readonly span: Span;
     }
   | {

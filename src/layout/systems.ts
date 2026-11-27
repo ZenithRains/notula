@@ -35,12 +35,14 @@ import type {
 } from '../ir/types.js';
 import { BRAVURA_METRICS, type SmuflGlyphName, type SmuflMetrics } from '../metrics/bravura-metrics.js';
 import {
+  BRACKET_CONSTANTS,
   buildChordSymbolLocalSpec,
   buildTempoMarkLocalItems,
   collectObstacleBoxes,
   estimateTextWidthSp,
   getItemBBox,
   layoutFingerings,
+  layoutSystemAnalysisBrackets,
   layoutTempoMarks,
   layoutTextAnnotations,
   makeTextBox,
@@ -48,6 +50,7 @@ import {
   PEDAGOGY_CONSTANTS,
   resolveHighlightColor,
   TEMPO_CONSTANTS,
+  type SystemBracketInput,
   type TempoAnchorInput,
   type TempoLocalSpec,
 } from './annotations.js';
@@ -566,6 +569,7 @@ interface SolvedSystemGeometry {
   readonly placedDynamics: readonly PlacedDynamicAnchor[];
   readonly sliceXByEventId: ReadonlyMap<string, number>;
   readonly anchorXByEventId: ReadonlyMap<string, number>;
+  readonly headBoundsByEventId: ReadonlyMap<string, { readonly minX: number; readonly maxX: number }>;
   readonly measureSlicesX: ReadonlyMap<number, ReadonlyArray<{ readonly time: Rational; readonly x: number }>>;
   readonly barlines: SolvedBarline[];
   readonly staffRightX: number;
@@ -787,6 +791,7 @@ function solveSystemMeasures(
   preparedStaves: readonly PreparedStaff[],
   incomingByStaffMeasure: readonly CrossMeasureIncomingInfo[][],
   hairpinIndexByStaff: readonly StaffHairpinIndex[],
+  bracketSpansById: ReadonlyMap<string, { readonly startMeasure: number; readonly endMeasure: number }>,
   temposByMeasure: ReadonlyMap<number, readonly PreparedTempo[]>,
   startM: number,
   endM: number,
@@ -1219,6 +1224,23 @@ function solveSystemMeasures(
                   anchorRel;
                 if (x < reqX) x = reqX;
               }
+              const thinT = metrics.engravingDefaults.thinBarlineThickness;
+              const minUsableX = preRight + BRACKET_CONSTANTS.seamInsetSp + thinT / 2;
+              const brackets = preparedStaves[sl.staffIdx]?.staff.analysisBrackets ?? [];
+              for (const brk of brackets) {
+                if (brk.endEventId !== evId) continue;
+                const spInfo = bracketSpansById.get(brk.id);
+                if (!spInfo || spInfo.startMeasure >= startM) continue;
+                let maxHeadRightRel = -Infinity;
+                for (const h of sl.col.heads) {
+                  maxHeadRightRel = Math.max(maxHeadRightRel, h.glyph.bbox.maxX);
+                }
+                if (Number.isFinite(maxHeadRightRel)) {
+                  const reqX =
+                    minUsableX + BRACKET_CONSTANTS.minFragmentWidthSp - maxHeadRightRel;
+                  if (x < reqX) x = reqX;
+                }
+              }
             }
           }
         } else {
@@ -1494,6 +1516,31 @@ function solveSystemMeasures(
       cursorX = Math.max(cursorX, lastTempoRightX + preBarlineGap);
     }
 
+    if (mIdx === endM) {
+      const thinT = metrics.engravingDefaults.thinBarlineThickness;
+      const seamPad = BRACKET_CONSTANTS.seamInsetSp + thinT / 2;
+      for (let sIdx = 0; sIdx < staffCount; sIdx++) {
+        const brackets = preparedStaves[sIdx]!.staff.analysisBrackets;
+        if (!brackets || brackets.length === 0) continue;
+        const minUsableX =
+          Math.max(staffStartX, preambleInkRightByStaff[sIdx] ?? staffStartX) + seamPad;
+        for (const brk of brackets) {
+          const spInfo = bracketSpansById.get(brk.id);
+          if (!spInfo || spInfo.endMeasure < startM || spInfo.startMeasure > endM) continue;
+          const isStartSys = spInfo.startMeasure >= startM && spInfo.startMeasure <= endM;
+          const reqW = isStartSys
+            ? Math.max(
+                BRACKET_CONSTANTS.minFragmentWidthSp,
+                estimateTextWidthSp(brk.label, BRACKET_CONSTANTS.labelFontSizeSp) +
+                  BRACKET_CONSTANTS.labelPadSp
+              )
+            : BRACKET_CONSTANTS.minFragmentWidthSp;
+          const reqCloseBarX = minUsableX + reqW + seamPad;
+          if (cursorX < reqCloseBarX) cursorX = reqCloseBarX;
+        }
+      }
+    }
+
     const isScoreLast = mIdx === totalMeasureCount - 1;
     const suppressBar =
       options.suppressFinalImplicitBarline && isScoreLast && effectiveClosingBarline === '|';
@@ -1736,6 +1783,13 @@ function solveSystemMeasures(
     placedDynamics,
     sliceXByEventId,
     anchorXByEventId,
+    headBoundsByEventId: (() => {
+      const m = new Map<string, { readonly minX: number; readonly maxX: number }>();
+      for (const pc of placedColumns) {
+        m.set(pc.col.event.id, colHeadBoundsX(pc, metrics));
+      }
+      return m;
+    })(),
     measureSlicesX,
     barlines,
     staffRightX,
@@ -2144,6 +2198,25 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
   const preparedStaves = buildPreparedStaves(ir, metrics, options.palette);
   const incomingByStaffMeasure = precomputeCrossMeasureIncoming(ir, preparedStaves);
   const hairpinIndexByStaff = preindexHairpins(ir, preparedStaves, metrics);
+  const bracketSpansById = new Map<string, { readonly startMeasure: number; readonly endMeasure: number }>();
+  for (let sIdx = 0; sIdx < ir.staves.length; sIdx++) {
+    const brackets = ir.staves[sIdx]!.analysisBrackets;
+    if (!brackets || brackets.length === 0) continue;
+    const evMeasure = new Map<string, number>();
+    for (const m of ir.staves[sIdx]!.measures) {
+      for (const ev of m.events) evMeasure.set(ev.id, m.index);
+    }
+    for (const brk of brackets) {
+      const mA = evMeasure.get(brk.startEventId);
+      const mB = evMeasure.get(brk.endEventId);
+      if (mA !== undefined && mB !== undefined) {
+        bracketSpansById.set(brk.id, {
+          startMeasure: Math.min(mA, mB),
+          endMeasure: Math.max(mA, mB),
+        });
+      }
+    }
+  }
   const totalMeasures = preparedStaves[0]!.measures.length;
 
   const preparedTempos: PreparedTempo[] = [];
@@ -2169,6 +2242,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       preparedStaves,
       incomingByStaffMeasure,
       hairpinIndexByStaff,
+      bracketSpansById,
       temposByMeasure,
       startM,
       endM,
@@ -2746,6 +2820,52 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
           sysItemsLocal.push(...built.shapes, ...built.dots);
         }
       }
+    }
+
+    // BRK-01: Post-system Grand Staff analysis brackets above/below entire system
+    const sysBrackets: SystemBracketInput[] = [];
+    for (let sIdx = 0; sIdx < staffCount; sIdx++) {
+      for (const brk of ir.staves[sIdx]!.analysisBrackets ?? []) {
+        const startLoc = eventSystemLookup.get(brk.startEventId);
+        const endLoc = eventSystemLookup.get(brk.endEventId);
+        if (!startLoc || !endLoc) continue;
+        const sysA = startLoc.systemIdx;
+        const sysB = endLoc.systemIdx;
+        if (sysIdx < sysA || sysIdx > sysB) continue;
+        const startBounds = solvedSystems[sysA]!.headBoundsByEventId.get(brk.startEventId);
+        const endBounds = solvedSystems[sysB]!.headBoundsByEventId.get(brk.endEventId);
+        if (!startBounds || !endBounds) continue;
+        sysBrackets.push({
+          bracket: brk,
+          staffIdx: sIdx,
+          startSystemIdx: sysA,
+          endSystemIdx: sysB,
+          startMinX: startBounds.minX,
+          endMaxX: endBounds.maxX,
+        });
+      }
+    }
+    if (sysBrackets.length > 0) {
+      const lastSysBar = sys.barlines[sys.barlines.length - 1];
+      const sysClosingBarLeftInkX =
+        lastSysBar && !lastSysBar.suppress
+          ? barlineLeftInkX(lastSysBar.kind, lastSysBar.leftX, metrics)
+          : sys.staffRightX;
+      const topStaffTopInkY = localStaffOffsets[0]! + 2.0 + staffThickness / 2;
+      const botStaffBotInkY = localStaffOffsets[staffCount - 1]! - 2.0 - staffThickness / 2;
+      sysItemsLocal.push(
+        ...layoutSystemAnalysisBrackets(
+          sysBrackets,
+          sysIdx,
+          staffStartX,
+          sys.preambleInkRightByStaff,
+          sysClosingBarLeftInkX,
+          topStaffTopInkY,
+          botStaffBotInkY,
+          sysItemsLocal,
+          metrics
+        )
+      );
     }
 
     const sysEnvLocal = measureItemsExtent(sysItemsLocal, staffThickness, sys.finalWidth);

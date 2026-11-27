@@ -39,6 +39,7 @@ import {
   type TremoloDiv,
 } from '../dsl/ast.js';
 import type {
+  AnalysisBracketIR,
   ArticulationIR,
   ArticulationKind,
   BeamGroupIR,
@@ -1177,6 +1178,7 @@ interface IdCounters {
   tuplet: number;
   tempo: number;
   ottava: number;
+  bracket: number;
   readonly pitchMeta: WeakMap<PitchIR, PitchAccMeta>;
 }
 
@@ -1219,6 +1221,13 @@ interface StreamContextConfig {
   readonly startRelativeStack: readonly number[];
   readonly startHighlightStack: readonly string[];
   readonly startOttavaShift?: OttavaShift;
+  readonly startOpenBracket?: {
+    readonly placement: 'above' | 'below';
+    readonly label: string;
+    readonly startEventId: string;
+    readonly span: Span;
+  } | null;
+  readonly suppressUnclosedBracketWarning?: boolean;
   readonly counters: IdCounters;
   readonly staffBudget: StaffBudget;
   readonly allowEmptyMeasureFallback: boolean;
@@ -1234,6 +1243,7 @@ interface VoiceStreamResult {
   readonly tempos: TempoMarkIR[];
   readonly rawVoltas: RawVoltaMarker[];
   readonly ottavas: OttavaSpanIR[];
+  readonly analysisBrackets: AnalysisBracketIR[];
   readonly sigChangeMeasures: ReadonlySet<number>;
   readonly hasInvalidRepeat: boolean;
   readonly diagnostics: Diagnostic[];
@@ -1253,6 +1263,12 @@ interface VoiceStreamResult {
   readonly endDots: 0 | 1 | 2;
   readonly endExplicitTimeSeen: boolean;
   readonly endCadenzaActive: boolean;
+  readonly endOpenBracket: {
+    readonly placement: 'above' | 'below';
+    readonly label: string;
+    readonly startEventId: string;
+    readonly span: Span;
+  } | null;
   readonly cadenzaEventIds: ReadonlySet<string>;
 }
 
@@ -1273,11 +1289,19 @@ function analyzeVoiceStream(
   const tempos: TempoMarkIR[] = [];
   const rawVoltas: RawVoltaMarker[] = [];
   const ottavas: OttavaSpanIR[] = [];
+  const analysisBrackets: AnalysisBracketIR[] = [];
   const sigChangeMeasures = new Set<number>();
   let hasInvalidRepeat = false;
   const seenTempoKeys = new Set<string>();
   let hairpinSourceCounter = 0;
   let pedalSourceCounter = 0;
+  interface OpenBracketState {
+    readonly placement: 'above' | 'below';
+    readonly label: string;
+    readonly startEventId: string;
+    readonly span: Span;
+  }
+  let openBracket: OpenBracketState | null = cfg.startOpenBracket ?? null;
   let currentOttava: OttavaShift = cfg.startOttavaShift ?? 0;
   let openOttava: {
     shift: -1 | 1;
@@ -1796,6 +1820,7 @@ function analyzeVoiceStream(
             st.breathMarks,
             st.tremolos,
             st.scaleDegrees,
+            st.bracketMarks,
           ].some((a) => a && a.length > 0) ||
           st.chordSymbol !== undefined ||
           (st.kind === 'chord' && st.pitches.some((p) => p.tie))
@@ -1960,6 +1985,8 @@ function analyzeVoiceStream(
       startShowKey: showKey,
       startShowTime: showTime,
       startBarPos: prefixBeatPos,
+      startOpenBracket: openBracket,
+      suppressUnclosedBracketWarning: true,
     });
 
     const hasVoice1Auth =
@@ -1999,6 +2026,7 @@ function analyzeVoiceStream(
 
     if (prefixEvents.length === 0 && sub1.measures.length === 0 && sub2.measures.length === 0) {
       diagnostics.push(...sub1.diagnostics, ...sub2.diagnostics);
+      openBracket = sub1.endOpenBracket;
       const auth = hasVoice1Auth ? sub1 : sub2;
       if (branches.length === 2 && sub1.endShowTime && sub2.endShowTime) {
         warnIfTimeMismatch(sub2.endTime, sub1.endTime);
@@ -2035,6 +2063,7 @@ function analyzeVoiceStream(
     }
 
     pendingPartial = null;
+    openBracket = sub1.endOpenBracket;
     for (const sub of [sub1, sub2]) {
       diagnostics.push(...sub.diagnostics);
       ties.push(...sub.ties);
@@ -2042,6 +2071,7 @@ function analyzeVoiceStream(
       tuplets.push(...sub.tuplets);
       rawHairpins.push(...sub.rawHairpins);
       rawPedals.push(...sub.rawPedals);
+      analysisBrackets.push(...sub.analysisBrackets);
       if (sub.hasInvalidRepeat) hasInvalidRepeat = true;
       for (const m of sub.sigChangeMeasures) sigChangeMeasures.add(m);
     }
@@ -2822,6 +2852,36 @@ function analyzeVoiceStream(
           events.push(ev);
           if (!cfg.inPolyphony) touchOttava(currentMeasureGlobalIndex(), evId);
           recordEventSpans(evId, stmt);
+          if (stmt.bracketMarks) {
+            for (const bm of stmt.bracketMarks) {
+              if (bm.kind === 'end') {
+                if (!openBracket) {
+                  warn('IR_ORPHAN_BRACKET_END', 'Unmatched \\bracketEnd ignored', bm.span);
+                } else {
+                  analysisBrackets.push({
+                    id: `brk_${++cfg.counters.bracket}`,
+                    voiceId: cfg.voiceId,
+                    placement: openBracket.placement,
+                    label: openBracket.label,
+                    startEventId: openBracket.startEventId,
+                    endEventId: evId,
+                  });
+                  openBracket = null;
+                }
+              } else {
+                if (openBracket) {
+                  warn('IR_NESTED_BRACKET', 'Nested \\bracket ignored', bm.span);
+                } else {
+                  openBracket = {
+                    placement: bm.placement,
+                    label: bm.label,
+                    startEventId: evId,
+                    span: bm.span,
+                  };
+                }
+              }
+            }
+          }
           lastNoteEventId = evId;
           if (cadenzaActive) cadenzaEventIds.add(evId);
 
@@ -2989,6 +3049,10 @@ function analyzeVoiceStream(
       slurs.push({ fromEventId: activeSlurStartId, toEventId: lastNoteEventId });
     }
   }
+  const unclosedBracket = openBracket as OpenBracketState | null;
+  if (unclosedBracket && !cfg.suppressUnclosedBracketWarning) {
+    warn('IR_UNCLOSED_BRACKET', 'Unclosed \\bracket ignored', unclosedBracket.span);
+  }
 
   if (pendingAutoClose || events.length > 0) {
     resolvePendingPartial();
@@ -3045,6 +3109,7 @@ function analyzeVoiceStream(
     tempos,
     rawVoltas,
     ottavas,
+    analysisBrackets,
     sigChangeMeasures,
     hasInvalidRepeat,
     diagnostics,
@@ -3064,6 +3129,7 @@ function analyzeVoiceStream(
     endDots: currentDots,
     endExplicitTimeSeen: explicitTimeSeen,
     endCadenzaActive: cadenzaActive,
+    endOpenBracket: openBracket,
     cadenzaEventIds,
   };
 }
@@ -3078,6 +3144,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     tuplet: 0,
     tempo: 0,
     ottava: 0,
+    bracket: 0,
     pitchMeta: new WeakMap(),
   };
 
@@ -3146,6 +3213,7 @@ export function analyze(ast: AstDocument): ScoreIR {
         slurs: res.slurs,
         tuplets: res.tuplets,
         ...(res.ottavas.length > 0 ? { ottavas: res.ottavas } : {}),
+        ...(res.analysisBrackets.length > 0 ? { analysisBrackets: res.analysisBrackets } : {}),
       } satisfies StaffIR,
       res,
     };
@@ -3276,10 +3344,22 @@ export function analyze(ast: AstDocument): ScoreIR {
       diagnostics,
       pedalCounter
     );
+    let analysisBrackets = s.analysisBrackets;
+    if (analysisBrackets && analysisBrackets.length > 0) {
+      const survivingIds = new Set<string>();
+      for (const m of s.measures) {
+        for (const ev of m.events) survivingIds.add(ev.id);
+      }
+      const filtered = analysisBrackets.filter(
+        (b) => survivingIds.has(b.startEventId) && survivingIds.has(b.endEventId)
+      );
+      analysisBrackets = filtered.length > 0 ? filtered : undefined;
+    }
     return {
       ...s,
       ...(resolvedHairpins.length > 0 ? { hairpins: resolvedHairpins } : {}),
       ...(resolvedPedals.length > 0 ? { pedals: resolvedPedals } : {}),
+      ...(analysisBrackets ? { analysisBrackets } : {}),
     };
   });
 
