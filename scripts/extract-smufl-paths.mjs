@@ -36,15 +36,174 @@ export const BRAVURA_GLYPH_PATHS: GlyphPathMap = ${JSON.stringify(payload, null,
 `;
 }
 
+function joinPathArgs(strs) {
+  return strs.reduce((acc, s, idx) => acc + (idx === 0 || s.startsWith('-') ? '' : ' ') + s, '');
+}
+
+function fmtTenths(t) {
+  return t === 0 ? '0' : String(t / 10);
+}
+
 function compactSvgPathData(d) {
+  const toks = d.match(/[MLCQZ]|-?\d+(?:\.\d+)?/g) ?? [];
+  let i = 0;
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let cmd = '';
   let prev = '';
-  return d.replace(/([MLCQZ])([^MLCQZ]*)/g, (_, cmd, args) => {
-    if (cmd === prev && (cmd === 'C' || cmd === 'L')) {
-      return (args.startsWith('-') ? '' : ' ') + args;
+  let out = '';
+
+  const nextT = () => Math.round(Number(toks[i++]) * 10);
+  const emit = (c, args) => {
+    const body = joinPathArgs(args);
+    out += prev === c ? (body.startsWith('-') ? body : ` ${body}`) : c + body;
+    prev = c;
+  };
+
+  while (i < toks.length) {
+    if (/^[MLCQZ]$/.test(toks[i])) cmd = toks[i++];
+    if (cmd === 'Z') {
+      out += 'Z';
+      cx = sx;
+      cy = sy;
+      prev = 'Z';
+    } else if (cmd === 'M') {
+      const x = nextT();
+      const y = nextT();
+      if (prev === '') {
+        out += `M${joinPathArgs([fmtTenths(x), fmtTenths(y)])}`;
+        prev = 'M';
+      } else {
+        out += `m${joinPathArgs([fmtTenths(x - cx), fmtTenths(y - cy)])}`;
+        prev = 'm';
+      }
+      cx = sx = x;
+      cy = sy = y;
+      cmd = 'L';
+    } else if (cmd === 'L') {
+      const x = nextT();
+      const y = nextT();
+      const dx = x - cx;
+      const dy = y - cy;
+      if (dy === 0) emit('h', [fmtTenths(dx)]);
+      else if (dx === 0) emit('v', [fmtTenths(dy)]);
+      else emit('l', [fmtTenths(dx), fmtTenths(dy)]);
+      cx = x;
+      cy = y;
+    } else if (cmd === 'C') {
+      const x1 = nextT();
+      const y1 = nextT();
+      const x2 = nextT();
+      const y2 = nextT();
+      const x = nextT();
+      const y = nextT();
+      emit('c', [
+        fmtTenths(x1 - cx),
+        fmtTenths(y1 - cy),
+        fmtTenths(x2 - cx),
+        fmtTenths(y2 - cy),
+        fmtTenths(x - cx),
+        fmtTenths(y - cy),
+      ]);
+      cx = x;
+      cy = y;
+    } else if (cmd === 'Q') {
+      const x1 = nextT();
+      const y1 = nextT();
+      const x = nextT();
+      const y = nextT();
+      emit('q', [fmtTenths(x1 - cx), fmtTenths(y1 - cy), fmtTenths(x - cx), fmtTenths(y - cy)]);
+      cx = x;
+      cy = y;
     }
-    prev = cmd;
-    return cmd + args;
-  });
+  }
+  return out;
+}
+
+function normalizeAbsTenths(pathStr) {
+  const toks = pathStr.match(/[MLHVCQZmlhvcqz]|-?\d+(?:\.\d+)?/g) ?? [];
+  const segs = [];
+  let i = 0;
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let cmd = '';
+  const nextT = () => Math.round(Number(toks[i++]) * 10);
+
+  while (i < toks.length) {
+    if (/^[MLHVCQZmlhvcqz]$/.test(toks[i])) cmd = toks[i++];
+    const rel = cmd >= 'a' && cmd <= 'z';
+    const uc = cmd.toUpperCase();
+    if (uc === 'Z') {
+      segs.push(['Z']);
+      cx = sx;
+      cy = sy;
+      continue;
+    }
+    if (uc === 'M') {
+      const nx = (rel ? cx : 0) + nextT();
+      const ny = (rel ? cy : 0) + nextT();
+      segs.push(['M', nx, ny]);
+      cx = sx = nx;
+      cy = sy = ny;
+      cmd = rel ? 'l' : 'L';
+    } else if (uc === 'L') {
+      const nx = (rel ? cx : 0) + nextT();
+      const ny = (rel ? cy : 0) + nextT();
+      segs.push(['L', nx, ny]);
+      cx = nx;
+      cy = ny;
+    } else if (uc === 'H') {
+      const nx = (rel ? cx : 0) + nextT();
+      segs.push(['L', nx, cy]);
+      cx = nx;
+    } else if (uc === 'V') {
+      const ny = (rel ? cy : 0) + nextT();
+      segs.push(['L', cx, ny]);
+      cy = ny;
+    } else if (uc === 'C') {
+      const bx = rel ? cx : 0;
+      const by = rel ? cy : 0;
+      const x1 = bx + nextT();
+      const y1 = by + nextT();
+      const x2 = bx + nextT();
+      const y2 = by + nextT();
+      const nx = bx + nextT();
+      const ny = by + nextT();
+      segs.push(['C', x1, y1, x2, y2, nx, ny]);
+      cx = nx;
+      cy = ny;
+    } else if (uc === 'Q') {
+      const bx = rel ? cx : 0;
+      const by = rel ? cy : 0;
+      const x1 = bx + nextT();
+      const y1 = by + nextT();
+      const nx = bx + nextT();
+      const ny = by + nextT();
+      segs.push(['Q', x1, y1, nx, ny]);
+      cx = nx;
+      cy = ny;
+    }
+  }
+  return segs;
+}
+
+function verifyPathEquivalence(name, origAbs, compactedRel) {
+  const a = normalizeAbsTenths(origAbs);
+  const b = normalizeAbsTenths(compactedRel);
+  if (a.length !== b.length) {
+    throw new Error(`Path parity segment count mismatch for ${name}: ${a.length} !== ${b.length}`);
+  }
+  for (let i = 0; i < a.length; i++) {
+    const sa = a[i];
+    const sb = b[i];
+    if (sa.length !== sb.length || sa.some((v, j) => v !== sb[j])) {
+      throw new Error(`Path parity mismatch for ${name} seg #${i}: ${JSON.stringify(sa)} !== ${JSON.stringify(sb)}`);
+    }
+  }
 }
 
 async function main() {
@@ -92,7 +251,9 @@ async function main() {
       );
     }
 
-    paths[name] = compactSvgPathData(d);
+    const compacted = compactSvgPathData(d);
+    verifyPathEquivalence(name, d, compacted);
+    paths[name] = compacted;
   }
 
   const outPath = resolve(ROOT, 'src/metrics/bravura-glyph-paths.ts');

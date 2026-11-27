@@ -133,4 +133,52 @@ describe('Tuplets, Cadenza, Grace Notes, Repeat Barlines, Relative, and !/? (spe
     expect(fis2.notes[0]!.displayedAccidental).toBe(1);
     expect(fis2.notes[0]!.cautionary).toBe(true);
   });
+
+  it('renders singleton tuplet fragments across explicit \\break and auto-wrapped systems without overlapping hooks', () => {
+    for (const opts of [
+      {},
+      { maxWidth: 16 },
+    ] as const) {
+      const src =
+        Object.keys(opts).length === 0
+          ? '\\time 3/16 \\tuplet 2/3 { c8 | \\break d8 } |.'
+          : '\\time 3/16 \\tuplet 2/3 { c8 | d8 } |.';
+      const ir = analyze(parse(src));
+      expect(ir.diagnostics).toHaveLength(0);
+      const tree = layoutScore(ir, { metrics: BRAVURA_METRICS, ...opts });
+      const systems = tree.systems!;
+      expect(systems).toHaveLength(2);
+
+      for (const sys of systems) {
+        const digits = tree.items.filter(
+          (i): i is GlyphBox =>
+            i.kind === 'glyph' &&
+            i.role === 'tupletDigit' &&
+            i.bbox.minY >= sys.minY &&
+            i.bbox.maxY <= sys.maxY
+        );
+        const brackets = tree.items.filter(
+          (i): i is LineShape =>
+            i.kind === 'line' &&
+            i.role === 'tupletBracket' &&
+            i.y1 >= sys.minY &&
+            i.y1 <= sys.maxY
+        );
+        // 2:3 numeral uses 3 glyphs ('2', ':', '3') and bracket has 4 line segments (left hook, left arm, right arm, right hook)
+        expect(digits).toHaveLength(3);
+        expect(brackets).toHaveLength(4);
+
+        const leftHookX = Math.min(...brackets.map((b) => Math.min(b.x1, b.x2)));
+        const rightHookX = Math.max(...brackets.map((b) => Math.max(b.x1, b.x2)));
+        const digitsMinX = Math.min(...digits.map((d) => d.bbox.minX));
+        const digitsMaxX = Math.max(...digits.map((d) => d.bbox.maxX));
+        expect(leftHookX).toBeLessThan(digitsMinX - 0.1);
+        expect(rightHookX).toBeGreaterThan(digitsMaxX + 0.1);
+
+        for (const item of [...digits.flatMap((d) => [d.x, d.y]), ...brackets.flatMap((b) => [b.x1, b.y1, b.x2, b.y2])]) {
+          expect(Number.isFinite(item)).toBe(true);
+        }
+      }
+    }
+  });
 });

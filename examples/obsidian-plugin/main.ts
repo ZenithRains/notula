@@ -80,7 +80,7 @@ export default class NotulaObsidianPlugin {
     }
   }
 
-  onload(plugin: ObsidianPluginLike): void {
+  onload(plugin: ObsidianPluginLike = this as unknown as ObsidianPluginLike): void {
     this.ensureHighlightStyle();
     plugin.registerMarkdownCodeBlockProcessor('notula', (source, el, ctx) => {
       const ownerDoc = el.ownerDocument ?? (typeof document !== 'undefined' ? document : null);

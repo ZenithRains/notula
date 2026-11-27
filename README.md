@@ -3,11 +3,11 @@
 **Notula** is a clean-room, MIT-licensed, zero-runtime-dependency **music snippet engraving engine** for the web, Markdown, music theory pedagogy, and AI documentation — inspired by KaTeX.
 
 - **Sync pure-function pipeline**: `DSL -> AST -> Music IR -> sp-unit LayoutTree -> SVG`
-- **3-Tier Embedding**: `Micro-Inline` (`1.2–1.6 em`), `Compact-Inline`, and responsive multi-system `Display Block` (`1–16+` measures)
-- **Pedagogical Highlighting & Analysis**: `\hl <role> { ... }`, partial-chord `@tag`, Roman numerals + figured bass (`_"V^6_5/V"`), fingerings (`-1..5`), and labels
-- **Polyphony & Grand Staff**: Two voices per staff (`<< { ... } \\ { ... } >>`), unison merging, collinear 2nds, SATB / piano Grand Staff with parametric curly brace
-- **Zero-Font Standalone SVG Export**: Embed pre-extracted Bravura 1.482 outlines directly as `<path>` (`standalone: true`) — zero `@font-face` or external CSS needed
-- **Web Audio Playback**: Built-in `NotulaPlayer` synthesizer with repeats, ties, grace notes, and multi-staff polyphony
+- **3-Tier Embedding**: `Micro-Inline` (`1.2–1.6 em`), `Compact-Inline`, and responsive multi-system `Display Block` (`1–16+` measures, `\partial` pickups, `C`/`C|` meters, `\measureRest`, key cancellations, cross-system curves & tuplet continuations)
+- **Expressive & Pedagogical Engraving**: Articulations, steady dynamics (`\ppp`–`\fff` / `\sfz` / `\fp`), cross-system hairpins, tempo marks, tie-aware cautionary accidentals, `\hl <role> { ... }`, Roman numerals + figured bass (`_"V^6_5/V"`), fingerings, and labels
+- **Polyphony & Grand Staff**: Two voices per staff (`<< { ... } \\ { ... } >>`), cross-voice accidental reconciliation, unison merging, collinear 2nds, SATB / piano Grand Staff with parametric curly brace
+- **Zero-Font Standalone SVG Export**: Embed pre-extracted Bravura 1.482 outlines (98 glyphs) directly as `<path>` (`standalone: true`) — zero `@font-face` or external CSS needed
+- **Web Audio Playback**: Built-in `NotulaPlayer` synthesizer with follow-along highlight, repeats, ties, grace notes, discrete tempo clock, continuous hairpin gain contours, and multi-staff polyphony
 
 ---
 
@@ -55,7 +55,7 @@ processor.use(createRehypeNotulaPlugin({ standalone: true }));
 const handle = renderNotulaInElement(document.body, { standalone: true, autoResize: true });
 ```
 
-See [examples/obsidian-plugin/](file:///Users/catoarcus/Scores/examples/obsidian-plugin/README.md) for the Obsidian Markdown block integration.
+See [examples/obsidian-plugin/](examples/obsidian-plugin/README.md) for the Obsidian Markdown block reference adapter.
 
 ## License
 

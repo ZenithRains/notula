@@ -35,6 +35,12 @@
 | **Phase 2** | 教学局部着色高亮、和声/指法/分析标注层、`Micro-Inline` / `Compact-Inline` / `Display Block` 三级嵌入 | 已完成 (`v0.3.0`) |
 | **Phase 3** | 同行双声部（SATB）、钢琴大谱表（参数化花括弧/动态谱距）、单页容器响应式折行（DP 均衡换行） | 已完成 (`v0.4.0`) |
 | **Phase 4** | 零字体独立 SVG `<path>` 导出、轻量 Web Audio 试听、npm 打包与 `markdown-it`/`rehype`/Obsidian 插件 | 已完成 (`v0.5.0`) |
+| **Cycles 1–8** | 夜间双 AI 打磨收敛：数值/XML/HAST 加固、`\partial`/`C`/`C\|`、奏法/力度/渐强、实时跟随高亮、调号取消、倚音群与 `\tempo` 时钟、`\measureRest`、98 字形括号提示变音、跨声部同音协调与跨行单音连音延续 | 已完成 (`Cycle 8`) |
+
+### v1.x 后续演进候选池（严格遵循 `AGENTS.md` 边界）
+- Pre-bundled Obsidian community release (`main.js`) 构建脚本与独立发版工作流
+- Bravura `cutOutNE`/`cutOutSW` 密集双变音记号微嵌合（`ACC-04`）
+- 跨行圆滑线在复调混合朝向下的局部避让微调
 
 ---
 

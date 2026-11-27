@@ -128,6 +128,7 @@ BeamClose     := "]" ;
     - 若同一 `diatonicPitch` 出现不同 `alter`（如 `<c' cis'>4`），在 MVP 单声部阶段发出语义错误并保留首音，避免 `barState` 依赖输入顺序及同坐标重影；
     - 随后将该和弦所有合法音符统一查表决定显示记号并更新 `barState`。
   - **进入新小节**：每次**实际提交小节边界**时清空 `barState`（临时记号失效，恢复 `keyMap`）。
+  - **同谱表复调跨声部变音协调（`reconcilePolyphonyAccidentals`）**：当同一谱表复调小节内 `v1` 或 `v2` 含任意音符/和弦事件时（涵盖前置序奏音符配对向纯休止对位声部），在合并小节后按 `beatStart` 升序切片（每个切片内先按右对齐步进同步结算双方 `\grace` 倚音，再以预切片快照协调宿主音）共享维护单份谱表级 `barState` 与 `pendingCourtesyAfterTie`：跨声部后到对位音及同拍同步倚音均遵循统一变音状态（如 `fis'4 << { f'4 r2 } \\ { r1 } >>` 在 `f'4` 显式标 `♮`、`<< { \grace { fis'16 } d'4 r2. } \\ { \grace { fis'16 } e'4 r2. } >>` 两侧倚音均保留 `♯`），同拍双声部同自然音高存在异变音冲突时双方均显式标出各自记号并将该 `diatonicPitch` 置入未决冲突态以令本小节后续同音高重新标记，同时严格保留显式 `!`/`?` 与跨小节/同小节延音线抑制规则。
   - **多声部预留**：为 `IRNoteEvent` 预留 `voiceId?: string`（MVP 恒为 `"v1"`）及 `staffId?: string`（MVP 恒为 `"s1"`）。
 
 ### `IR-05` 单次提交小节边界状态机（Pending-Boundary）`[STANDARD]`

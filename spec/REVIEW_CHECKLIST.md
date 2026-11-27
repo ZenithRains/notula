@@ -273,3 +273,11 @@ Cycle 7 针对高危 P0 缺陷修复（同度合并几何归属、复调/连音/
 5. **跨小节延音线抑制与 Bravura 98 字形括号提示单元（`ACC-06`、`ACC-07`）**：
    - SMuFL 资产扩展至 `glyphCount = 98`（新增 Bravura `accidentalParensLeft` `U+E26A` 与 `accidentalParensRight` `U+E26B`），并支持缺省自定义度量回退 `BRAVURA_METRICS`；
    - `suppressedTieChainAlters` / `pendingCourtesyAfterTie` 沿同小节任意 `~` 延续抑制重复升降号，并对首个不同变音的独立音符自动赋予 `(♮)`/`(♯)`/`(♭)`（倚音按先导独立音符规则有序消费）；`ACC-07` 以 `parenGap = 0.04 sp`（倚音缩放 `0.65`）构建三字形原子单元，并在 `POLY-04` 跨声部碰撞中整组同移。
+
+---
+
+## 15. Cycle 8 收敛不变量
+
+1. **同谱表双声部共享节拍线变音状态（`IR-04`）**：`reconcilePolyphonyAccidentals` 按 `beatStart` 切片协调合并后的 `v1`/`v2`（及前置 `gracePrefix`）变音记号、跨声部消除（`fis'4` 后 `f'4` 显式标 `♮`）、同拍异变音冲突双显并重置状态、及延音抑制/提示继承。
+2. **跨系统单音连音符延续分段（`TUP-02`）**：`layoutTuplets` 允许 `tup.eventIds.length >= 2 && entries.length >= 1` 的跨行单音分段按 `max(1.5, inkW + numeralPadding + 0.6)` 渲染清晰延续括号与 `N` / `N:M` 数字，断口绝不侵占两侧折钩。
+3. **严格 TypeScript 生态契约（`ECO-01`）**：`MarkdownItLike` / `notulaMarkdownItPlugin` 泛型兼容上游 `markdown-it` 的 `Token` 子集与多参数 `RenderRule`，同时 `examples/obsidian-plugin/main.ts` `onload(plugin = this)` 诚实定位为零依赖参考适配器（外部 `main.js` 打包纳入后续版本候选）。

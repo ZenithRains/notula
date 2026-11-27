@@ -192,3 +192,34 @@
 - **Codex 对抗审查与收敛链**：`01a21a23`（`0 P0 · 0 P1 · 4 P2 FAIL`）-> `01a21a2a`（`0 · 0 · 4 FAIL`）-> `01a21a33`（`0 · 0 · 1 FAIL`）-> `01a21a38`（`0 · 0 · 2 FAIL`）-> `01a21a44`（`0 · 0 · 1 FAIL`）-> `01a21a48`（`0 · 0 · 1 FAIL`）-> `01a21a4f`（`0 · 0 · 4 FAIL`）-> 终审 **`01a21a55` (`task-4326`)：`P0: 0 · P1: 0 · P2: 0 — Verdict: PASS`**。
 - **硬门禁与包体实测**：`spec/` 全量规则 ID 唯一性校验通过；`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**23 文件 / 182 tests passing**）；`dist-lib` 闭包体积：`Main (index)` `346,773 B`（`105,255 B` gzip）、`Audio` `114,624 B`（`31,684 B` gzip）、`Integrations` `318,561 B`（`96,515 B` gzip `<= 97,280 B`）、`All JS` `347,004 B`（`105,295 B` gzip），零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，Preset 17，`e0b8eb12`）**：验证 Font 与 Standalone Paths 双模式（含居中 `\measureRest`、带括号提示变音、同度合并双杠与自由拍/复调混排），截图存档于 `browser_evidence/e0b8eb12-2b8a-4f80-b332-968ebece04ba/final_step_47.png`，0 console errors，Vite 已关闭。
+
+
+---
+
+## Cycle 8
+
+- **时间**：`2026-11-27 08:11 – 08:39 CST`
+- **基线版本**：`39b0aad`（Cycle 7，23 文件 / 182 tests 全绿）
+- **本地提交**：`feat(cycle-8): cross-voice staff accidentals, split-system tuplets, strict markdown-it types, and relative SMuFL paths`
+
+### 1. Phase A/B 全仓审计与收敛定案
+经过 Codex 全仓只读盲审（`01a21a57`），发现 `0 P0 · 4 P1` 真问题（两处记谱-试听语义分歧 + 两处对外集成接口问题），随后纳入本轮收敛闭环修复：
+- **P1.1 — 同谱表复调共享节拍线变音状态（`IR-04`）**：`src/ir/analyze.ts` 新增 `stepPitchAcc`、`reconcilePolyphonyAccidentals` 与 `IdCounters.pitchMeta`（`WeakMap`），统一维护单份谱表级 `barState` 与 `courtesy`，覆盖：
+  - `<< { fis'4 r4 r2 } \\ { r4 f'4 r2 } >> |.` 与反向声部顺序的跨声部临时记号取消（`f'4` 显式标 `♮`）；
+  - 前置序奏音符配对向纯休止对位分支（如 `fis'4 << { f'4 r2 } \\ { r1 } >> |.`）；
+  - 同拍双声部异变音冲突标记（`99`）并重置本小节后续同自然音高状态；
+  - 同拍 `\grace` 倚音按右对齐同步步进共享预切片快照（`<< { \grace { fis'16 } d'4 r2. } \\ { \grace { fis'16 } e'4 r2. } >> |.` 两侧倚音均保留 `♯`），同时严守显式 `!`/`?` 与跨小节/同小节延音抑制链。
+- **P1.2 — 跨系统单音连音符延续分段（`TUP-02`）**：`src/layout/tuplets.ts` 将入口条件放宽为 `entries.length === 0 || tup.eventIds.length < 2`，保证显式 `\break` 与自动 `maxWidth` 折行产生单音分段时（如 `\time 3/16 \tuplet 2/3 { c8 | \break d8 } |.`）按动态最小跨度 `max(1.5, inkW + numeralPadding + 0.6)` 与断口半宽 `min(xSpan / 2 - 0.15, ...)` 渲染清晰延续 `2:3` 与四段折角括号。
+- **P1.3 — `markdown-it` 严格 TypeScript 泛型契约（`ECO-01`）**：`src/integrations/markdown.ts` 将 `MarkdownItLike`、`MarkdownItRenderRule` 与 `notulaMarkdownItPlugin` 升级为泛型宿主接口（零运行期字节开销），直接兼容上游 `@types/markdown-it` 的 `md.use(notulaMarkdownItPlugin, ...)` 与五参 `RenderRule`。
+- **P1.4 — Obsidian 适配器与文档对齐**：`examples/obsidian-plugin/main.ts` 的 `onload(plugin = this as unknown as ObsidianPluginLike)` 支持零参数默认宿主；同步澄清 `examples/obsidian-plugin/README.md` 与 `spec/13-standalone-audio-ecosystem.md`（零依赖结构化接口参考适配器，外部 `Plugin` / `MarkdownRenderChild` / `main.js` 打包纳入 `ROADMAP.md`），修复根目录 `README.md` 相对链接。
+- **无损 SMuFL 相对 SVG 路径压缩（`scripts/extract-smufl-paths.mjs`）**：保持 98 枚官方 `Bravura.otf` 轮廓完全无损（内置整数 `0.1` 单位 `verifyPathEquivalence` 全量往返校验通过，`max BBox error = 0.0000 sp`），将绝对 `M/L/C/Q` 转为紧凑相对 `m/h/v/l/c/q/Z`，将 `integrations` 闭包 per-file gzip 体积从 `97,196 B` 直降至 **`89,032 B`**（低于 `97,280 B` 上限 **8 KB+** 裕量）。
+
+### 2. 对抗审查、全门禁与浏览器真机闭环
+- **Codex 对抗审查与终审链**：`01a21a57`（`0·4 P1` 盲审）-> `01a21a67`（`0·2 P1 · 1 P2 FAIL`，精准捕获 `fis'4 << { f'4 r2 } \\ { r1 } >>`、`<< { \grace { fis'16 } } \\ { \grace { fis'16 } } >>` 与 Obsidian 文档措辞）-> `01a21a6c`（`0·0·1 FAIL`，对齐 `IR-04` 规则文案）-> 终审 **`01a21a6f` (`task-4584`)：`P0: 0 · P1: 0 · P2: 0 — Verdict: PASS`**。
+- **硬门禁与包体实测**：`spec/` 全量规则 ID 唯一性校验通过；`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**23 文件 / 185 tests passing**）；`dist-lib` 闭包体积：`Audio` `116,389 B`（`32,847 B` gzip）、`Integrations` `305,890 B`（`89,203 B` gzip `<= 97,280 B`）、`Main (index)` `334,102 B`（`98,088 B` gzip）、`All JS` `334,333 B`（`98,282 B` gzip），零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，`Standalone Paths`，`ee1f9ef4`）**：验证 Preset 17（`36` `<path class="notula-glyph">`、`0` `<text class="notula-glyph">`）、`<< { fis'4 r4 r2 } \\ { r4 f'4 r2 } >> |.`（同时渲染 `accidentalSharp` 与 `accidentalNatural`）与 `\time 3/16 \tuplet 2/3 { c8 | \break d8 } |.`（双系统均渲染 `2:3` 与 4 段 `tupletBracket`，零碰撞），截图存档于 `browser_evidence/ee1f9ef4-3143-4d68-afbb-c1c5153813c0/final_step_20.png`，0 console errors，Vite 已关闭。
+
+---
+
+## Overnight Summary (Cycles 1–8)
+- **收敛停机点（`2026-11-27 08:39 CST`）**：连续完成 8 轮「实证体检 -> 双 AI 辩论定案 -> Swarm 并行落地 -> Codex 终审 `0·0·0 PASS` -> 浏览器真机实拍 -> 本地原子提交」闭环，最终以 **`P0: 0 · P1: 0 · P2: 0 — Verdict: PASS`**、**23 文件 185 项全绿单测**、`dist-lib` 全库总 gzip `< 96 KiB`（零 runtime `dependencies`）干净收敛，严守 `AGENTS.md` MIT 净室与 Anti-Goals 边界。

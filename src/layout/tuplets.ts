@@ -76,7 +76,7 @@ export function layoutTuplets(
     const entries = tup.eventIds
       .map((id) => columnsById.get(id))
       .filter((e): e is { col: ColumnLayout; x: number } => e !== undefined);
-    if (entries.length < 2) continue;
+    if (entries.length === 0 || tup.eventIds.length < 2) continue;
 
     // TUP-02: Omit bracket iff tuplet eventIds exactly match a single final beam group
     const exactBeamMatch = beamGroups.some(
@@ -100,12 +100,15 @@ export function layoutTuplets(
 
     const first = entries[0]!;
     const last = entries[entries.length - 1]!;
+    const numPack = buildTupletNumeralGlyphs(tup.num, tup.den, metrics);
+    const inkW = numPack.inkMaxX - numPack.inkMinX;
     let x0 = first.x + (first.col.heads[0]?.glyph.bbox.minX ?? first.col.leftExtent);
     let x1 = last.x + (last.col.heads[0]?.glyph.bbox.maxX ?? last.col.rightExtent);
-    if (x1 - x0 < 1.5) {
+    const minSpan = Math.max(1.5, inkW + TUPLET_CONSTANTS.numeralPadding + 0.6);
+    if (x1 - x0 < minSpan) {
       const c = (x0 + x1) / 2;
-      x0 = c - 0.75;
-      x1 = c + 0.75;
+      x0 = c - minSpan / 2;
+      x1 = c + minSpan / 2;
     }
     const xSpan = x1 - x0;
 
@@ -140,9 +143,7 @@ export function layoutTuplets(
     const yFirst = getColOuterY(first);
     const yLast = getColOuterY(last);
     const rawSlope = (yLast - yFirst) / xSpan;
-    const slope = exactBeamMatch
-      ? Math.max(-TUPLET_CONSTANTS.maxSlope, Math.min(TUPLET_CONSTANTS.maxSlope, rawSlope))
-      : Math.max(-TUPLET_CONSTANTS.maxSlope, Math.min(TUPLET_CONSTANTS.maxSlope, rawSlope));
+    const slope = Math.max(-TUPLET_CONSTANTS.maxSlope, Math.min(TUPLET_CONSTANTS.maxSlope, rawSlope));
 
     const clearance = exactBeamMatch ? TUPLET_CONSTANTS.numToBeamGap : TUPLET_CONSTANTS.clearance;
     let lineY0 = dir === 1 ? -Infinity : Infinity;
@@ -195,8 +196,6 @@ export function layoutTuplets(
     }
 
     const midX = (x0 + x1) / 2;
-    const numPack = buildTupletNumeralGlyphs(tup.num, tup.den, metrics);
-    const inkW = numPack.inkMaxX - numPack.inkMinX;
     const numHalfH = (numPack.inkMaxY - numPack.inkMinY) / 2;
     const numMinX = midX - inkW / 2;
     const numMaxX = midX + inkW / 2;
@@ -220,7 +219,7 @@ export function layoutTuplets(
     }
 
     if (!exactBeamMatch) {
-      const gapHalf = Math.min(xSpan * 0.35, inkW / 2 + TUPLET_CONSTANTS.numeralPadding / 2);
+      const gapHalf = Math.min(xSpan / 2 - 0.15, inkW / 2 + TUPLET_CONSTANTS.numeralPadding / 2);
       const leftGapX = midX - gapHalf;
       const rightGapX = midX + gapHalf;
       const yAt = (x: number): number => lineY0 + slope * (x - x0);

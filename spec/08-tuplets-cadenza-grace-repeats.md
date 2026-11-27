@@ -35,7 +35,7 @@
   - 其余情况（如 `\tuplet 3/2 { c'4 d'8 }`、含休止符、或被更长符杠覆盖的局部子集）必须绘制**断口斜括号**。
 - **断口括号几何**：
   - 放置侧：若组内主符干全朝上，通常放符杠/符干侧（或按一致朝向：符杠侧优先，无符杠全朝上时放符头侧还是符干侧？Gould p. 198：无符杠时放符头侧或统一放上方 `above`；有统一符杠时放符杠侧。为清晰且避免穿越音符，MVP 规定：**若全组符干一致，放符干侧；混合朝向或含全音符/休止符放上方 `+1`**）。
-  - 括号起止 X：`x0 = firstCol.stemOrHeadLeftX`，`x1 = lastCol.stemOrHeadRightX`；若起止端点跨度极短，保证 `x1 - x0 >= 1.5 sp`。
+  - 括号起止 X：`x0 = firstCol.stemOrHeadLeftX`，`x1 = lastCol.stemOrHeadRightX`；若起止端点跨度极短或因跨系统折行在本系统内仅余 **1 个单音分段**（`tup.eventIds.length >= 2 && entries.length >= 1`），仍须渲染延续数字与短臂斜括号，并保证最小跨度 `x1 - x0 >= max(1.5, inkW + numeralPadding + 0.6)`、斜率安全（单列 `slope = 0`）与断口半宽 `min(xSpan / 2 - 0.15, inkW / 2 + numeralPadding / 2)`，确保两位数字或 `N:M` 冒号记号绝不与括号折钩重叠。
   - 斜率匹配组内两端外包斜率并限幅 `|slope| <= 0.35`，在距离组内所有音符/符干/符杠外轮廓至少 `tupletClearance = 0.55 sp` `[VERIFY-BOOK]` 处拉出主线，两端向内折出垂直钩 `hookLength = 0.65 sp` `[VERIFY-BOOK]`。
   - 中段断开留出 `numeralWidth + 0.60 sp` 空白居中放置数字（默认显示 `N`，若 `M` 不是常见幂次基准时可选显示 `N:M`）。
 

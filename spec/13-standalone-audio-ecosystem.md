@@ -191,7 +191,8 @@
      - `notulaMarkdownItPlugin`（兼容 `markdown-it`）
      - `createRehypeNotulaPlugin`（零依赖 HAST 树转换器，兼容 `unified` / `rehype`）：在 Display、Compact 与 Micro（Font 与 Standalone）全模式下**一律**输出标准 HAST 元素 `{ type: 'element', tagName: 'div' | 'span', properties: { className: [...] }, children: [svgHastNode] }`（绝不产出 `type: 'raw'`），并解析可选 `code.data?.meta` 围栏参数（`parseFenceParams('notula ' + meta)`）。
      - `renderNotulaInElement`（类似 KaTeX `renderMathInElement`）：当 `autoResize: true` 且 `options.maxWidthSp === undefined` 时，创建单个 `ResizeObserver` 维护 `Map<Element, Set<BlockRecord>>`（支持多个代码块共享同一宿主容器），仅重绘 `entry.target` 对应的代码块；将有效宽度按 `0.5 sp` 量化（`Math.floor(Math.max(24, rawW / pxPerSp - 2) * 2) / 2`），跳过 `rawW <= 0`（隐藏元素不污染已缓存宽度）与量化宽度未变化的回调；`destroy()` 断开观察器并清空映射表。
-  4. 于 `examples/obsidian-plugin/` 提供开箱可用的 Obsidian 社区插件参考实现：通过 `ctx.addChild(...)` 注册每块 `MarkdownRenderChild` 兼容清理并在 `onunload()` 中销毁全部观察器与停止播放；容器尺寸变化时仅更新 `stage.innerHTML`，保证工具栏 `Play`/`Stop` 按钮状态与事件监听持续有效。
+  4. 于 `examples/obsidian-plugin/` 提供零依赖结构化接口参考适配器实现（`onload(plugin = this)` 不直接导入 `obsidian` 包，使用最小 `ObsidianPluginLike` 与生命周期对象协议；真实可安装 Obsidian 社区插件须在外层由 `extends Plugin` 宿主封装真实 `MarkdownRenderChild` 子类并打包为 `main.js`，纳入 `ROADMAP.md` 后续发行项）：当 `ctx.addChild(...)` 触发卸载或 `onunload()` 调用时销毁全部观察器与停止播放；容器尺寸变化时仅更新 `stage.innerHTML`，保证工具栏 `Play`/`Stop` 按钮状态与事件监听持续有效。
+     - `notulaMarkdownItPlugin` 须使用泛型宿主接口（`MarkdownItLike<TFenceToken, TInlineToken, TFenceRest, TInlineRest>`），在不引入第三方类型依赖前提下严格通过上游 `markdown-it` `md.use(...)` 与多参数 `RenderRule` 类型检查。
 - **可测不变量（Invariants）**：
   - 包含 `<script>` / `"` / `'` 的恶意输入在 ```` ```notula ```` 围栏或 `` `notula:<expr>` `` 行内代码触发解析/渲染回退时，HTML 输出中绝不出现未转义 `<script>` 或裸引号。
   - `defaultPxPerSp: NaN`、`maxWidthSp: Infinity`、`emPerSp: -5` 均被夹紧或安全回退，不产生 `NaN` 宽度或 `Infinity` 样式属性。

@@ -75,17 +75,40 @@ function buildRenderOptions(
   };
 }
 
-export interface MarkdownItLike {
+export interface MarkdownItTokenLike {
+  readonly content: string;
+}
+
+export interface MarkdownItFenceTokenLike extends MarkdownItTokenLike {
+  readonly info: string;
+}
+
+export type MarkdownItRenderRule<
+  TToken extends MarkdownItTokenLike = MarkdownItTokenLike,
+  TRest extends readonly unknown[] = readonly any[],
+> = (tokens: TToken[], idx: number, ...rest: TRest) => string;
+
+export interface MarkdownItLike<
+  TFenceToken extends MarkdownItFenceTokenLike = MarkdownItFenceTokenLike,
+  TInlineToken extends MarkdownItTokenLike = MarkdownItTokenLike,
+  TFenceRest extends readonly unknown[] = readonly any[],
+  TInlineRest extends readonly unknown[] = readonly any[],
+> {
   renderer: {
     rules: {
-      fence?: (tokens: Array<{ info: string; content: string }>, idx: number, ...rest: unknown[]) => string;
-      code_inline?: (tokens: Array<{ content: string }>, idx: number, ...rest: unknown[]) => string;
+      fence?: MarkdownItRenderRule<TFenceToken, TFenceRest>;
+      code_inline?: MarkdownItRenderRule<TInlineToken, TInlineRest>;
     };
   };
 }
 
-export function notulaMarkdownItPlugin(
-  md: MarkdownItLike,
+export function notulaMarkdownItPlugin<
+  TFenceToken extends MarkdownItFenceTokenLike = MarkdownItFenceTokenLike,
+  TInlineToken extends MarkdownItTokenLike = MarkdownItTokenLike,
+  TFenceRest extends readonly unknown[] = readonly any[],
+  TInlineRest extends readonly unknown[] = readonly any[],
+>(
+  md: MarkdownItLike<TFenceToken, TInlineToken, TFenceRest, TInlineRest>,
   pluginOpts: NotulaPluginOptions = {}
 ): void {
   const defaultFence = md.renderer.rules.fence;

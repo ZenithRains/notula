@@ -447,4 +447,62 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
     }
   });
+
+  it('typechecks against strict upstream markdown-it plugin/RenderRule signatures and renders via md.use(...)', () => {
+    interface UpstreamToken {
+      type: string;
+      tag: string;
+      info: string;
+      content: string;
+      markup: string;
+      nesting: number;
+    }
+    type UpstreamRenderRule = (
+      tokens: UpstreamToken[],
+      idx: number,
+      options: { breaks?: boolean },
+      env: Record<string, unknown>,
+      self: { renderToken: (tokens: UpstreamToken[], idx: number) => string }
+    ) => string;
+
+    class UpstreamMarkdownIt {
+      renderer: {
+        rules: {
+          fence?: UpstreamRenderRule;
+          code_inline?: UpstreamRenderRule;
+          [key: string]: UpstreamRenderRule | undefined;
+        };
+      } = { rules: {} };
+
+      use<TParams extends unknown[]>(
+        plugin: (md: UpstreamMarkdownIt, ...params: TParams) => void,
+        ...params: TParams
+      ): this {
+        plugin(this, ...params);
+        return this;
+      }
+    }
+
+    const md1 = new UpstreamMarkdownIt();
+    md1.use(notulaMarkdownItPlugin, { standalone: true });
+    const out1 = md1.renderer.rules.fence!(
+      [{ type: 'fence', tag: 'code', info: 'notula', content: "c'4 d' e' f' |.", markup: '```', nesting: 0 }],
+      0,
+      {},
+      {},
+      { renderToken: () => '' }
+    );
+    expect(out1).toContain('<div class="notula-block">');
+
+    const md2 = new UpstreamMarkdownIt();
+    notulaMarkdownItPlugin(md2, { standalone: false });
+    const out2 = md2.renderer.rules.code_inline!(
+      [{ type: 'code_inline', tag: 'code', info: '', content: 'notula:F#', markup: '`', nesting: 0 }],
+      0,
+      {},
+      {},
+      { renderToken: () => '' }
+    );
+    expect(out2).toContain('notula-micro-wrap');
+  });
 });

@@ -468,39 +468,20 @@ function pickStrongerBarline(
 }
 
 export function computeKeyMap(fifths: number): Record<PitchLetter, -1 | 0 | 1> {
-  const map: Record<PitchLetter, -1 | 0 | 1> = {
-    c: 0,
-    d: 0,
-    e: 0,
-    f: 0,
-    g: 0,
-    a: 0,
-    b: 0,
-  };
-  if (fifths > 0) {
-    for (let i = 0; i < Math.min(7, fifths); i++) {
-      map[SHARP_ORDER[i]!] = 1;
-    }
-  } else if (fifths < 0) {
-    for (let i = 0; i < Math.min(7, -fifths); i++) {
-      map[FLAT_ORDER[i]!] = -1;
-    }
-  }
+  const map = { c: 0, d: 0, e: 0, f: 0, g: 0, a: 0, b: 0 } as Record<PitchLetter, -1 | 0 | 1>;
+  const order = fifths > 0 ? SHARP_ORDER : FLAT_ORDER;
+  const val = fifths > 0 ? 1 : -1;
+  for (let i = 0; i < Math.min(7, Math.abs(fifths)); i++) map[order[i]!] = val;
   return map;
 }
 
 export function beamCountForBaseDen(baseDen: BaseDurationDen): 0 | 1 | 2 | 3 {
-  if (baseDen === 8) return 1;
-  if (baseDen === 16) return 2;
-  if (baseDen === 32) return 3;
-  return 0;
+  return baseDen === 8 ? 1 : baseDen === 16 ? 2 : baseDen === 32 ? 3 : 0;
 }
 
 function durationToRational(baseDen: BaseDurationDen, dots: 0 | 1 | 2): Rational {
   const base = rational(1, baseDen);
-  if (dots === 0) return base;
-  if (dots === 1) return mul(base, rational(3, 2));
-  return mul(base, rational(7, 4));
+  return dots === 0 ? base : mul(base, dots === 1 ? rational(3, 2) : rational(7, 4));
 }
 
 function makeTimeSig(
@@ -509,20 +490,9 @@ function makeTimeSig(
   symbol: TimeSignatureSymbol = 'numeric'
 ): TimeSignatureIR {
   const cap = tryRational(numerator, denominator);
-  if (!cap) {
-    return {
-      numerator: 4,
-      denominator: 4,
-      measureCapacity: rational(4, 4),
-      symbol,
-    };
-  }
-  return {
-    numerator,
-    denominator,
-    measureCapacity: cap,
-    symbol,
-  };
+  return cap
+    ? { numerator, denominator, measureCapacity: cap, symbol }
+    : { numerator: 4, denominator: 4, measureCapacity: rational(4, 4), symbol };
 }
 
 function isPowerOfTwo(n: number): boolean {
@@ -532,24 +502,13 @@ function isPowerOfTwo(n: number): boolean {
 function getBeatBoundaries(time: TimeSignatureIR): Rational[] {
   const cap = time.measureCapacity;
   const { numerator, denominator } = time;
-
-  if (denominator === 8 && numerator % 3 === 0 && numerator >= 3) {
-    const beat = rational(3, 8);
-    const bounds: Rational[] = [];
-    let cur: Rational | null = beat;
-    while (cur && cmp(cur, cap) < 0 && bounds.length < MAX_BEAT_BOUNDARIES) {
-      bounds.push(cur);
-      cur = tryAdd(cur, beat);
-    }
-    return bounds;
-  }
-
   if (numerator === 4 && denominator === 4) {
     return [rational(1, 4), rational(1, 2), rational(3, 4)];
   }
-
-  const beatDen = isPowerOfTwo(denominator) ? denominator : cap.den;
-  const beat = tryRational(1, beatDen);
+  const beat =
+    denominator === 8 && numerator % 3 === 0 && numerator >= 3
+      ? rational(3, 8)
+      : tryRational(1, isPowerOfTwo(denominator) ? denominator : cap.den);
   if (!beat) return [];
   const bounds: Rational[] = [];
   let cur: Rational | null = beat;
@@ -697,6 +656,136 @@ function resolveNearestOctave(letterIdx: number, explicitDelta: number, prevDiat
   return octBase + explicitDelta;
 }
 
+type PitchAccMeta = '!' | '?' | 'crossBar' | 'sameBar';
+
+function stepPitchAcc(
+  rs: ReadonlyMap<number, number>,
+  rc: ReadonlyMap<number, Alteration>,
+  ws: Map<number, number>,
+  wc: Map<number, Alteration>,
+  keyMap: Record<PitchLetter, Alteration>,
+  dp: number,
+  letter: PitchLetter,
+  alter: Alteration,
+  meta: PitchAccMeta | undefined,
+  conflict: boolean
+): [Alteration | null, boolean | undefined] {
+  if (meta === '!' || meta === '?') {
+    ws.set(dp, alter);
+    wc.delete(dp);
+    return [alter, meta === '?' ? true : undefined];
+  }
+  if (meta === 'crossBar') {
+    wc.set(dp, alter);
+    return [null, undefined];
+  }
+  if (meta === 'sameBar') return [null, undefined];
+  const car = rc.get(dp);
+  wc.delete(dp);
+  if (conflict) {
+    ws.set(dp, 99);
+    return [alter, undefined];
+  }
+  const exp = rs.get(dp) ?? keyMap[letter];
+  if (alter !== exp || (car !== undefined && alter !== car)) {
+    ws.set(dp, alter);
+    return [alter, alter === exp ? true : undefined];
+  }
+  return [null, undefined];
+}
+
+function reconcilePolyphonyAccidentals(
+  v1: MeasureEventIR[],
+  v2: MeasureEventIR[],
+  fifths: number,
+  pitchMeta: WeakMap<PitchIR, PitchAccMeta>
+): void {
+  const keyMap = computeKeyMap(fifths);
+  const barState = new Map<number, number>();
+  const courtesy = new Map<number, Alteration>();
+  const items: Array<{ arr: MeasureEventIR[]; idx: number; ev: NoteOrChordEventIR; v: number }> = [];
+  const collect = (arr: MeasureEventIR[], v: number) =>
+    arr.forEach((ev, idx) => ev.kind === 'notes' && items.push({ arr, idx, ev, v }));
+  collect(v1, 0);
+  collect(v2, 1);
+  if (items.length === 0) return;
+  items.sort((a, b) => cmp(a.ev.beatStart, b.ev.beatStart) || a.v - b.v);
+
+  const upd = (p: PitchIR, rs: ReadonlyMap<number, number>, rc: ReadonlyMap<number, Alteration>, conflict: boolean): PitchIR => {
+    const m = pitchMeta.get(p);
+    const [d, c] = stepPitchAcc(rs, rc, barState, courtesy, keyMap, p.diatonicPitch, p.letter, p.alter, m, conflict);
+    if (d === p.displayedAccidental && c === p.cautionary) return p;
+    const np: PitchIR = { ...p, displayedAccidental: d, cautionary: c };
+    if (m) pitchMeta.set(np, m);
+    return np;
+  };
+  const markClash = (seen: Map<number, number>): void => {
+    for (const [dp, v] of seen) {
+      if (v === 99) {
+        barState.set(dp, 99);
+        courtesy.delete(dp);
+      }
+    }
+  };
+  const recordAlters = (seen: Map<number, number>, pitches: readonly PitchIR[]): void => {
+    for (const p of pitches) {
+      const dp = p.diatonicPitch;
+      seen.set(dp, seen.has(dp) && seen.get(dp) !== p.alter ? 99 : p.alter);
+    }
+  };
+
+  for (let i = 0; i < items.length; ) {
+    const beat = items[i]!.ev.beatStart;
+    let j = i + 1;
+    while (j < items.length && eq(items[j]!.ev.beatStart, beat)) j++;
+
+    let maxG = 0;
+    const nextGrace = new Array<GraceEventIR[] | undefined>(j - i);
+    for (let k = i; k < j; k++) {
+      const gp = items[k]!.ev.gracePrefix;
+      if (gp) {
+        if (gp.length > maxG) maxG = gp.length;
+        nextGrace[k - i] = [...gp];
+      }
+    }
+    for (let step = 0; step < maxG; step++) {
+      const seenG = new Map<number, number>();
+      for (let k = i; k < j; k++) {
+        const gpArr = nextGrace[k - i];
+        const gIdx = gpArr ? gpArr.length - maxG + step : -1;
+        if (gIdx >= 0) recordAlters(seenG, gpArr![gIdx]!.notes);
+      }
+      const grs = new Map(barState);
+      const grc = new Map(courtesy);
+      for (let k = i; k < j; k++) {
+        const gpArr = nextGrace[k - i];
+        const gIdx = gpArr ? gpArr.length - maxG + step : -1;
+        if (gIdx >= 0) {
+          const g = gpArr![gIdx]!;
+          gpArr![gIdx] = { ...g, notes: g.notes.map((p) => upd(p, grs, grc, seenG.get(p.diatonicPitch) === 99)) };
+        }
+      }
+      markClash(seenG);
+    }
+
+    const seen = new Map<number, number>();
+    for (let k = i; k < j; k++) recordAlters(seen, items[k]!.ev.notes);
+    const rs = new Map(barState);
+    const rc = new Map(courtesy);
+    for (let k = i; k < j; k++) {
+      const it = items[k]!;
+      const gp = nextGrace[k - i];
+      it.arr[it.idx] = {
+        ...it.ev,
+        ...(gp ? { gracePrefix: gp } : {}),
+        notes: it.ev.notes.map((p) => upd(p, rs, rc, seen.get(p.diatonicPitch) === 99)),
+      };
+    }
+    markClash(seen);
+    i = j;
+  }
+}
+
 interface IdCounters {
   event: number;
   grace: number;
@@ -704,6 +793,7 @@ interface IdCounters {
   graceBeamGroup: number;
   tuplet: number;
   tempo: number;
+  readonly pitchMeta: WeakMap<PitchIR, PitchAccMeta>;
 }
 
 interface StaffBudget {
@@ -1145,34 +1235,20 @@ function analyzeVoiceStream(
   ): PitchIR => {
     const diatonicPitch = p.octave * 7 + LETTER_INDEX[p.letter];
     const midi = (p.octave + 1) * 12 + LETTER_SEMITONE[p.letter] + p.alter;
-    const expectedAlter = barState.has(diatonicPitch)
-      ? barState.get(diatonicPitch)!
-      : measureKeyMap[p.letter];
-
-    let displayedAccidental: Alteration | null = null;
-    let cautionary: boolean | undefined;
-
-    if (p.forcedAccidental === '!' || p.forcedAccidental === '?') {
-      displayedAccidental = p.alter;
-      cautionary = p.forcedAccidental === '?' ? true : undefined;
-      barState.set(diatonicPitch, p.alter);
-      pendingCourtesyAfterTie.delete(diatonicPitch);
-    } else if (tieKind === 'crossBar') {
-      displayedAccidental = null;
-      pendingCourtesyAfterTie.set(diatonicPitch, p.alter);
-    } else if (tieKind === 'sameBar') {
-      displayedAccidental = null;
-    } else {
-      const carriedAlter = pendingCourtesyAfterTie.get(diatonicPitch);
-      pendingCourtesyAfterTie.delete(diatonicPitch);
-      if (p.alter !== expectedAlter || (carriedAlter !== undefined && p.alter !== carriedAlter)) {
-        displayedAccidental = p.alter;
-        cautionary = p.alter === expectedAlter ? true : undefined;
-        barState.set(diatonicPitch, p.alter);
-      }
-    }
-
-    return {
+    const meta: PitchAccMeta | undefined = p.forcedAccidental ?? (tieKind !== 'none' ? tieKind : undefined);
+    const [displayedAccidental, cautionary] = stepPitchAcc(
+      barState,
+      pendingCourtesyAfterTie,
+      barState,
+      pendingCourtesyAfterTie,
+      measureKeyMap,
+      diatonicPitch,
+      p.letter,
+      p.alter,
+      meta,
+      false
+    );
+    const pitch: PitchIR = {
       letter: p.letter,
       alter: p.alter,
       octave: p.octave,
@@ -1182,6 +1258,8 @@ function analyzeVoiceStream(
       cautionary,
       highlight: p.highlight ?? fallbackHighlight,
     };
+    if (meta) cfg.counters.pitchMeta.set(pitch, meta);
+    return pitch;
   };
 
   interface GraceBlockState {
@@ -1525,34 +1603,36 @@ function analyzeVoiceStream(
       const showV1TailTime = sub1.endShowTime && v1TailTimeActive && k === v1BarSpan;
       if (showV1TailTime) consumedEndTimeShow = true;
 
-      let v1Events = k === 0 && prefixEvents.length > 0 ? [...prefixEvents, ...(m1?.events ?? [])] : (m1?.events ?? []);
-      let v2Events = m2?.events ?? [];
-
+      const rawV1 = k === 0 && prefixEvents.length > 0 ? [...prefixEvents, ...(m1?.events ?? [])] : (m1?.events ?? []);
+      const rawV2 = m2?.events ?? [];
       const fullCap = refTime.measureCapacity;
-      const syncFullRest = (evs: readonly MeasureEventIR[]): readonly MeasureEventIR[] =>
+      const syncFullRest = (evs: readonly MeasureEventIR[]): MeasureEventIR[] =>
         evs.map((ev) =>
           ev.kind === 'rest' && ev.fullMeasure && !eq(ev.duration, fullCap)
             ? { ...ev, duration: fullCap }
             : ev
         );
-      v1Events = syncFullRest(v1Events);
-      v2Events = syncFullRest(v2Events);
+      let v1List = syncFullRest(rawV1);
+      let v2List = syncFullRest(rawV2);
       const isFullMeasureRest = (ev: MeasureEventIR): ev is RestEventIR =>
         ev.kind === 'rest' && Boolean(ev.fullMeasure);
-      const v1Full = v1Events.find(isFullMeasureRest);
-      const v2Full = v2Events.find(isFullMeasureRest);
+      const v1Full = v1List.find(isFullMeasureRest);
+      const v2Full = v2List.find(isFullMeasureRest);
       const conflictRest =
-        v1Full && v2Events.some((ev) => ev.kind !== 'spacer')
+        v1Full && v2List.some((ev) => ev.kind !== 'spacer')
           ? v2Full ?? v1Full
-          : v2Full && v1Events.some((ev) => ev.kind !== 'spacer')
+          : v2Full && v1List.some((ev) => ev.kind !== 'spacer')
             ? v2Full
             : undefined;
       if (conflictRest) {
         diag('warning', 'IR_MEASUREREST_VOICE_CONFLICT', '\\measureRest conflicts with simultaneous voice', conflictRest.span);
         droppedFullMeasureIds.add(conflictRest.id);
-        if (conflictRest === v2Full) v2Events = v2Events.filter((ev) => ev.id !== conflictRest.id);
-        else v1Events = v1Events.filter((ev) => ev.id !== conflictRest.id);
+        if (conflictRest === v2Full) v2List = v2List.filter((ev) => ev.id !== conflictRest.id);
+        else v1List = v1List.filter((ev) => ev.id !== conflictRest.id);
       }
+      reconcilePolyphonyAccidentals(v1List, v2List, refKey.fifths, cfg.counters.pitchMeta);
+      let v1Events: readonly MeasureEventIR[] = v1List;
+      let v2Events: readonly MeasureEventIR[] = v2List;
       for (const evs of [v1Events, v2Events]) {
         for (const ev of evs) {
           if (ev.kind !== 'spacer') minEventDuration = minEventDuration ? minR(minEventDuration, ev.duration) : ev.duration;
@@ -1658,29 +1738,11 @@ function analyzeVoiceStream(
       const isPartialMeas = k === 0 && effPartialCap !== undefined;
 
       const mGlobalIdx = currentMeasureGlobalIndex();
-      const terminalShowClef = k === sigAuthBarSpan && sigAuth.endShowClef;
-      const effShowClef =
-        k === 0
-          ? mGlobalIdx === 0
-            ? true
-            : Boolean(refM?.showClef || showClef || terminalShowClef || refClef !== lastCommittedClef)
-          : Boolean(refM?.showClef || terminalShowClef || refClef !== lastCommittedClef);
-      const terminalShowKey = k === sigAuthBarSpan && sigAuth.endShowKey;
-      const effShowKey =
-        mGlobalIdx === 0
-          ? refKey.fifths !== 0
-          : k === 0
-            ? Boolean(refM?.showKey || showKey || terminalShowKey || refKey.fifths !== lastCommittedKey.fifths)
-            : Boolean(refM?.showKey || terminalShowKey || refKey.fifths !== lastCommittedKey.fifths);
-      const effPrevKey =
-        mGlobalIdx > 0 && effShowKey && refKey.fifths !== lastCommittedKey.fifths
-          ? lastCommittedKey
-          : undefined;
+      const effShowClef = (k === 0 && (mGlobalIdx === 0 || showClef)) || Boolean(refM?.showClef || (k === sigAuthBarSpan && sigAuth.endShowClef) || refClef !== lastCommittedClef);
+      const effShowKey = mGlobalIdx === 0 ? refKey.fifths !== 0 : Boolean(refM?.showKey || (k === 0 && showKey) || (k === sigAuthBarSpan && sigAuth.endShowKey) || refKey.fifths !== lastCommittedKey.fifths);
+      const effPrevKey = mGlobalIdx > 0 && effShowKey && refKey.fifths !== lastCommittedKey.fifths ? lastCommittedKey : undefined;
 
-      const m1TerminalOpen = k === v1BarSpan ? sub1.endOpeningBarline : undefined;
-      const m2TerminalOpen = k === sub2.measures.length ? sub2.endOpeningBarline : undefined;
-      const mergedOpeningBarline =
-        m1?.openingBarline ?? m1TerminalOpen ?? m2?.openingBarline ?? m2TerminalOpen;
+      const mergedOpeningBarline = m1?.openingBarline ?? (k === v1BarSpan ? sub1.endOpeningBarline : undefined) ?? m2?.openingBarline ?? (k === sub2.measures.length ? sub2.endOpeningBarline : undefined);
       measures.push({
         index: mGlobalIdx,
         clef: refClef,
@@ -1689,10 +1751,7 @@ function analyzeVoiceStream(
         time: refTime,
         showClef: effShowClef,
         showKey: effShowKey,
-        showTime:
-          k === 0
-            ? Boolean((v1EffTime ? (m1?.showTime || showV1TailTime) : m2?.showTime) || showTime)
-            : Boolean(v1EffTime ? (m1?.showTime || showV1TailTime) : m2?.showTime),
+        showTime: Boolean((v1EffTime ? (m1?.showTime || showV1TailTime) : m2?.showTime) || (k === 0 && showTime)),
         openingBarline: k === 0 ? openingBarline ?? mergedOpeningBarline : mergedOpeningBarline,
         voices,
         events: [...v1Events, ...v2Events],
@@ -1752,6 +1811,24 @@ function analyzeVoiceStream(
     openingBarline =
       (v1ReachedEnd ? sub1.endOpeningBarline : undefined) ??
       (v2ReachedEnd ? sub2.endOpeningBarline : undefined);
+  };
+
+  const stepDuration = (
+    durAst: { readonly baseDen: BaseDurationDen; readonly dots: 0 | 1 | 2 } | null | undefined,
+    ratioMult: Rational
+  ): [Rational, Rational] | null => {
+    if (durAst) {
+      currentDurationDen = durAst.baseDen;
+      currentDots = durAst.dots;
+    }
+    const d = tryMul(durationToRational(currentDurationDen, currentDots), ratioMult);
+    const nb = d ? tryAdd(barPos, d) : null;
+    return d && nb ? [d, nb] : null;
+  };
+  const nextEventId = (activeTuplets: readonly { readonly id: string; readonly eventIds: string[] }[]) => {
+    const id = `ev-${++cfg.counters.event}`;
+    const tupletIds = activeTuplets.length > 0 ? activeTuplets.map((t) => { t.eventIds.push(id); return t.id; }) : undefined;
+    return { id, tupletIds };
   };
 
   const processStatements = (
@@ -2041,18 +2118,14 @@ function analyzeVoiceStream(
             break;
           }
 
-          if (stmt.duration) {
-            currentDurationDen = stmt.duration.baseDen;
-            currentDots = stmt.duration.dots;
-          }
-          const dur = tryMul(durationToRational(currentDurationDen, currentDots), ratioMult);
-          const nextBarPos = dur ? tryAdd(barPos, dur) : null;
-          if (!dur || !nextBarPos) {
+          const stepped = stepDuration(stmt.duration, ratioMult);
+          if (!stepped) {
             diag('error', 'IR_RATIONAL_OVERFLOW', 'Event duration or measure position exceeded rational safe integer precision', stmt.span);
             pendingGrace = [];
             graceOverflowWarned = false;
             break;
           }
+          const [dur, nextBarPos] = stepped;
           minEventDuration = minEventDuration ? minR(minEventDuration, dur) : dur;
 
           let gracePrefix: GraceEventIR[] | undefined;
@@ -2077,7 +2150,7 @@ function analyzeVoiceStream(
           const eventHl = stmt.highlight ?? highlightStack[highlightStack.length - 1];
           const rawPitches: readonly AstPitch[] =
             stmt.kind === 'note' ? [resolveAstPitch(stmt.pitch, true)] : dedupChordPitches(stmt.pitches);
-          const evId = `ev-${++cfg.counters.event}`;
+          const { id: evId, tupletIds: tupIds } = nextEventId(activeTuplets);
 
           const matchedTieKeys = new Set<string>();
           let isCrossBarTie = false;
@@ -2111,9 +2184,6 @@ function analyzeVoiceStream(
             const tieKind = isTied ? (isCrossBarTie ? 'crossBar' : 'sameBar') : 'none';
             return buildPitchIR(hp, tieKind, eventHl);
           });
-
-          const tupIds = activeTuplets.length > 0 ? activeTuplets.map((t) => t.id) : undefined;
-          for (const t of activeTuplets) t.eventIds.push(evId);
 
           const hasAnns =
             (stmt.aboveLabels && stmt.aboveLabels.length > 0) ||
@@ -2209,54 +2279,41 @@ function analyzeVoiceStream(
           resolvePendingPartial();
           if (!hasEventBudget(stmt.span)) break;
 
-          if (stmt.duration) {
-            currentDurationDen = stmt.duration.baseDen;
-            currentDots = stmt.duration.dots;
-          }
-          const dur = tryMul(durationToRational(currentDurationDen, currentDots), ratioMult);
-          const nextBarPos = dur ? tryAdd(barPos, dur) : null;
-          if (!dur || !nextBarPos) {
+          const stepped = stepDuration(stmt.duration, ratioMult);
+          if (!stepped) {
             diag('error', 'IR_RATIONAL_OVERFLOW', `${isRest ? 'Rest' : 'Spacer'} duration or measure position exceeded rational safe integer precision`, stmt.span);
             break;
           }
+          const [dur, nextBarPos] = stepped;
           if (isRest) minEventDuration = minEventDuration ? minR(minEventDuration, dur) : dur;
 
-          const evId = `ev-${++cfg.counters.event}`;
-          const tupletIds = activeTuplets.length > 0 ? activeTuplets.map((t) => t.id) : undefined;
-          for (const t of activeTuplets) t.eventIds.push(evId);
-
+          const { id: evId, tupletIds } = nextEventId(activeTuplets);
+          const dynamic = normalizeDynamics(stmt.dynamics, diagnostics);
+          const shared = {
+            id: evId,
+            baseDen: currentDurationDen,
+            dots: currentDots,
+            duration: dur,
+            beatStart: barPos,
+            beamCount: 0 as const,
+            dynamic,
+            tupletIds,
+            voiceId: cfg.voiceId,
+            staffId: cfg.staffId,
+            span: stmt.span,
+          };
           events.push(
             isRest
               ? {
                   kind: 'rest',
-                  id: evId,
-                  baseDen: currentDurationDen,
-                  dots: currentDots,
-                  duration: dur,
-                  beatStart: barPos,
-                  beamCount: 0,
+                  ...shared,
                   annotations: buildRestAnnotations(stmt.aboveLabels, stmt.belowLabels),
                   articulations: normalizeArticulations(stmt.articulations, diagnostics),
-                  dynamic: normalizeDynamics(stmt.dynamics, diagnostics),
-                  tupletIds,
-                  voiceId: cfg.voiceId,
-                  staffId: cfg.staffId,
                   stemRole: currentStemRole !== 'neutral' ? currentStemRole : undefined,
-                  span: stmt.span,
                 }
               : {
                   kind: 'spacer',
-                  id: evId,
-                  baseDen: currentDurationDen,
-                  dots: currentDots,
-                  duration: dur,
-                  beatStart: barPos,
-                  beamCount: 0,
-                  dynamic: normalizeDynamics(stmt.dynamics, diagnostics),
-                  tupletIds,
-                  voiceId: cfg.voiceId,
-                  staffId: cfg.staffId,
-                  span: stmt.span,
+                  ...shared,
                 }
           );
           recordHairpins(evId, stmt.hairpins);
@@ -2502,6 +2559,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     graceBeamGroup: 0,
     tuplet: 0,
     tempo: 0,
+    pitchMeta: new WeakMap(),
   };
 
   const grandNode = ast.statements.find(
