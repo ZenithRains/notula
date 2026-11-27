@@ -38,6 +38,7 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
     dots: col.dots.map((d) => shiftItemX(d, dx)),
     restGlyph: col.restGlyph ? shiftItemX(col.restGlyph, dx) : null,
     breathGlyph: col.breathGlyph ? shiftItemX(col.breathGlyph, dx) : null,
+    tremoloGlyph: col.tremoloGlyph ? shiftItemX(col.tremoloGlyph, dx) : null,
     unBeamedStem: col.unBeamedStem ? shiftItemX(col.unBeamedStem, dx) : null,
     unBeamedFlag: col.unBeamedFlag ? shiftItemX(col.unBeamedFlag, dx) : null,
     graceItems: col.graceItems.map((gi) => shiftItemX(gi, dx)),
@@ -72,6 +73,7 @@ export function recomputeColumnExtents(col: ColumnLayout): ColumnLayout {
   for (const d of col.dots) spanB(d.bbox);
   if (col.restGlyph) spanB(col.restGlyph.bbox);
   if (col.breathGlyph) spanB(col.breathGlyph.bbox);
+  if (col.tremoloGlyph) spanB(col.tremoloGlyph.bbox);
   if (col.unBeamedFlag) spanB(col.unBeamedFlag.bbox);
   if (col.unBeamedStem) {
     const ht = col.unBeamedStem.thickness / 2;
@@ -351,6 +353,7 @@ function nonBreathRightExtent(col: ColumnLayout): number {
   for (const arp of col.arpeggios) maxX = Math.max(maxX, arp.bbox.maxX);
   for (const d of col.dots) maxX = Math.max(maxX, d.bbox.maxX);
   if (col.restGlyph) maxX = Math.max(maxX, col.restGlyph.bbox.maxX);
+  if (col.tremoloGlyph) maxX = Math.max(maxX, col.tremoloGlyph.bbox.maxX);
   if (col.unBeamedFlag) maxX = Math.max(maxX, col.unBeamedFlag.bbox.maxX);
   if (col.unBeamedStem) {
     maxX = Math.max(maxX, col.unBeamedStem.x1 + col.unBeamedStem.thickness / 2);

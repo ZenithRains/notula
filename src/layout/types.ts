@@ -35,6 +35,7 @@ export type GlyphRole =
   | 'pedal'
   | 'arpeggio'
   | 'breathMark'
+  | 'tremolo'
   | 'microNote'
   | 'microRest';
 
@@ -226,6 +227,7 @@ export interface ColumnLayout {
   readonly dots: readonly GlyphBox[];
   readonly restGlyph: GlyphBox | null;
   readonly breathGlyph: GlyphBox | null;
+  readonly tremoloGlyph: GlyphBox | null;
   readonly unisonMergedIntoV1?: boolean;
   readonly unBeamedStem: LineShape | null;
   readonly unBeamedFlag: GlyphBox | null;

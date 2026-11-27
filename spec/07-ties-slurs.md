@@ -110,6 +110,21 @@ export interface BezierCurveShape {
     - 若存在障碍碰撞，计算所需垂直抬升量 `deficit`：在最多 `maxIter = 8` 次迭代中，更新抬升后的端点/拱高 `h' = h + deficit * 1.35`，**并按最新弦向量 `(P3' - P0')` 重新按 `0.25 / 0.75 + h' * N'` 重建 `P1', P2'`**（绝对不单独垂向拉扯旧 `P1, P2`，从而在陡弦抬升后依然严格满足 `TIE-04` 弦投影单调有序条件！）。
     - 若达到 `maxIter = 8` 仍有轻微碰撞，保留最后一次安全外移轮廓作为有界回退（保证永不死循环）。
 
+### `SLUR-05` 跨系统多障碍避让与复调声部隔离方向判定 `[VERIFY-BOOK]`
+- **出处**：Gould *Behind Bars* p. 113–118；`SYS-04`、`POLY-02`。
+- **定义**：
+  1. **全列非豁免障碍物完备收集（`collectColumnSlurObstacles`）**：
+     - 除符头、加线、未成杠符干与倚音外，同步收集同列 `accidentals`、`dots`、`unBeamedFlag`、`restGlyph` 与 `breathGlyph` 的实际 `bbox`（全部附带宿主 `eventId`）；
+     - 所有 `beamedStems` 线段障碍亦附带 `eventId: s.sourceId`，且仅当 `exemptId && s.sourceId === exemptId` 时豁免，确保复调对位声部的符干、变音记号、附点、符尾、休止符与呼吸记号在弧线扫掠路径内永不被误豁免。
+  2. **声部过滤混合朝向方向判定（`computeSlurDirection` & `layoutSlurs`）**：
+     - 当圆滑线起止柱带有 `event.voiceId` 或复调 `stemRole`（`'up' | 'down'`）时，在计算 `forcedRole` 与 `noteDirs` 前严格过滤跨度柱列，仅保留与起/止端同声部（`col.event.voiceId === anchorVoiceId`）的柱序列；
+     - 跨系统断行时 `systems.ts` 同样先按 `f.col.event.voiceId` 过滤 `spannedCols` 再调用 `computeSlurDirection`，保证交错拍位的 `v1`（`stemRole: 'up'` -> `dir = +1`）与 `v2`（`stemRole: 'down'` -> `dir = -1`）绝不因夹杂对位声部柱而发生弧向反转。
+  3. **跨系统半弧符杠与连音包络清障（`layoutCrossSystemSlurHalf`）**：
+     - `layoutCrossSystemSlurHalf` 接收尾随参数 `beams: readonly PolygonShape[] = []` 与 `tupletBoxes: readonly BBox[] = []`（由 `systems.ts` 传入当前系统的 `beamPolygons` 与 `tupletRes.boxes`），在开端边缘抬升（`nearLeftOpen` / `nearRightOpen`）及 `liftSlurCurveOverObstacles` 迭代之前将全部符杠多边形包围盒与连音符括弧/数字包围盒注入 `obsList`，确保跨行传出/传入/桥接半弧彻底避开连音数字、括弧与斜向符杠。
+- **可测不变量（Invariants）**：
+  - 跨系统断行的连音符圆滑线（如 `\tuplet 3/2 { g'4( a' b' } | \tuplet 3/2 { c''4 b' a' } g'2)`）在断行两侧与全部连音括弧、连音数字及符杠多边形保持零交叉净空。
+  - 交错拍位的双声部跨小节/跨系统圆滑线（`<< { c''4 d'' e''4( g'' | a''4) b'' c'''2 } \\ { e'2 g'4( c'' | d'4) e' f'2 } >>`）严格维持 `v1` 朝上（`dir = +1`）、`v2` 朝下（`dir = -1`），且弧线避开对位声部的符干、变音记号、休止符与符杠。
+
 ### 可测不变量（Invariants）与黄金测试乐句
 - **不变量**：
   1. 任意 `BezierCurveShape` 在 `t = 0` 与 `t = 1` 处的上下弧欧氏距离严格等于 `0.10 sp ± 1e-4`；在 `t = 0.5` 处严格等于 `0.22 sp ± 1e-4`。

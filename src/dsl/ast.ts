@@ -28,6 +28,7 @@ export type OrnamentKind = 'trill' | 'prall' | 'mordent' | 'turn';
 export type PedalKind = 'on' | 'off';
 export type ArpeggioKind = 'normal' | 'up' | 'down';
 export type BreathMarkKind = 'comma' | 'caesura';
+export type TremoloDiv = 8 | 16 | 32;
 export type OttavaShift = -1 | 0 | 1;
 export type MarkPlacement = 'auto' | 'above' | 'below';
 export type DynamicKind = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff' | 'sfz' | 'fp';
@@ -63,6 +64,11 @@ export interface ArpeggioAst {
 
 export interface BreathMarkAst {
   readonly kind: BreathMarkKind;
+  readonly span: Span;
+}
+
+export interface TremoloAst {
+  readonly kind: TremoloDiv;
   readonly span: Span;
 }
 
@@ -156,6 +162,7 @@ export type AstStatement =
       readonly pedals?: readonly PedalMarkAst[];
       readonly arpeggios?: readonly ArpeggioAst[];
       readonly breathMarks?: readonly BreathMarkAst[];
+      readonly tremolos?: readonly TremoloAst[];
       readonly span: Span;
     }
   | {
@@ -199,6 +206,7 @@ export type AstStatement =
       readonly pedals?: readonly PedalMarkAst[];
       readonly arpeggios?: readonly ArpeggioAst[];
       readonly breathMarks?: readonly BreathMarkAst[];
+      readonly tremolos?: readonly TremoloAst[];
       readonly span: Span;
     }
   | {

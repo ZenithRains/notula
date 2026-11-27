@@ -1,4 +1,5 @@
 import type { BaseDurationDen, BreathMarkKind, ClefName } from '../dsl/ast.js';
+import { tremoloStrokeCount } from '../ir/analyze.js';
 import type { NoteOrChordEventIR, PitchIR, RestEventIR, VoiceStemRole } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { layoutChordAccidentals } from './accidentals.js';
@@ -6,6 +7,7 @@ import { buildBelowAnnotationLocalItems, resolveHighlightColor } from './annotat
 import { buildLedgerLines, diatonicToStaffStep } from './staff.js';
 import {
   makeGlyphBox,
+  shiftItemY,
   type ColumnLayout,
   type GlyphBox,
   type LineShape,
@@ -26,6 +28,20 @@ export const BREATH_CONSTANTS = {
   scale: 1.0,
   beamClearGap: 0.35,
 } as const;
+
+export const TREMOLO_CONSTANTS = {
+  stemTipPad: 0.45,
+  headPad: 0.45,
+  flagStemExtra: 1.0,
+  wholeNoteGap: 0.55,
+  scale: 1.0,
+} as const;
+
+export function tremoloGlyphForStrokes(strokes: number): SmuflGlyphName {
+  if (strokes <= 1) return 'tremolo1';
+  if (strokes === 2) return 'tremolo2';
+  return 'tremolo3';
+}
 
 /**
  * PHR-02: Build a breath mark (`breathMarkComma` or `caesura`) right of `anchorRightX`
@@ -199,6 +215,7 @@ export function layoutRestColumn(
     dots,
     restGlyph,
     breathGlyph,
+    tremoloGlyph: null,
     unBeamedStem: null,
     unBeamedFlag: null,
     graceItems: [],
@@ -449,6 +466,87 @@ export function layoutNoteColumn(
     }
   }
 
+  const headCenterX =
+    heads.length > 0 ? (heads[0]!.glyph.bbox.minX + heads[0]!.glyph.bbox.maxX) / 2 : 0.59;
+  const evColor = resolveHighlightColor(event.highlight, palette);
+
+  // TREM-02: Single-note & chord stem/whole-note tremolos (beamed tremolos deferred to systems.ts)
+  let tremoloGlyph: GlyphBox | null = null;
+  const strokes = event.tremolo ? tremoloStrokeCount(event.baseDen, event.tremolo) : 0;
+  if (strokes > 0 && !isBeamed && unBeamedStem && stemDir !== null && stemCenterXRel !== null) {
+    const dirSign = stemDir === 'up' ? 1 : -1;
+    const headOuterY =
+      stemDir === 'up'
+        ? sortedNotes[sortedNotes.length - 1]!.step * 0.5 + 0.5
+        : sortedNotes[0]!.step * 0.5 - 0.5;
+    const tremGlyphName = tremoloGlyphForStrokes(strokes);
+    const scale = TREMOLO_CONSTANTS.scale;
+    const gH = metrics.glyphs[tremGlyphName].height * scale;
+    const reqSpan =
+      gH +
+      TREMOLO_CONSTANTS.headPad +
+      TREMOLO_CONSTANTS.stemTipPad +
+      (unBeamedFlag ? TREMOLO_CONSTANTS.flagStemExtra : 0);
+    if (Math.abs(unBeamedStem.y2 - headOuterY) < reqSpan) {
+      const y2Old = unBeamedStem.y2;
+      const y2New = headOuterY + dirSign * reqSpan;
+      unBeamedStem = { ...unBeamedStem, y2: y2New };
+      if (unBeamedFlag) {
+        unBeamedFlag = shiftItemY(unBeamedFlag, y2New - y2Old);
+      }
+    }
+    const tremY = unBeamedFlag
+      ? headOuterY + dirSign * (TREMOLO_CONSTANTS.headPad + gH / 2 + 0.15)
+      : (headOuterY + unBeamedStem.y2) / 2;
+    tremoloGlyph = makeGlyphBox(
+      tremGlyphName,
+      stemCenterXRel,
+      tremY,
+      'tremolo',
+      metrics,
+      scale,
+      event.id,
+      evColor,
+      event.highlight
+    );
+  } else if (strokes > 0 && stemDir === null) {
+    const dirSign =
+      stemRole === 'up'
+        ? 1
+        : stemRole === 'down'
+          ? -1
+          : chooseStemDirection(steps) === 'up'
+            ? 1
+            : -1;
+    let outerRefY =
+      dirSign === 1
+        ? (heads.length > 0 ? heads[heads.length - 1]!.y : 0) + 0.5
+        : (heads.length > 0 ? heads[0]!.y : 0) - 0.5;
+    for (const ll of ledgerLines) {
+      const ht = ll.thickness / 2;
+      if (dirSign === 1) {
+        outerRefY = Math.max(outerRefY, ll.y1 + ht, ll.y2 + ht);
+      } else {
+        outerRefY = Math.min(outerRefY, ll.y1 - ht, ll.y2 - ht);
+      }
+    }
+    const tremGlyphName = tremoloGlyphForStrokes(strokes);
+    const scale = TREMOLO_CONSTANTS.scale;
+    const gH = metrics.glyphs[tremGlyphName].height * scale;
+    const tremY = outerRefY + dirSign * (TREMOLO_CONSTANTS.wholeNoteGap + gH / 2);
+    tremoloGlyph = makeGlyphBox(
+      tremGlyphName,
+      headCenterX,
+      tremY,
+      'tremolo',
+      metrics,
+      scale,
+      event.id,
+      evColor,
+      event.highlight
+    );
+  }
+
   // DOT-01: Augmentation dots (inherit pitch color when matched)
   const dots: GlyphBox[] = [];
   if (event.dots > 0) {
@@ -495,6 +593,7 @@ export function layoutNoteColumn(
   if (unBeamedStem) {
     ext(unBeamedStem.x1 - unBeamedStem.thickness / 2, unBeamedStem.x1 + unBeamedStem.thickness / 2);
   }
+  if (tremoloGlyph) ext(tremoloGlyph.bbox.minX, tremoloGlyph.bbox.maxX);
 
   const breathGlyph = event.breathMark
     ? buildBreathGlyph(event.breathMark, rightExtent, metrics)
@@ -503,9 +602,6 @@ export function layoutNoteColumn(
     ext(breathGlyph.bbox.minX, breathGlyph.bbox.maxX);
   }
 
-  const headCenterX =
-    heads.length > 0 ? (heads[0]!.glyph.bbox.minX + heads[0]!.glyph.bbox.maxX) / 2 : 0.59;
-  const evColor = resolveHighlightColor(event.highlight, palette);
   const belowLabelLocal =
     event.annotations && event.annotations.below.length > 0
       ? buildBelowAnnotationLocalItems(
@@ -531,6 +627,7 @@ export function layoutNoteColumn(
     dots,
     restGlyph: null,
     breathGlyph,
+    tremoloGlyph,
     unBeamedStem,
     unBeamedFlag,
     graceItems: [],

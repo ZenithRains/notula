@@ -1,6 +1,6 @@
 # Spec 14 — 奏法记号、装饰音、力度记号、延长音与渐变力度连线规范
 
-本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）、渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）、钢琴延音踏板记号（`PEDAL-01`–`PEDAL-02`）、和弦琶音记号（`ARP-01`–`ARP-02`）与呼吸记号/顿音（`PHR-01`–`PHR-02`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络、调性感知装饰音、物理踏板延音、琶音滚动发声与呼吸分句缩尾实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`、`AUD-09`、`AUD-10`、`AUD-11`）。
+本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）、渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）、钢琴延音踏板记号（`PEDAL-01`–`PEDAL-02`）、和弦琶音记号（`ARP-01`–`ARP-02`）、呼吸记号/顿音（`PHR-01`–`PHR-02`）与杆上震音记号（`TREM-01`–`TREM-02`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络、调性感知装饰音、物理踏板延音、琶音滚动发声、呼吸分句缩尾与震音分拍实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`、`AUD-09`、`AUD-10`、`AUD-11`、`AUD-12`）。
 
 ---
 
@@ -417,7 +417,59 @@
 
 ---
 
-## 8. 黄金测试乐句（Golden Test Snippets）
+## 8. 杆上震音记号（Stem Tremolos: `\tremolo 8 | 16 | 32`）
+
+### `TREM-01` DSL 后缀语法、斜杠减算规则与 Music IR 归一 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法；Gould *Behind Bars* p. 224–226。
+- **定义**：
+  1. **DSL 记法（`TremoloDiv = 8 | 16 | 32`）**：
+     - 支持作为后缀附着于音符（`note`）与和弦（`chord`）：`\tremolo 8`、`\tremolo 16`、`\tremolo 32`（可与 `~`、`(`、`)`、`[`、`]`、奏法、力度、渐变连线、踏板、装饰音、呼吸记号、文本标注及 `@tag` 任意交错附着）。
+  2. **宿主约束与诊断码**：
+     - 参数缺失或非 `8 | 16 | 32` 报 `PARSE_INVALID_TREMOLO`；
+     - 显式方向前缀 `^\tremolo` / `_\tremolo` / `-\tremolo` 报警告 `PARSE_INVALID_TREMOLO_PLACEMENT` 并忽略方向；
+     - 休止符（`r<dur>` / `\measureRest`）附着报 `PARSE_REST_POSTFIX`；空白占位符（`s<dur>`）附着报 `PARSE_SPACER_POSTFIX`；孤立命令报 `PARSE_ORPHAN_POSTFIX`；
+     - 倚音块（`\grace` / `\acciaccatura`）内附着报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略；
+     - 同事件多处 `\tremolo` 冲突报警告 `IR_CONFLICTING_TREMOLO` 并保留首个合法分拍值。
+  3. **斜杠减算规则（`tremoloStrokeCount(baseDen, div)`）与 coarse 守卫**：
+     - 目标总横杠数 `target = (div === 8 ? 1 : div === 16 ? 2 : 3)`，减去宿主基础符杠/符尾数 `beamCountForBaseDen(baseDen)`（`1/2/4 -> 0`、`8 -> 1`、`16 -> 2`、`32 -> 3`）：
+       $$\text{strokes} = \text{target} - \text{beamCountForBaseDen}(\text{baseDen})$$
+     - 若 `strokes <= 0`（如 `c'8\tremolo 8` 得 `0`、`c'16\tremolo 8` 得 `-1`），发出警告 `IR_TREMOLO_TOO_COARSE` 并忽略（不写入 `ev.tremolo`）；否则写入 `NoteOrChordEventIR.tremolo: TremoloDiv`（如 `c'8\tremolo 32` 减算为 `3 - 1 = 2` 道斜杠）。
+- **可测不变量（Invariants）**：
+  - `c'1\tremolo 16`、`c'2\tremolo 16`、`c'4\tremolo 32`、`c'8\tremolo 32`（`strokes = 2`）、`<c' e' g'>2\tremolo 8` 均合法且零诊断。
+  - `c'8\tremolo 8` 与 `c'16\tremolo 8` 稳定触发 `IR_TREMOLO_TOO_COARSE` 且 `ev.tremolo === undefined`；`c'4\tremolo 64`、`c'4^\tremolo 16`、`r4\tremolo 16`、独立 `\tremolo 16`、`c'4\tremolo 8\tremolo 16` 与 `\grace { c'8\tremolo 16 }` 分别稳定触发对应诊断码。
+
+---
+
+### `TREM-02` Bravura 1.482 度量、纯 `sp` 符干/全音符定位与 SVG 契约 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 117`）与 Gould *Behind Bars* p. 224–227。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**（全部原点居中于 `(0, 0)`）：
+
+| `strokes` | `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `1` | `tremolo1` | `U+E220` | `[-0.6, -0.372]` | `[0.6, 0.376]` | `1.2` | `0.748` |
+| `2` | `tremolo2` | `U+E221` | `[-0.604, -0.748]` | `[0.596, 0.748]` | `1.2` | `1.496` |
+| `3` | `tremolo3` | `U+E222` | `[-0.6, -1.12]` | `[0.6, 1.112]` | `1.2` | `2.232` |
+
+- **纯 `sp` 定位、符干加长与成杠净空 `[VERIFY-BOOK]`**：
+  1. **`TREMOLO_CONSTANTS`**：`stemTipPad = 0.45 sp`、`headPad = 0.45 sp`、`flagStemExtra = 1.0 sp`、`wholeNoteGap = 0.55 sp`、`scale = 1.0`。
+  2. **独立带干音符/和弦（`!isBeamed && unBeamedStem`）**：
+     - 记 `dirSign = stemDir === 'up' ? 1 : -1`，最外符头外沿 `headOuterY = stemDir === 'up' ? topHeadStep * 0.5 + 0.5 : botHeadStep * 0.5 - 0.5`，最小所需符干跨度 `reqSpan = gH + headPad + stemTipPad + (unBeamedFlag ? flagStemExtra : 0)`；
+     - 若 `|unBeamedStem.y2 - headOuterY| < reqSpan`，自动延长 `unBeamedStem.y2 = headOuterY + dirSign * reqSpan` 并同步垂直平移 `unBeamedFlag`（`y2New - y2Old`）；
+     - 震音中心定位在 `(stemCenterXRel, tremY)`：无符尾音符取 `(headOuterY + unBeamedStem.y2) / 2`，带符尾音符取 `headOuterY + dirSign * (headPad + gH / 2 + 0.15)` 避让符尾墨迹。
+  3. **全音符（`stemDir === null`）**：
+     - 按 `stemRole` 或 `chooseStemDirection(steps)` 决定放置侧 `dirSign`，越过最外符头及对应侧加线 `outerRefY` 留足 `wholeNoteGap = 0.55 sp` 垂直置于 `(headCenterX, outerRefY + dirSign * (wholeNoteGap + gH / 2))`，并将 `tremoloGlyph.bbox` 计入列宽 `leftExtent` / `rightExtent`。
+  4. **成杠音组（`beaming.ts` + `systems.ts`）**：
+     - `layoutMeasureBeams` 对含震音的成杠组提升最小符干总跨度下限：`minStemSpan = Math.max(minStemSpan, 3.0 + maxTrem * 0.55)`；
+     - 符杠斜率与符干确立后，`systems.ts` 按当前音符的 `beamStackH = beamCount * beamThickness + max(0, beamCount - 1) * beamSpacing` 计算最内侧符杠缘 `beamInnerY = bs.y2 - dirSign * beamStackH`，将 `tremolo` 居中于 `(bs.x1, (headOuterY + beamInnerY) / 2)` 并计入障碍供圆滑线/奏法避让。
+  5. **SVG / HAST 溯源与矢量输出**：
+     - `GlyphBox` 使用 `role: 'tremolo'`（`.notula-tremolo`）与 `sourceId: event.id`，在 Font `<text>` 与 Standalone `<path>` 模式下均输出 `data-event-id`（HAST `dataEventId`），支持 `@hl` 着色与实时试听高亮。
+- **可测不变量（Invariants）**：
+  - `tremolo1` / `tremolo2` / `tremolo3` 的本地原点居于字形几何中心 `(0, 0)`，`bbox` 与 `spec/smufl-mvp-metrics.json` 误差 `<= 0.001 sp`。
+  - 四分/二分/独立八分/成杠八分/十六分震音字形与符头、符尾及最内侧符杠均无垂直重叠（全音符清晰清除外侧加线 `>= 0.55 sp`）；`.notula-tremolo` 在 Font 与 Standalone `<path>` 模式下均携带 `data-event-id` 且无 `<text class="notula-glyph">` 残留。
+
+---
+
+## 9. 黄金测试乐句（Golden Test Snippets）
 
 ```lilypond
 % 1. 复合奏法、非豁免圆滑线与延长音同步时钟

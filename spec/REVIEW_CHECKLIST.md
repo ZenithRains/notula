@@ -31,6 +31,9 @@
 | `ACC-04` | `spec/04-accidentals.md` | `cutOutMargin = 0.03 sp`，仅对无括号常规变音记号执行 Column 0 对齐与逐字形可用 `cutOut` 锚点禁区扫描微嵌合（`ACC-07` 括号单元豁免） | 嵌合过紧导致相邻升降号视觉粘连或特定字体缺少某象限 `cutOut` 锚点 | Gould p. 80–82 / SMuFL Anchors |
 | `PHR-02` | `spec/14-articulations-dynamics.md` | `BREATH_CONSTANTS`：第 5 线上方 `breathMarkComma` 与跨上沿 `caesura` 垂直定位、符杠/高加线净空、右缘与小节线/后继列预留、双声部拍位去重 | 密集符尾/小节线处呼吸逗号与小节线或下一小节首音升号视觉压迫 | Gould p. 166–168 |
 | `AUD-11` | `spec/13-standalone-audio-ecosystem.md` | `\breathe` 截断 `[0.06..0.16] s`（`0.22 * terminalDur`）、`\caesura` 截断 `[0.14..0.32] s`（`0.40 * terminalDur`），取 `min(gateDur, breathCap)` 不改变拍点与 `visualSpans` | 不同速度下长音/短音分句呼吸空隙感与 `\caesura` 实际可辨停顿感 | 试听主观与声学校验 |
+| `SLUR-05` | `spec/07-ties-slurs.md` | 全列障碍扩展（变音/附点/符尾/休止/呼吸/未豁免对位符干）、按 `voiceId` 过滤的混合朝向圆滑线极性、跨系统半弧注入 `beamPolygons` 与 `tupletBoxes` | 极窄多系统折行下双声部反向圆滑线同时穿越连音数字与密排变音记号时的端头拱度 | Gould p. 113–118 |
+| `TREM-02` | `spec/14-articulations-dynamics.md` | `TREMOLO_CONSTANTS`（`stemTipPad = 0.45`, `headPad = 0.45`, `flagStemExtra = 1.0`, `wholeNoteGap = 0.55`），成杠组 `minStemSpan = max(minStemSpan, 3.0 + maxTrem * 0.55)` | 带符尾短音与全音符高加线处震音斜杠间距及多杠成组符干拉长视觉平衡 | Gould p. 224–227 |
+| `AUD-12` | `spec/13-standalone-audio-ecosystem.md` | `subSec = beatSec * (4 / div)`、`MAX_TREMOLO_SLICES = 64`、反弹力度 `velocity * 0.88`（hairpin 区间实时采样）、`sliceDur = stepSec * 0.88`、`visualSpans` 不变 | 极慢乐章震音 64 分片上限阈值与无踏板颗粒感 (`0.88`) 听觉自然度 | 试听主观与声学校验 |
 | `ACC-06` | `spec/04-accidentals.md` | 跨小节延音线经同小节任意延续抑制，首个同音名不同变音的独立音符自动赋予 `(♮)`/`(♯)`/`(♭)` 提示变音 | 跨乐句长延音后同小节内是否仅对首个独立音提示 | Gould p. 80–82 / Read p. 136–138 |
 | `ACC-07` | `spec/04-accidentals.md` | 括号提示单元 `parenGap = 0.04 sp`（倚音缩放 `0.65`），三字形原子右向左排布与跨声部整组平移 | 左右括号与重降/升号侧翼贴合松紧度 | Gould p. 82–83 |
 | `BEAM-01` | `spec/05-beaming.md` | `4/4` 拍连续 4 个 8 分音符合并成一组（不跨第 2–3 拍中线） | 古典声乐（分音节）vs 器乐（合并成半小节）流派差异 | Gould p. 153–157 |
@@ -378,3 +381,18 @@ Cycle 14 聚焦 Bravura `cutOut` 密集变音咬合优化（`ACC-04`）、呼吸
    - `spec/smufl-mvp-metrics.json`（`glyphCount = 114`）锁定 `breathMarkComma`（`U+E4CE`）与 `caesura`（`U+E4D1`）；依据 `BREATH_CONSTANTS` 清障符杠/加线、预留右缘与小节线净空、在复调同拍位去重并产出 `role: 'breathMark'`（无 `data-event-id`、保留 `@hl` 与 `<path>` 导出）。
 3. **分句缩尾试听、延音链末段判断与节奏对齐不变性（`AUD-11`）**：
    - `buildPlaybackTimeline` 仅在延音链终点 `curEntry.ev.breathMark` 处按 `cutSec`（`\breathe` `[0.06..0.16] s`、`\caesura` `[0.14..0.32] s`）计算 `breathCap` 并取 `Math.min(durationSec, breathCap)`，避免与 `\staccato` 双重削减且覆盖滚奏琶音与顶音装饰音，同时严格保持 `visualSpans` 与多谱表节拍时钟不变。
+
+---
+
+## 22. Cycle 15 收敛不变量
+
+Cycle 15 聚焦跨系统复调混合朝向圆滑线精细避让（`SLUR-05`）、杆上震音（`\tremolo 8 | 16 | 32`）从 DSL/IR 减算规则（`TREM-01`）、Bravura `117` 字形纯 `sp` 排版（`TREM-02`）到快速分拍试听实现（`AUD-12`），核心闭环不变量如下：
+
+1. **跨系统全障碍避让与复调声部隔离方向锁定（`SLUR-05`）**：
+   - `collectColumnSlurObstacles` 补全 `accidentals`、`dots`、`unBeamedFlag`、`restGlyph`、`breathGlyph` 及带 `eventId: s.sourceId` 的 `beamedStems`，确保对位声部符干与全部附着记号在跨度清障中永不被误豁免；
+   - `computeSlurDirection`、`layoutSlurs` 与 `systems.ts` 跨系统路径严格按起/止柱 `event.voiceId` 过滤跨度柱列后再解析 `stemRole` / `noteDirs`，杜绝交错拍位下 `v2`（`dir = -1`）与 `v1`（`dir = +1`）圆滑线互相翻转；`layoutCrossSystemSlurHalf` 在边缘抬升与采样迭代前将 `beamPolygons` 与 `tupletRes.boxes` 注入 `obsList`。
+2. **杆上震音 DSL/IR 减算与 Bravura 117 字形纯 `sp` 排版（`TREM-01`、`TREM-02`）**：
+   - 支持音符/和弦附着 `\tremolo 8 | 16 | 32`（拒绝无效数字、休止符/空白占位符、孤立命令，对方向前缀、倚音内标注、重复冲突与 `tremoloStrokeCount(baseDen, div) <= 0` 分别报 `PARSE_INVALID_TREMOLO_PLACEMENT`、`IR_UNSUPPORTED_GRACE_MARK`、`IR_CONFLICTING_TREMOLO` 与 `IR_TREMOLO_TOO_COARSE`）。
+   - `spec/smufl-mvp-metrics.json`（`glyphCount = 117`）锁定居于 `(0, 0)` 原点的 `tremolo1`（`U+E220`）、`tremolo2`（`U+E221`）与 `tremolo3`（`U+E222`）；独立音符按需延长 `unBeamedStem` 并同步平移 `unBeamedFlag`，全音符越过外侧加线 `wholeNoteGap = 0.55 sp`，成杠组提升 `minStemSpan >= 3.0 + maxTrem * 0.55` 并于 `headOuterY` 与 `beamInnerY` 间居中；产出 `.notula-tremolo`（带 `data-event-id`、`@hl` 着色与 Standalone `<path>` 矢量导出）。
+3. **快速分拍试听、渐强包络追踪与 `MAX_TREMOLO_SLICES = 64` 上限（`AUD-12`）**：
+   - `buildPlaybackTimeline` 对携带 `entry.ev.tremolo ?? curEntry.ev.tremolo` 的非装饰音发声音高按 `subSec = entry.beatSec * (4 / tremDiv)` 切分为 `sliceCount ∈ [2, 64]` 枚等距击弦切片（`sliceDur = max(MIN_NOTE_DURATION_SEC, stepSec * 0.88)`），非 hairpin 段施以 `0.88` 轻柔反弹、hairpin 段按真实 `sliceStart` 采样力度与 `gainContour` 切片，并严格维持 `visualSpans` 与 `dist-lib/audio.js` 静默闭包隔离不变。

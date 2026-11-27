@@ -26,6 +26,8 @@ import type {
   PedalKind,
   PedalMarkAst,
   Span,
+  TremoloAst,
+  TremoloDiv,
 } from './ast.js';
 import { MAX_INPUT_LENGTH, tokenize, type Token } from './lexer.js';
 
@@ -44,6 +46,7 @@ const ALL_ORNAMENTS = new Set<OrnamentKind>(['trill', 'prall', 'mordent', 'turn'
 const PEDAL_MAP: Readonly<Record<string, PedalKind>> = { sustainOn: 'on', sustainOff: 'off' };
 const ARPEGGIO_MAP: Readonly<Record<string, ArpeggioKind>> = { arpeggio: 'normal', arpeggioUp: 'up', arpeggioDown: 'down' };
 const BREATH_MAP: Readonly<Record<string, BreathMarkKind>> = { breathe: 'comma', caesura: 'caesura' };
+const VALID_TREMOLO_DIVS = new Set<TremoloDiv>([8, 16, 32]);
 
 function mergeSpan(a: Span, b: Span): Span {
   return { start: a.start, end: b.end };
@@ -206,6 +209,7 @@ export function parse(source: string): AstDocument {
     pedals: PedalMarkAst[];
     arpeggios: ArpeggioAst[];
     breathMarks: BreathMarkAst[];
+    tremolos: TremoloAst[];
     extraBeams: AstStatement[];
     endSpan: Span | null;
   } => {
@@ -223,6 +227,7 @@ export function parse(source: string): AstDocument {
     const pedals: PedalMarkAst[] = [];
     const arpeggios: ArpeggioAst[] = [];
     const breathMarks: BreathMarkAst[] = [];
+    const tremolos: TremoloAst[] = [];
     const extraBeams: AstStatement[] = [];
     let endSpan: Span | null = null;
 
@@ -274,6 +279,34 @@ export function parse(source: string): AstDocument {
       }
       breathMarks.push({ kind, span });
       return true;
+    };
+
+    const parseTremoloPostfix = (cmdSpan: Span, placementOpSpan?: Span): void => {
+      const arg = peek();
+      if (arg.type === 'int') {
+        const intTok = next() as Extract<Token, { type: 'int' }>;
+        endSpan = intTok.span;
+        const sp = mergeSpan(placementOpSpan ?? cmdSpan, intTok.span);
+        if (hostKind === 'rest' || hostKind === 'spacer') {
+          pushHostError(`Tremolo invalid on ${hostKind}`, sp);
+          return;
+        }
+        if (!VALID_TREMOLO_DIVS.has(intTok.value as TremoloDiv)) {
+          err('PARSE_INVALID_TREMOLO', `Invalid tremolo "${intTok.raw}"`, sp);
+          return;
+        }
+        if (placementOpSpan) {
+          warn('PARSE_INVALID_TREMOLO_PLACEMENT', 'Placement ignored on tremolo', sp);
+        }
+        tremolos.push({ kind: intTok.value as TremoloDiv, span: sp });
+        return;
+      }
+      const sp = placementOpSpan ? mergeSpan(placementOpSpan, cmdSpan) : cmdSpan;
+      if (hostKind === 'rest' || hostKind === 'spacer') {
+        pushHostError(`Tremolo invalid on ${hostKind}`, sp);
+      } else {
+        err('PARSE_INVALID_TREMOLO', 'Expected 8, 16, or 32 after \\tremolo', sp);
+      }
     };
 
     const parseArticPostfix = (opSpan: Span, placement: MarkPlacement): boolean => {
@@ -352,12 +385,13 @@ export function parse(source: string): AstDocument {
           // handled above
         } else if (
           arg.type === 'command' &&
-          (arg.name === 'fermata' || ALL_DYNAMICS.has(arg.name as DynamicKind) || ALL_ORNAMENTS.has(arg.name as OrnamentKind) || arg.name in PEDAL_MAP || arg.name in ARPEGGIO_MAP || arg.name in BREATH_MAP)
+          (arg.name === 'fermata' || arg.name === 'tremolo' || ALL_DYNAMICS.has(arg.name as DynamicKind) || ALL_ORNAMENTS.has(arg.name as OrnamentKind) || arg.name in PEDAL_MAP || arg.name in ARPEGGIO_MAP || arg.name in BREATH_MAP)
         ) {
           const cmdTok = next() as Extract<Token, { type: 'command' }>;
           endSpan = cmdTok.span;
           const sp = mergeSpan(opTok.span, cmdTok.span);
           if (cmdTok.name === 'fermata') pushArticulation('fermata', placement, sp);
+          else if (cmdTok.name === 'tremolo') parseTremoloPostfix(cmdTok.span, opTok.span);
           else if (ALL_ORNAMENTS.has(cmdTok.name as OrnamentKind)) pushOrnament(cmdTok.name as OrnamentKind, placement, sp);
           else if (cmdTok.name in PEDAL_MAP) {
             warn('PARSE_INVALID_PEDAL_PLACEMENT', 'Placement ignored on sustain pedal', sp);
@@ -404,6 +438,10 @@ export function parse(source: string): AstDocument {
           if (pushBreath(BREATH_MAP[cmdTok.name]!, sp)) {
             warn('PARSE_INVALID_BREATH_PLACEMENT', 'Placement ignored on breath mark', sp);
           }
+        } else if (arg.type === 'command' && arg.name === 'tremolo') {
+          const cmdTok = next() as Extract<Token, { type: 'command' }>;
+          endSpan = cmdTok.span;
+          parseTremoloPostfix(cmdTok.span, opTok.span);
         } else {
           err('PARSE_INVALID_POSTFIX', 'Expected articulation or fingering after "-"', opTok.span);
         }
@@ -452,6 +490,12 @@ export function parse(source: string): AstDocument {
           pushBreath(BREATH_MAP[t.name]!, cmdTok.span);
           continue;
         }
+        if (t.name === 'tremolo') {
+          const cmdTok = next() as Extract<Token, { type: 'command' }>;
+          endSpan = cmdTok.span;
+          parseTremoloPostfix(cmdTok.span);
+          continue;
+        }
       }
       break;
     }
@@ -471,6 +515,7 @@ export function parse(source: string): AstDocument {
       pedals,
       arpeggios,
       breathMarks,
+      tremolos,
       extraBeams,
       endSpan,
     };
@@ -1096,6 +1141,9 @@ export function parse(source: string): AstDocument {
       default: {
         if (cmd.name === 'fermata' || ALL_DYNAMICS.has(cmd.name as DynamicKind) || ALL_ORNAMENTS.has(cmd.name as OrnamentKind) || cmd.name in PEDAL_MAP || cmd.name in ARPEGGIO_MAP || cmd.name in BREATH_MAP) {
           err('PARSE_ORPHAN_POSTFIX', `Orphan \\${cmd.name}`, cmd.span);
+        } else if (cmd.name === 'tremolo') {
+          const sp = peek().type === 'int' ? mergeSpan(cmd.span, next().span) : cmd.span;
+          err('PARSE_ORPHAN_POSTFIX', `Orphan \\${cmd.name}`, sp);
         } else {
           err('PARSE_UNKNOWN_COMMAND', `Unknown "\\${cmd.name}"`, cmd.span);
         }
@@ -1177,6 +1225,7 @@ export function parse(source: string): AstDocument {
     ...pickRestMarks(post),
     ornaments: post.ornaments.length > 0 ? post.ornaments : undefined,
     arpeggios: post.arpeggios.length > 0 ? post.arpeggios : undefined,
+    tremolos: post.tremolos.length > 0 ? post.tremolos : undefined,
     fingerings: post.fingerings.length > 0 ? post.fingerings : undefined,
   });
 

@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音、踏板物理延音、和弦琶音滚动发声与呼吸/顿音分句缩尾实现（`AUD-01`–`AUD-11`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离、装饰音、踏板物理延音、和弦琶音滚动发声、呼吸/顿音分句缩尾与杆上震音快速分拍实现（`AUD-01`–`AUD-12`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -299,6 +299,31 @@
   - 120 BPM 下 `c'4\breathe`（`0.5 s`）产出 `durationSec = 0.39 s`（`cut = 0.11 s`），`c'4\caesura` 产出 `durationSec = 0.30 s`（`cut = 0.20 s`），后继 `d'4` 仍精确于 `0.50 s` 起音；极端短长音符下 `cutSec` 分别稳定夹紧于 `[0.06, 0.16] s` 与 `[0.14, 0.32] s`。
   - `c'2~ | c'4\breathe` 仅于末段切去 `0.11 s`（总长 `1.39 s`），而 `c'2\breathe~ | c'4` 保持 `1.50 s` 不截断；`c'4-.\breathe` 保留 `\staccato` 的 `0.25 s`（绝不二次减去 `0.11 s`）。
   - 大谱表多声部在 `\breathe` / `\caesura`（含休止符标记）后所有 `startSec` 严格齐拍，`visualSpans` 保持原始 `[0, 0.5)` 不变。
+
+---
+
+## AUD-12：杆上震音快速分拍试听（Stem Tremolo Subdivision Playback）
+- **置信度**：`[STANDARD]` / `[VERIFY-BOOK]`
+- **规则出处**：`TREM-01`（`NoteOrChordEventIR.tremolo`）、`AUD-01` 延音线合并、`AUD-05` 连续渐变包络、`AUD-06` 分段速度时钟与 `AUD-04` `visualSpans` 不变性。
+- **数学定义**：
+  1. **适用对象与延音线继承**：
+     - 对所有非装饰音目标音高（`!ev.ornament || pitch !== ornamentTargetPitch`）的 `NoteOrChordEventIR`，若起音或延音线末段携带震音标记（`tremDiv = entry.ev.tremolo ?? curEntry.ev.tremolo`，取值 `8 | 16 | 32`），将该音高的发声区间 `[pitchStartSec, pitchStartSec + pitchDurSec]` 拆分为等距快速重复击弦切片。
+  2. **分拍切分与 `MAX_TREMOLO_SLICES = 64` 上限守卫**：
+     - 依据当前拍长 `entry.beatSec` 计算单拍细分基准时长：
+       $$\text{subSec} = \text{entry.beatSec} \cdot \frac{4}{\text{tremDiv}}$$
+       （`8 -> 0.5 * beatSec`、`16 -> 0.25 * beatSec`、`32 -> 0.125 * beatSec`）；
+     - 切片总数：
+       $$\text{sliceCount} = \min\!\left(64,\; \max\!\left(2,\; \left\lfloor\frac{\text{pitchDurSec} + 10^{-6}}{\text{subSec}}\right\rfloor\right)\right)$$
+     - 步长与单音发声时长：
+       $$\text{stepSec} = \frac{\text{pitchDurSec}}{\text{sliceCount}},\qquad \text{sliceDur} = \max(\text{MIN\_NOTE\_DURATION\_SEC},\; \text{stepSec} \cdot 0.88)$$
+     - 第 `k ∈ [0, sliceCount - 1]` 枚切片起音时刻为 $\text{sliceStart} = \text{pitchStartSec} + k \cdot \text{stepSec}$，保留 `eventId: ev.id`、`staffId`、`voiceId`、`midi`、`frequencyHz` 与 `isGrace: false`。
+  3. **轻柔反弹力度、渐强包络追踪与 `visualSpans` 不变性**：
+     - 首击（`k === 0`）采用全起音力度 `velocity`（若存在 `entry.sustainVel` 则仅首击写出 `sustainVelocity`）；
+     - 后续反弹击弦（`k >= 1`）：若所属谱表包含 hairpin（`hasStaffHairpins`），按 `sliceStart` 实时采样连续力度轮廓 $\min(1,\; \text{sampleContourAt}(\text{sliceStart}) \cdot (\text{sustainVel} \neq \text{undefined} ? 1 : \text{attackBoost}))$ 并附带 `[sliceStart, sliceStart + sliceDur]` 切片的 `gainContour`；否则采用轻柔反弹倍率 `velocity * 0.88`；
+     - `visualSpans` 保持宿主完整 `[visMinStart, visMaxEnd)` 不变（绝不因震音切片拆碎实时跟随高亮状态），同时因 `sliceDur = 0.88 * stepSec < stepSec` 自然与 `AUD-09` 延音踏板同音重击截断协调（中间击弦保持颗粒感而末击延留至踏板释放）。
+- **可测不变量（Invariants）**：
+  - `120 BPM` 下 `c'2\tremolo 16` 产出 `8` 枚切片（`stepSec = 0.125 s`、`durationSec = 0.11 s`），`c'4\tremolo 32` 产出 `8` 枚切片（`stepSec = 0.0625 s`），`<c' e' g'>2\tremolo 8` 产出 `3 * 4 = 12` 枚切片，全部携带 `eventId: ev.id` 且 `visualSpans` 保持单段 `[0, 1.0)` 不变。
+  - `c'2\p\<\tremolo 16 c'4\f\!` 呈现单调递增的切片起音 `velocity` 与 `gainContour`；极慢长音（如 `\tempo 4 = 20 c'1\tremolo 32~ | c'1~ | c'1`）严格受限于 `MAX_TREMOLO_SLICES = 64` 上限。
 
 ---
 

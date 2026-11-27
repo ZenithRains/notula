@@ -150,6 +150,10 @@ const MVP_GLYPHS = [
   // Cycle 14 Breath Marks & Caesura (2)
   'breathMarkComma',
   'caesura',
+  // Cycle 15 Stem Tremolos (3)
+  'tremolo1',
+  'tremolo2',
+  'tremolo3',
 ];
 
 async function fetchJson(url) {
@@ -304,8 +308,8 @@ export const BRAVURA_METRICS: SmuflMetrics = {
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 114) {
-    throw new Error(`Expected 114 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 117) {
+    throw new Error(`Expected 117 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

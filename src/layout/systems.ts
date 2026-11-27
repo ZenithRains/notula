@@ -18,6 +18,7 @@ function safeSubDur(a: Rational, b: Rational): Rational {
   }
   return rational(1, 8);
 }
+import { tremoloStrokeCount } from '../ir/analyze.js';
 import type { BarlineKind } from '../dsl/ast.js';
 import type {
   BeamGroupIR,
@@ -79,7 +80,14 @@ import {
   PREAMBLE_CONSTANTS,
   type SyncPreambleInput,
 } from './staff.js';
-import { BREATH_CONSTANTS, chooseStemDirection, layoutNoteColumn, layoutRestColumn } from './stems-chords.js';
+import {
+  BREATH_CONSTANTS,
+  chooseStemDirection,
+  layoutNoteColumn,
+  layoutRestColumn,
+  TREMOLO_CONSTANTS,
+  tremoloGlyphForStrokes,
+} from './stems-chords.js';
 import {
   computeSlurDirection,
   computeTieGroupDirections,
@@ -578,8 +586,15 @@ function precomputeCrossMeasureIncoming(
         if (f.col && t.col) {
           const lo = Math.min(f.orderIdx, t.orderIdx);
           const hi = Math.max(f.orderIdx, t.orderIdx);
-          const spanned = colsInOrder.slice(lo, hi + 1);
-          const dir = computeSlurDirection(spanned.length > 0 ? spanned : [f.col, t.col]);
+          const rawSpanned = colsInOrder.slice(lo, hi + 1);
+          const anchorVoiceId = f.col.event.voiceId ?? t.col.event.voiceId;
+          const spanned =
+            anchorVoiceId !== undefined
+              ? rawSpanned.filter((c) => c.event.voiceId === anchorVoiceId)
+              : rawSpanned;
+          const fallback =
+            f.col.stemRole === 'up' || f.col.stemRole === 'down' ? [f.col, t.col] : [t.col, f.col];
+          const dir = computeSlurDirection(spanned.length > 0 ? spanned : fallback);
           if (dir === -1 && t.col.stemDir === 'down' && t.col.stemCenterXRel !== null) {
             perMeasure[t.measureIdx]!.slurDownStemTargetIds.add(slur.toEventId);
           }
@@ -2285,6 +2300,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         for (const d of col.dots) colItems.push(shiftItemX(d, x));
         if (col.restGlyph) colItems.push(shiftItemX(col.restGlyph, x));
         if (col.breathGlyph) colItems.push(shiftItemX(col.breathGlyph, x));
+        if (col.tremoloGlyph) colItems.push(shiftItemX(col.tremoloGlyph, x));
         if (col.unBeamedStem) colItems.push(shiftItemX(col.unBeamedStem, x));
         if (col.unBeamedFlag) colItems.push(shiftItemX(col.unBeamedFlag, x));
 
@@ -2330,6 +2346,41 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
           beamedStems.push(...res.stems);
           beamPolygons.push(...res.polygons);
         }
+      }
+
+      // TREM-02: Position beamed note/chord tremolos centered between outer notehead and innermost beam
+      for (const { col } of staffCols) {
+        if (!col.isBeamed || col.event.kind !== 'notes' || !col.event.tremolo) continue;
+        const bs = beamedStems.find((s) => s.sourceId === col.event.id);
+        if (!bs) continue;
+        const strokes = tremoloStrokeCount(col.event.baseDen, col.event.tremolo);
+        if (strokes <= 0) continue;
+        const dirSign = bs.y2 >= bs.y1 ? 1 : -1;
+        const beamStackH =
+          col.event.beamCount * metrics.engravingDefaults.beamThickness +
+          Math.max(0, col.event.beamCount - 1) * metrics.engravingDefaults.beamSpacing;
+        const beamInnerY = bs.y2 - dirSign * beamStackH;
+        const headOuterY =
+          col.heads.length > 0
+            ? dirSign === 1
+              ? col.heads[col.heads.length - 1]!.y + 0.5
+              : col.heads[0]!.y - 0.5
+            : 0;
+        const tremY = (headOuterY + beamInnerY) / 2;
+        const evColor = resolveHighlightColor(col.event.highlight, options.palette);
+        colItems.push(
+          makeGlyphBox(
+            tremoloGlyphForStrokes(strokes),
+            bs.x1,
+            tremY,
+            'tremolo',
+            metrics,
+            TREMOLO_CONSTANTS.scale,
+            col.event.id,
+            evColor,
+            col.event.highlight
+          )
+        );
       }
 
       // PHR-02: Lift interior beamed breath marks above colliding beam polygons
@@ -2461,8 +2512,15 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         if (!f || !to || f.systemIdx === to.systemIdx) continue;
         const lo = Math.min(f.staffOrderIdx, to.staffOrderIdx);
         const hi = Math.max(f.staffOrderIdx, to.staffOrderIdx);
-        const spannedCols = staffOrderedCols.slice(lo, hi + 1);
-        const dir = computeSlurDirection(spannedCols.length > 0 ? spannedCols : [f.col, to.col]);
+        const rawSpannedCols = staffOrderedCols.slice(lo, hi + 1);
+        const anchorVoiceId = f.col.event.voiceId ?? to.col.event.voiceId;
+        const spannedCols =
+          anchorVoiceId !== undefined
+            ? rawSpannedCols.filter((c) => c.event.voiceId === anchorVoiceId)
+            : rawSpannedCols;
+        const fallbackCols =
+          f.col.stemRole === 'up' || f.col.stemRole === 'down' ? [f.col, to.col] : [to.col, f.col];
+        const dir = computeSlurDirection(spannedCols.length > 0 ? spannedCols : fallbackCols);
         if (f.systemIdx === sysIdx || to.systemIdx === sysIdx || (sysIdx > f.systemIdx && sysIdx < to.systemIdx)) {
           const isOut = f.systemIdx === sysIdx;
           const isIn = to.systemIdx === sysIdx;
@@ -2478,7 +2536,9 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
             staffCols,
             tieShapes,
             isOut || isIn ? undefined : [preRight, closingBarlineLeftInkX],
-            stageA.boxes
+            stageA.boxes,
+            beamPolygons,
+            tupletRes.boxes
           );
           if (half) slurShapes.push(half);
         }

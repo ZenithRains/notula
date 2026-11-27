@@ -1,3 +1,4 @@
+import { tremoloStrokeCount } from '../ir/analyze.js';
 import type { BeamGroupIR, NoteOrChordEventIR } from '../ir/types.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { resolveHighlightColor } from './annotations.js';
@@ -205,15 +206,22 @@ export function layoutBeamGroup(
   );
 
   let maxBeams = 1;
+  let maxTrem = 0;
   for (const c of cols) {
     maxBeams = Math.max(maxBeams, c.event.beamCount);
+    if (c.event.kind === 'notes' && c.event.tremolo) {
+      maxTrem = Math.max(maxTrem, tremoloStrokeCount(c.event.baseDen, c.event.tremolo));
+    }
   }
-  const minStemSpan =
+  let minStemSpan: number =
     maxBeams >= 3
       ? BEAM_CONSTANTS.minSpan3Beams
       : maxBeams === 2
         ? BEAM_CONSTANTS.minSpan2Beams
         : BEAM_CONSTANTS.minSpan1Beam;
+  if (maxTrem > 0) {
+    minStemSpan = Math.max(minStemSpan, 3.0 + maxTrem * 0.55);
+  }
 
   // BEAM-04: Concave/convex flat-beam rule
   const yFirst = headRefYs[0]!;
@@ -333,7 +341,7 @@ export function layoutBeamGroup(
     const minBound = computeMinValidOuterY0(slope);
 
     const candOuterY0s = new Set<number>();
-    const idealShift = BEAM_CONSTANTS.idealStemLength - minStemSpan;
+    const idealShift = Math.max(0, BEAM_CONSTANTS.idealStemLength - minStemSpan);
     candOuterY0s.add(minBound);
     candOuterY0s.add(minBound + dirSign * idealShift);
 

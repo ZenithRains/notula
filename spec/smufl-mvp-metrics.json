@@ -7,7 +7,7 @@
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 114,
+  "glyphCount": 117,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -2103,6 +2103,54 @@
       "width": 1.536,
       "height": 2.132,
       "advanceWidth": 1.54,
+      "anchors": null
+    },
+    "tremolo1": {
+      "codepoint": "U+E220",
+      "unicode": "",
+      "bBoxSW": [
+        -0.6,
+        -0.372
+      ],
+      "bBoxNE": [
+        0.6,
+        0.376
+      ],
+      "width": 1.2,
+      "height": 0.748,
+      "advanceWidth": 0.6,
+      "anchors": null
+    },
+    "tremolo2": {
+      "codepoint": "U+E221",
+      "unicode": "",
+      "bBoxSW": [
+        -0.604,
+        -0.748
+      ],
+      "bBoxNE": [
+        0.596,
+        0.748
+      ],
+      "width": 1.2,
+      "height": 1.496,
+      "advanceWidth": 0.596,
+      "anchors": null
+    },
+    "tremolo3": {
+      "codepoint": "U+E222",
+      "unicode": "",
+      "bBoxSW": [
+        -0.6,
+        -1.12
+      ],
+      "bBoxNE": [
+        0.6,
+        1.112
+      ],
+      "width": 1.2,
+      "height": 2.232,
+      "advanceWidth": 0.6,
       "anchors": null
     }
   }

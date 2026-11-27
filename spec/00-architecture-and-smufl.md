@@ -70,7 +70,7 @@
 | `pedalLineThickness` | `0.16` | 钢琴延音踏板线条线宽（SMuFL 默认线宽基线） |
 
 ### `ARCH-04` 核心字形 BBox 与锚点真值摘要 `[VERIFIED-SMUFL]`
-- **出处**：`spec/smufl-mvp-metrics.json`（完整 **114 个** SMuFL 字形以该 JSON 文件为唯一真值源，`glyphCount = 114`）。
+- **出处**：`spec/smufl-mvp-metrics.json`（完整 **117 个** SMuFL 字形以该 JSON 文件为唯一真值源，`glyphCount = 117`）。
 - **定义**：字形定位原点 `(glyph.x, glyph.y)` 对应字形字体坐标系的 `(0, 0)`；字形实际包围盒在 LayoutTree 中为 `[x + bBoxSW[0], y + bBoxSW[1]]` 至 `[x + bBoxNE[0], y + bBoxNE[1]]`。关键真值如下：
 
 | 字形名 (`glyphName`) | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` | 关键锚点 (`glyphsWithAnchors`) |
@@ -107,6 +107,9 @@
 | `wiggleArpeggiatoDownArrow` | `U+EAAE` | `[-0.036, -0.172]` | `[2.216, 0.768]` | `2.252` | `repeatOffset:[2.064,0]` |
 | `breathMarkComma` | `U+E4CE` | `[0.004, 0.008]` | `[0.608, 1.004]` | `0.604` | `null` |
 | `caesura` | `U+E4D1` | `[0, -0.004]` | `[1.536, 2.128]` | `1.536` | `null` |
+| `tremolo1` | `U+E220` | `[-0.6, -0.372]` | `[0.6, 0.376]` | `1.2` | `null` |
+| `tremolo2` | `U+E221` | `[-0.604, -0.748]` | `[0.596, 0.748]` | `1.2` | `null` |
+| `tremolo3` | `U+E222` | `[-0.6, -1.12]` | `[0.6, 1.112]` | `1.2` | `null` |
 
 ---
 

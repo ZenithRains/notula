@@ -57,6 +57,7 @@ export interface TimelineOptions {
 
 export const MAX_PLAYBACK_OCCURRENCES = 512;
 export const MIN_NOTE_DURATION_SEC = 0.004;
+export const MAX_TREMOLO_SLICES = 64;
 
 const DEFAULT_VELOCITY = 0.72; // mf
 
@@ -1220,6 +1221,50 @@ export function buildPlaybackTimeline(
               durationSec: sl.durationSec,
               velocity: subVel,
               ...(sIdx === 0 && entry.sustainVel !== undefined
+                ? { sustainVelocity: entry.sustainVel }
+                : {}),
+              ...(subContour ? { gainContour: subContour } : {}),
+              isGrace: false,
+            });
+          }
+          continue;
+        }
+
+        const tremDiv = entry.ev.tremolo ?? curEntry.ev.tremolo;
+        if (tremDiv) {
+          const subSec = entry.beatSec * (4 / tremDiv);
+          const sliceCount = Math.min(
+            MAX_TREMOLO_SLICES,
+            Math.max(2, Math.floor((pitchDurSec + 1e-6) / subSec))
+          );
+          const stepSec = pitchDurSec / sliceCount;
+          const sliceDur = Math.max(MIN_NOTE_DURATION_SEC, stepSec * 0.88);
+          const freqHz = midiToFrequency(pitch.midi);
+          for (let k = 0; k < sliceCount; k++) {
+            const sliceStart = pitchStartSec + k * stepSec;
+            const subVel =
+              k === 0
+                ? velocity
+                : hasStaffHairpins
+                  ? Math.min(
+                      1.0,
+                      sampleContourAt(contourSegments, sliceStart) *
+                        (entry.sustainVel !== undefined ? 1 : attackBoost)
+                    )
+                  : velocity * 0.88;
+            const subContour = hasStaffHairpins
+              ? buildGainContour(contourSegments, sliceStart, sliceStart + sliceDur)
+              : undefined;
+            rawAudioEvents.push({
+              eventId: ev.id,
+              staffId: staff.id,
+              voiceId,
+              midi: pitch.midi,
+              frequencyHz: freqHz,
+              startSec: sliceStart,
+              durationSec: sliceDur,
+              velocity: subVel,
+              ...(k === 0 && entry.sustainVel !== undefined
                 ? { sustainVelocity: entry.sustainVel }
                 : {}),
               ...(subContour ? { gainContour: subContour } : {}),

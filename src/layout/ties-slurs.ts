@@ -325,6 +325,17 @@ function resolveSlurEndpointAnchor(
 
   const slurSide: 'above' | 'below' = dir === 1 ? 'above' : 'below';
   let liftedY = anchor.y;
+  if (col.stemDir === null && col.tremoloGlyph) {
+    const onSlurSide =
+      (dir === 1 && col.tremoloGlyph.y > outerHeadY) ||
+      (dir === -1 && col.tremoloGlyph.y < outerHeadY);
+    if (onSlurSide) {
+      liftedY =
+        dir === 1
+          ? Math.max(liftedY, col.tremoloGlyph.bbox.maxY + TIE_SLUR_CONSTANTS.slurCollisionPad + endT / 2)
+          : Math.min(liftedY, col.tremoloGlyph.bbox.minY - TIE_SLUR_CONSTANTS.slurCollisionPad - endT / 2);
+    }
+  }
   for (const box of innerArticulationBoxes) {
     if (box.eventId === col.event.id && box.side === slurSide) {
       if (dir === 1) {
@@ -337,6 +348,36 @@ function resolveSlurEndpointAnchor(
   return { x: anchor.x, y: liftedY };
 }
 
+function pushGlyphObstacle(
+  out: SlurObstacle[],
+  g: { readonly bbox: BBox },
+  dx: number,
+  eventId?: string
+): void {
+  out.push({
+    minX: g.bbox.minX + dx,
+    maxX: g.bbox.maxX + dx,
+    minY: g.bbox.minY,
+    maxY: g.bbox.maxY,
+    ...(eventId !== undefined ? { eventId } : {}),
+  });
+}
+
+function pushPolygonObstacle(out: SlurObstacle[], poly: PolygonShape): void {
+  if (poly.points.length === 0) return;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const pt of poly.points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  out.push({ minX, maxX, minY, maxY });
+}
+
 function collectColumnSlurObstacles(
   cols: ReadonlyArray<{ col: ColumnLayout; x: number }>,
   beamedStems: readonly LineShape[],
@@ -347,13 +388,7 @@ function collectColumnSlurObstacles(
     const id = entry.col.event.id;
     if (exemptId && id === exemptId) continue;
     for (const h of entry.col.heads) {
-      out.push({
-        minX: h.glyph.bbox.minX + entry.x,
-        maxX: h.glyph.bbox.maxX + entry.x,
-        minY: h.glyph.bbox.minY,
-        maxY: h.glyph.bbox.maxY,
-        eventId: id,
-      });
+      pushGlyphObstacle(out, h.glyph, entry.x, id);
     }
     for (const ll of entry.col.ledgerLines) {
       out.push({
@@ -364,14 +399,27 @@ function collectColumnSlurObstacles(
         eventId: id,
       });
     }
+    for (const acc of entry.col.accidentals) {
+      pushGlyphObstacle(out, acc, entry.x, id);
+    }
+    for (const dot of entry.col.dots) {
+      pushGlyphObstacle(out, dot, entry.x, id);
+    }
+    if (entry.col.unBeamedFlag) {
+      pushGlyphObstacle(out, entry.col.unBeamedFlag, entry.x, id);
+    }
+    if (entry.col.restGlyph) {
+      pushGlyphObstacle(out, entry.col.restGlyph, entry.x, id);
+    }
+    if (entry.col.breathGlyph) {
+      pushGlyphObstacle(out, entry.col.breathGlyph, entry.x, id);
+    }
+    if (entry.col.tremoloGlyph) {
+      pushGlyphObstacle(out, entry.col.tremoloGlyph, entry.x, id);
+    }
     for (const gi of entry.col.graceItems) {
       if (gi.kind === 'glyph') {
-        out.push({
-          minX: gi.bbox.minX + entry.x,
-          maxX: gi.bbox.maxX + entry.x,
-          minY: gi.bbox.minY,
-          maxY: gi.bbox.maxY,
-        });
+        pushGlyphObstacle(out, gi, entry.x);
       } else if (gi.kind === 'line') {
         const ht = gi.thickness / 2;
         out.push({
@@ -394,11 +442,13 @@ function collectColumnSlurObstacles(
     }
   }
   for (const s of beamedStems) {
+    if (exemptId && s.sourceId === exemptId) continue;
     out.push({
       minX: s.x1 - s.thickness / 2,
       maxX: s.x1 + s.thickness / 2,
       minY: Math.min(s.y1, s.y2),
       maxY: Math.max(s.y1, s.y2),
+      ...(s.sourceId !== undefined ? { eventId: s.sourceId } : {}),
     });
   }
   return out;
@@ -500,14 +550,7 @@ export function layoutSlurs(
 
   const allObstacles = collectColumnSlurObstacles(columnsInOrder, beamedStems);
   for (const b of beams) {
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const pt of b.points) {
-      minX = Math.min(minX, pt.x);
-      maxX = Math.max(maxX, pt.x);
-      minY = Math.min(minY, pt.y);
-      maxY = Math.max(maxY, pt.y);
-    }
-    allObstacles.push({ minX, maxX, minY, maxY });
+    pushPolygonObstacle(allObstacles, b);
   }
   for (const tb of tupletBoxes) {
     allObstacles.push(tb);
@@ -524,25 +567,12 @@ export function layoutSlurs(
     const endIdx = idxById.get(slur.toEventId);
     if (startIdx === undefined || endIdx === undefined || endIdx <= startIdx) continue;
 
-    const spanned = columnsInOrder.slice(startIdx, endIdx + 1);
-    const noteDirs = spanned
-      .map((e) => e.col.stemDir)
-      .filter((d): d is 'up' | 'down' => d !== null);
-
-    // SLUR-02: forced by voice stemRole if polyphonic; else all up -> below (-1), else above (+1)
-    const forcedRole = spanned.find((e) => e.col.stemRole === 'up' || e.col.stemRole === 'down')?.col
-      .stemRole;
-    let dir: 1 | -1 = 1;
-    if (forcedRole === 'up') {
-      dir = 1;
-    } else if (forcedRole === 'down') {
-      dir = -1;
-    } else if (noteDirs.length > 0 && noteDirs.every((d) => d === 'up')) {
-      dir = -1;
-    }
-
     const startEntry = columnsInOrder[startIdx]!;
     const endEntry = columnsInOrder[endIdx]!;
+    const spannedCols = columnsInOrder.slice(startIdx, endIdx + 1).map((e) => e.col);
+    // SLUR-02 / SLUR-05: voice-aware slur direction; never let interleaved opposite voice flip dir
+    const dir = computeSlurDirection(spannedCols);
+
     const p0Raw = resolveSlurEndpointAnchor(startEntry, dir, beamedStems, innerArticulationBoxes, endT);
     const p3Raw = resolveSlurEndpointAnchor(endEntry, dir, beamedStems, innerArticulationBoxes, endT);
     if (p3Raw.x - p0Raw.x <= 0.25) continue;
@@ -569,6 +599,29 @@ export function layoutSlurs(
   return shapes;
 }
 
+function filterSlurVoiceColumns(spanned: readonly ColumnLayout[]): readonly ColumnLayout[] {
+  if (spanned.length === 0) return spanned;
+  const startCol = spanned[0]!;
+  const endCol = spanned[spanned.length - 1]!;
+  const anchorVoiceId = startCol.event.voiceId ?? endCol.event.voiceId;
+  if (anchorVoiceId !== undefined) {
+    const sameVoice = spanned.filter((c) => c.event.voiceId === anchorVoiceId);
+    if (sameVoice.length > 0) return sameVoice;
+  }
+  const anchorRole =
+    startCol.stemRole === 'up' || startCol.stemRole === 'down'
+      ? startCol.stemRole
+      : endCol.stemRole === 'up' || endCol.stemRole === 'down'
+        ? endCol.stemRole
+        : undefined;
+  if (anchorRole !== undefined) {
+    const sameRole = spanned.filter((c) => c.stemRole === anchorRole);
+    if (sameRole.length > 0) return sameRole;
+    return [startCol, endCol];
+  }
+  return spanned;
+}
+
 export function computeSlurDirection(
   spannedOrFrom: readonly ColumnLayout[] | ColumnLayout,
   toCol?: ColumnLayout
@@ -578,10 +631,11 @@ export function computeSlurDirection(
     : toCol
       ? [spannedOrFrom, toCol]
       : [spannedOrFrom];
-  const forcedRole = spanned.find((c) => c.stemRole === 'up' || c.stemRole === 'down')?.stemRole;
+  const voiceCols = filterSlurVoiceColumns(spanned);
+  const forcedRole = voiceCols.find((c) => c.stemRole === 'up' || c.stemRole === 'down')?.stemRole;
   if (forcedRole === 'up') return 1;
   if (forcedRole === 'down') return -1;
-  const noteDirs = spanned
+  const noteDirs = voiceCols
     .map((c) => c.stemDir)
     .filter((d): d is 'up' | 'down' => d !== null);
   if (noteDirs.length > 0 && noteDirs.every((d) => d === 'up')) {
@@ -675,7 +729,9 @@ export function layoutCrossSystemSlurHalf(
   staffCols: ReadonlyArray<{ col: ColumnLayout; x: number }> = [],
   tieShapes: readonly BezierCurveShape[] = [],
   bridgeRange?: readonly [number, number],
-  innerArticulationBoxes: ReadonlyArray<{ bbox: BBox; eventId: string; side: 'above' | 'below' }> = []
+  innerArticulationBoxes: ReadonlyArray<{ bbox: BBox; eventId: string; side: 'above' | 'below' }> = [],
+  beams: readonly PolygonShape[] = [],
+  tupletBoxes: readonly BBox[] = []
 ): BezierCurveShape | null {
   const endT = metrics.engravingDefaults.slurEndpointThickness;
   const midT = metrics.engravingDefaults.slurMidpointThickness;
@@ -702,8 +758,14 @@ export function layoutCrossSystemSlurHalf(
     return null;
   }
 
-  // Gather obstacles along the spanned interval [p0.x, p3.x], including ties & notes/stems
+  // Gather obstacles along the spanned interval [p0.x, p3.x], including ties, beams, tuplets & notes/stems
   const obsList = collectColumnSlurObstacles(staffCols, beamedStems, entry?.col.event.id);
+  for (const b of beams) {
+    pushPolygonObstacle(obsList, b);
+  }
+  for (const tb of tupletBoxes) {
+    obsList.push(tb);
+  }
   for (const t of tieShapes) {
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const pt of [...t.outer, ...t.inner]) {

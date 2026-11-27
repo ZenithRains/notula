@@ -2217,4 +2217,84 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(rhVis.map((s) => s.endSec - s.startSec)).toEqual([0.5, 0.5, 0.5, 1.0]);
     expect(gsBreath.totalDurationSec).toBeCloseTo(4.0, 9);
   });
+
+  it('AUD-12: subdivides stem tremolos into rapid measured slices with rebound velocity, hairpin tracking, 64-slice cap, and visualSpans invariance', () => {
+    // 1. c'2\tremolo 16 at 120 BPM -> 8 rapid 16th slices over [0..1.0s], stepSec = 0.125s, durationSec = 0.11s
+    const half16 = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'2\\tremolo 16 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(half16.events).toHaveLength(8);
+    half16.events.forEach((ev, k) => {
+      expect(ev.eventId).toBe('ev-1');
+      expect(ev.midi).toBe(60);
+      expect(ev.isGrace).toBe(false);
+      expect(ev.startSec).toBeCloseTo(k * 0.125, 9);
+      expect(ev.durationSec).toBeCloseTo(0.11, 9);
+      if (k === 0) {
+        expect(ev.velocity).toBeCloseTo(0.72, 9);
+      } else {
+        expect(ev.velocity).toBeCloseTo(0.72 * 0.88, 9);
+      }
+    });
+    expect(half16.visualSpans).toEqual([
+      { eventId: 'ev-1', startSec: 0, endSec: 1.0, staffId: 's1', voiceId: 'v1', isGrace: false },
+    ]);
+
+    // 2. c'4\tremolo 32 at 120 BPM -> 8 rapid 32nd slices over 0.5s
+    const quarter32 = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'4\\tremolo 32 r4 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(quarter32.events).toHaveLength(8);
+    quarter32.events.forEach((ev, k) => {
+      expect(ev.startSec).toBeCloseTo(k * 0.0625, 9);
+      expect(ev.durationSec).toBeCloseTo(0.0625 * 0.88, 9);
+    });
+
+    // 3. Chord <c' e' g'>2\tremolo 8 at 120 BPM -> 4 slices per pitch (12 total events)
+    const chord8 = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 <c' e' g'>2\\tremolo 8 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(chord8.events).toHaveLength(12);
+    for (const midi of [60, 64, 67]) {
+      const slices = chord8.events.filter((e) => e.midi === midi);
+      expect(slices).toHaveLength(4);
+      slices.forEach((ev, k) => {
+        expect(ev.eventId).toBe('ev-1');
+        expect(ev.startSec).toBeCloseTo(k * 0.25, 9);
+        expect(ev.durationSec).toBeCloseTo(0.25 * 0.88, 9);
+      });
+    }
+
+    // 4. Hairpin crescendo across c'2\p\<\tremolo 16 c'4\f\! -> increasing velocity across slices & gainContour tracking
+    const crescTrem = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'2\\p\\<\\tremolo 16 c'4\\f\\! r4 |.")),
+      { bpm: 120 }
+    );
+    const tremSlices = crescTrem.events.slice(0, 8);
+    expect(tremSlices).toHaveLength(8);
+    for (let k = 1; k < tremSlices.length; k++) {
+      expect(tremSlices[k]!.velocity).toBeGreaterThan(tremSlices[k - 1]!.velocity);
+      expect(tremSlices[k]!.gainContour).toBeDefined();
+    }
+    expect(tremSlices[0]!.velocity).toBeCloseTo(0.46, 6);
+    expect(crescTrem.events[8]!.velocity).toBeCloseTo(0.84, 6);
+
+    // 5. MAX_TREMOLO_SLICES = 64 cap safety on very long tied/slow notes & tied tremolo inheritance
+    const cappedLong = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 \\tempo 4 = 20 c'1\\tremolo 32~ | c'1~ | c'1 |."))
+    );
+    expect(cappedLong.events).toHaveLength(64);
+    expect(cappedLong.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(cappedLong.events[63]!.startSec + cappedLong.events[63]!.durationSec).toBeLessThanOrEqual(36.0 + 1e-9);
+
+    const tieEndTrem = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 c'2~ c'4\\tremolo 16 r4 |.")),
+      { bpm: 120 }
+    );
+    expect(tieEndTrem.events).toHaveLength(12);
+    expect(tieEndTrem.events[0]!.eventId).toBe('ev-1');
+  });
 });

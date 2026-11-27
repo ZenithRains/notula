@@ -35,6 +35,7 @@ import type {
   PitchLetter,
   Span,
   TimeSignatureSymbol,
+  TremoloDiv,
 } from '../dsl/ast.js';
 import type {
   ArticulationIR,
@@ -218,7 +219,7 @@ const normalizeOrnament = (
   d: Diagnostic[]
 ): OrnamentIR | undefined => normalizeSingleMark(raw, 'IR_CONFLICTING_ORNAMENT', '', d);
 
-const normalizeSimpleKind = <T extends string>(
+const normalizeSimpleKind = <T extends string | number>(
   raw: ReadonlyArray<{ readonly kind: T; readonly span: Span }> | undefined,
   code: string,
   msg: string,
@@ -241,6 +242,11 @@ const normalizeBreathMark = (
   raw: ReadonlyArray<{ readonly kind: BreathMarkKind; readonly span: Span }> | undefined,
   d: Diagnostic[]
 ): BreathMarkKind | undefined => normalizeSimpleKind(raw, 'IR_CONFLICTING_BREATH_MARK', 'Conflicting breath mark', d);
+
+const normalizeTremolo = (
+  raw: ReadonlyArray<{ readonly kind: TremoloDiv; readonly span: Span }> | undefined,
+  d: Diagnostic[]
+): TremoloDiv | undefined => normalizeSimpleKind(raw, 'IR_CONFLICTING_TREMOLO', 'Conflicting "\\tremolo"', d);
 
 interface RawHairpinDraft {
   readonly eventId: string;
@@ -631,6 +637,10 @@ export function computeKeyMap(fifths: number): Record<PitchLetter, -1 | 0 | 1> {
 
 export function beamCountForBaseDen(baseDen: BaseDurationDen): 0 | 1 | 2 | 3 {
   return baseDen === 8 ? 1 : baseDen === 16 ? 2 : baseDen === 32 ? 3 : 0;
+}
+
+export function tremoloStrokeCount(baseDen: BaseDurationDen, div: TremoloDiv): number {
+  return (div === 8 ? 1 : div === 16 ? 2 : 3) - beamCountForBaseDen(baseDen);
 }
 
 function durationToRational(baseDen: BaseDurationDen, dots: 0 | 1 | 2): Rational {
@@ -1710,7 +1720,8 @@ function analyzeVoiceStream(
           (st.hairpins && st.hairpins.length > 0) ||
           (st.pedals && st.pedals.length > 0) ||
           (st.arpeggios && st.arpeggios.length > 0) ||
-          (st.breathMarks && st.breathMarks.length > 0)
+          (st.breathMarks && st.breathMarks.length > 0) ||
+          (st.tremolos && st.tremolos.length > 0)
         ) {
           warn('IR_UNSUPPORTED_GRACE_MARK', `Marks on grace ${st.kind}s unsupported`, st.span);
         }
@@ -2697,6 +2708,15 @@ function analyzeVoiceStream(
             else arpeggio = rawArp;
           }
           const breathMark = normalizeBreathMark(stmt.breathMarks, diagnostics);
+          const rawTrem = normalizeTremolo(stmt.tremolos, diagnostics);
+          let tremolo: TremoloDiv | undefined;
+          if (rawTrem !== undefined) {
+            if (tremoloStrokeCount(currentDurationDen, rawTrem) <= 0) {
+              warn('IR_TREMOLO_TOO_COARSE', 'Tremolo subdivision must be faster than note duration', stmt.tremolos![0]!.span);
+            } else {
+              tremolo = rawTrem;
+            }
+          }
           const dynamic = normalizeDynamics(stmt.dynamics, diagnostics);
 
           const ev: NoteOrChordEventIR = {
@@ -2715,6 +2735,7 @@ function analyzeVoiceStream(
             ...(ornament ? { ornament } : {}),
             ...(arpeggio ? { arpeggio } : {}),
             ...(breathMark ? { breathMark } : {}),
+            ...(tremolo ? { tremolo } : {}),
             dynamic,
             gracePrefix,
             tupletIds: tupIds,

@@ -351,6 +351,28 @@ d''4\\f e''4 a'4\\turn g'4 |.
 }
 `,
   },
+  {
+    label: '24. Stem Tremolos & Polyphonic Cross-System Slurs',
+    wrapWidth: 52,
+    code: `% Dramatic 4-bar Grand Staff: whole/half/quarter/8th stem tremolos, polyphonic mixed-direction & tuplet cross-system slurs
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key c \\major \\time 4/4
+    \\tempo "Allegro agitato" 4 = 108
+    <c' e' g'>1\\tremolo 16\\p\\< |
+    << { c''4\\mf d''4 e''4( \\tuplet 3/2 { g''8 a''8 b''8 } | c'''4) b''4\\f\\> a''4\\tremolo 16 g''4\\mp\\! } \\\\ { e'2\\tremolo 16 g'4( c''4 | d'4) e'4 f'2\\tremolo 16 } >>
+    e'8\\tremolo 32 f'8\\tremolo 32 g'4\\tremolo 16 <e' g' c''>2\\tremolo 16\\ff |.
+  }
+  \\staff {
+    \\clef bass \\key c \\major \\time 4/4
+    <c, c>1\\tremolo 16\\p\\<\\sustainOn_"I" |
+    <c, c>2\\mf\\sustainOff\\sustainOn_"I" <g, g>2\\tremolo 32_"V" |
+    <a, a>2\\sustainOff\\sustainOn_"vi" <f, f>2\\tremolo 16_"IV" |
+    <g, g>2\\tremolo 32\\sustainOff\\sustainOn_"V" <c, c>2\\ff\\sustainOff_"I" |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

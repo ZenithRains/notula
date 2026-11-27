@@ -18,6 +18,7 @@ import type {
   BreathMarkKind,
   Span,
   TimeSignatureSymbol,
+  TremoloDiv,
 } from '../dsl/ast.js';
 
 export type {
@@ -31,6 +32,7 @@ export type {
   OttavaShift,
   PedalKind,
   TimeSignatureSymbol,
+  TremoloDiv,
 } from '../dsl/ast.js';
 
 export interface ArticulationIR {
@@ -115,6 +117,7 @@ export interface NoteOrChordEventIR {
   readonly ornament?: OrnamentIR;
   readonly arpeggio?: ArpeggioKind;
   readonly breathMark?: BreathMarkKind;
+  readonly tremolo?: TremoloDiv;
   readonly dynamic?: DynamicIR;
   readonly gracePrefix?: readonly GraceEventIR[];
   readonly tupletIds?: readonly string[];
