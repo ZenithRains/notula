@@ -134,6 +134,11 @@ const MVP_GLYPHS = [
   'ornamentShortTrill',
   'ornamentMordent',
   'ornamentTurn',
+  // Cycle 11 Ottava Brackets (4)
+  'ottavaAlta',
+  'ottavaBassaVb',
+  'octaveParensLeft',
+  'octaveParensRight',
 ];
 
 async function fetchJson(url) {
@@ -288,8 +293,8 @@ export const BRAVURA_METRICS: SmuflMetrics = {
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 102) {
-    throw new Error(`Expected 102 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 106) {
+    throw new Error(`Expected 106 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

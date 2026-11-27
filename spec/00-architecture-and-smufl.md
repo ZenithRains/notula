@@ -66,9 +66,10 @@
 | `barlineSeparation` | `0.4` | 双细小节线内缘间距 |
 | `thinThickBarlineSeparation` | `0.4` | 细粗小节线内缘间距 |
 | `repeatBarlineDotSeparation` | `0.16` | 反复小节线圆点与细线的间距 |
+| `octaveLineThickness` | `0.16` | 八度记号（`8va` / `8vb`）虚线及终止折钩线宽 |
 
 ### `ARCH-04` 核心字形 BBox 与锚点真值摘要 `[VERIFIED-SMUFL]`
-- **出处**：`spec/smufl-mvp-metrics.json`（完整 **98 个** SMuFL 字形以该 JSON 文件为唯一真值源，`glyphCount = 98`）。
+- **出处**：`spec/smufl-mvp-metrics.json`（完整 **106 个** SMuFL 字形以该 JSON 文件为唯一真值源，`glyphCount = 106`）。
 - **定义**：字形定位原点 `(glyph.x, glyph.y)` 对应字形字体坐标系的 `(0, 0)`；字形实际包围盒在 LayoutTree 中为 `[x + bBoxSW[0], y + bBoxSW[1]]` 至 `[x + bBoxNE[0], y + bBoxNE[1]]`。关键真值如下：
 
 | 字形名 (`glyphName`) | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` | 关键锚点 (`glyphsWithAnchors`) |
@@ -93,6 +94,10 @@
 | `accidentalParensLeft` | `U+E26A` | `[0, -0.992]` | `[0.564, 0.988]` | `0.564` | `null` |
 | `accidentalParensRight` | `U+E26B` | `[0, -0.992]` | `[0.564, 0.988]` | `0.564` | `null` |
 | `augmentationDot` | `U+E1E7` | `[0, -0.2]` | `[0.4, 0.2]` | `0.4` | `null` |
+| `ottavaAlta` | `U+E511` | `[0, -0.04]` | `[3.54, 1.852]` | `3.54` | `null` |
+| `ottavaBassaVb` | `U+E51C` | `[0, -0.04]` | `[3.184, 1.852]` | `3.184` | `null` |
+| `octaveParensLeft` | `U+E51A` | `[0, -0.068]` | `[0.652, 1.936]` | `0.652` | `null` |
+| `octaveParensRight` | `U+E51B` | `[-0.104, -0.068]` | `[0.548, 1.936]` | `0.652` | `null` |
 
 ---
 

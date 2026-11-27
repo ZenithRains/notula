@@ -25,6 +25,7 @@ export type FingeringDigit = 0 | 1 | 2 | 3 | 4 | 5;
 export type TimeSignatureSymbol = 'numeric' | 'common' | 'cut';
 export type ArticulationKind = 'staccato' | 'tenuto' | 'accent' | 'marcato' | 'fermata';
 export type OrnamentKind = 'trill' | 'prall' | 'mordent' | 'turn';
+export type OttavaShift = -1 | 0 | 1;
 export type MarkPlacement = 'auto' | 'above' | 'below';
 export type DynamicKind = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff' | 'sfz' | 'fp';
 export type HairpinKind = 'cresc' | 'dim' | 'stop';
@@ -224,6 +225,11 @@ export type AstStatement =
   | {
       readonly kind: 'volta';
       readonly ending: 0 | 1 | 2;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'ottava';
+      readonly shift: OttavaShift;
       readonly span: Span;
     }
   | {

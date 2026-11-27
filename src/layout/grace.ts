@@ -214,7 +214,10 @@ export function layoutGracePrefix(
     const nhName = NOTEHEAD_FOR_DEN[ev.baseDen];
     const headM = metrics.glyphs[nhName];
     const sorted = ev.notes
-      .map((pitch) => ({ pitch, step: diatonicToStaffStep(pitch.diatonicPitch, clef) }))
+      .map((pitch) => ({
+        pitch,
+        step: diatonicToStaffStep(pitch.diatonicPitch - 7 * (ev.ottavaShift ?? 0), clef),
+      }))
       .sort((a, b) => a.step - b.step);
 
     const displaced = new Array<boolean>(sorted.length).fill(false);

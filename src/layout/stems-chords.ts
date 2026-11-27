@@ -184,7 +184,7 @@ export function layoutNoteColumn(
   const sortedNotes: Array<{ pitch: PitchIR; step: number }> = event.notes
     .map((pitch) => ({
       pitch,
-      step: diatonicToStaffStep(pitch.diatonicPitch, clef),
+      step: diatonicToStaffStep(pitch.diatonicPitch - 7 * (event.ottavaShift ?? 0), clef),
     }))
     .sort((a, b) => a.step - b.step);
 

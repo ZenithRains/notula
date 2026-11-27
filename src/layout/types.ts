@@ -31,6 +31,7 @@ export type GlyphRole =
   | 'fingering'
   | 'figbass'
   | 'tempoGlyph'
+  | 'ottava'
   | 'microNote'
   | 'microRest';
 
@@ -64,7 +65,9 @@ export interface LineShape {
     | 'graceSlash'
     | 'microLine'
     | 'hairpin'
-    | 'voltaBracket';
+    | 'voltaBracket'
+    | 'ottavaBracket';
+  readonly dashArray?: readonly [number, number]; // sp
   readonly color?: string;
   readonly highlightTag?: string;
   readonly sourceId?: string;

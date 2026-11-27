@@ -7,7 +7,7 @@
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 102,
+  "glyphCount": 106,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -1891,6 +1891,70 @@
       "width": 1.84,
       "height": 0.872,
       "advanceWidth": 1.84,
+      "anchors": null
+    },
+    "ottavaAlta": {
+      "codepoint": "U+E511",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.04
+      ],
+      "bBoxNE": [
+        3.54,
+        1.852
+      ],
+      "width": 3.54,
+      "height": 1.892,
+      "advanceWidth": 3.54,
+      "anchors": null
+    },
+    "ottavaBassaVb": {
+      "codepoint": "U+E51C",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.04
+      ],
+      "bBoxNE": [
+        3.184,
+        1.852
+      ],
+      "width": 3.184,
+      "height": 1.892,
+      "advanceWidth": 3.184,
+      "anchors": null
+    },
+    "octaveParensLeft": {
+      "codepoint": "U+E51A",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.068
+      ],
+      "bBoxNE": [
+        0.652,
+        1.936
+      ],
+      "width": 0.652,
+      "height": 2.004,
+      "advanceWidth": 0.548,
+      "anchors": null
+    },
+    "octaveParensRight": {
+      "codepoint": "U+E51B",
+      "unicode": "",
+      "bBoxSW": [
+        -0.104,
+        -0.068
+      ],
+      "bBoxNE": [
+        0.548,
+        1.936
+      ],
+      "width": 0.652,
+      "height": 2.004,
+      "advanceWidth": 0.548,
       "anchors": null
     }
   }

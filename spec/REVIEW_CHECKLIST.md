@@ -15,6 +15,7 @@
 | `STAFF-05` | `spec/02-staff-clefs-key-time.md` | `clefLeftPad = 0.75`, `clefToKeyGap = 0.75`, `toTimeSigGap = 0.85`, `preambleToFirstNoteGap = 1.25`；行内变调/变拍号 `0.6 / 1.0 sp` | 首音带低音降号或高音加线时，前导区间隙是否足够避免视觉压迫 | Gould p. 41–43 |
 | `STAFF-06` | `spec/02-staff-clefs-key-time.md` | 相邻音符加线水平最小净空 `minLedgerGap = 0.4 sp` | 密集 16 分音符都在加线区时，加线极易粘连成一条长横线 | Gould p. 25–27 |
 | `STAFF-07` | `spec/02-staff-clefs-key-time.md` | 转调取消还原组间空隙 `keyCancelGroupGap = 0.35 sp`（组内 `0.25 sp`） | 多降/升号跨家族或同向减号时，还原组与新调号组之间视觉分离度 | Gould p. 79–81 |
+| `OTT-03` | `spec/02-staff-clefs-key-time.md` | `glyphScale = 0.85`, `minClearance = 0.75 sp`, `parenGap = 0.04 sp`, `labelToLineGap = 0.35 sp`, `endRightPad = 0.25 sp`, `hookLength = 0.85 sp`, `dashArray = [0.55, 0.45] sp`, `minDashSpan = 0.45 sp` | 八度字形缩放比、括号紧密度、虚线步长与断行 `(8va)`/`(8vb)` 视觉平衡 | Gould p. 30–33 |
 | `STEM-03` | `spec/03-stems-chords-dots.md` | 8/16 分基础符干 `3.5 sp`，32 分 `4.25 sp`；边缘音高暂不缩短 | 16 分符干是否需微延至 `3.75 sp`；五线谱内侧边音高习惯微缩 vs 统一 `3.5 sp` 的美感取舍 | Gould p. 22–24 / Ross p. 82–85 |
 | `CHORD-01` | `spec/03-stems-chords-dots.md` | 全音符二度错位间距 `noteheadWhole.width - 0.12` | 全音符无符干，错位贴紧程度对椭圆形边弧视觉敏感 | Gould p. 48–49 |
 | `DOT-01` | `spec/03-stems-chords-dots.md` | `dotStartX = rightEdge + 0.45 sp`；双附点步进 `+0.35 sp` 间隙 | 独立朝上 8 分符尾是否让附点避开符尾或收进符尾下方 | Gould p. 33–35 |
@@ -311,3 +312,18 @@ Cycle 10 聚焦巴洛克装饰音（`\trill`、`\prall`、`\mordent`、`\turn`�
    - `spec/smufl-mvp-metrics.json` 锁定 `ornamentTrill`（`U+E566`）、`ornamentShortTrill`（`U+E56C`）、`ornamentMordent`（`U+E56D`）与 `ornamentTurn`（`U+E567`）实测包围盒；排版使用 `ornamentGap = 0.50 sp`、堆叠位次 `3.5`（介于 `accent/marcato` 与 `fermata` 之间）、`v2` 自动置下、`GlyphRole = 'ornament'` 且无 `data-event-id`。
 3. **调性感知试听展开、和弦顶音与渐变包络贯穿（`AUD-08`）**：
    - 仅展开和弦最高音（同 MIDI 按最高 `PitchIR` 稳定决断），其余低音保持正常持续；延音线链首音装饰音仅触发一次并覆盖完整合并时长；基于小节 `key.fifths` 查表计算自然上下邻音，按 `beatSec = 60 / segQuarterBpm` 实现 `trill`/`prall`/`mordent`/`turn` 时值序列及 `0.12 / 0.14 / 0.16 s` 短音回退，保持 `eventId` 与 `visualSpans` 跟随高亮不变并在每个子音区间独立采样 `gainContour`；`dist-lib/audio.js` 维持零排版/路径/集成静态闭包隔离。
+
+---
+
+## 18. Cycle 11 收敛不变量
+
+Cycle 11 聚焦八度移调记号（`\ottava 1` / `\ottava -1` / `\ottava 0`）的 DSL/IR 真实音高不变性（`OTT-01`）、视觉谱表位置平移（`OTT-02`）与 SMuFL 106 字形虚线折钩跨系统排版（`OTT-03`），核心闭环不变量如下：
+
+1. **真实音高不变性、跨度归约与试听免疫（`OTT-01`）**：
+   - `\ottava 1 | -1 | 0` 严格校验整数字面量（`2`/`-2`/`-0`/小数/缺失报 `PARSE_INVALID_OTTAVA`），复调内报警告 `IR_OTTAVA_IN_POLYPHONY`，倚音内报警告 `IR_UNSUPPORTED_GRACE_MARK`；`\ottava` 不改写 `PitchIR.diatonicPitch`/`octave`/`alter` 或 `\relative` 推演，复调 `<< ... >>` 通过 `startOttavaShift` 自动继承当前谱表位移并合入所属 `StaffIR.ottavas`。
+   - 切换或文件末尾自动闭合跨度并自动丢弃无已提交音符的空跨度；`buildPlaybackTimeline` 严格依据真实 `PitchIR` 发声（`8va`/`8vb` 单音、调性感知装饰音、跨 `\ottava` 边界延音线与大谱表双谱表独立 `\ottava` 均与无 `\ottava` 时音高逐位一致）。
+2. **视觉 `staffStep` 平移（`OTT-02`）**：
+   - `layoutNoteColumn` 与 `layoutGraceGroup` 统一采用 `diatonicToStaffStep(pitch.diatonicPitch - 7 * (ottavaShift ?? 0), clef)`，使符干、二度错位、加线、变音记号、附点、符杠、弧线、奏法、装饰音与倚音全链路透明复用现有几何引擎。
+3. **Bravura 1.482 106 字形、虚线折钩、跨系统 `(8va)`/`(8vb)` 与 HAST `strokeDashArray`（`OTT-03`）**：
+   - `spec/smufl-mvp-metrics.json`（`glyphCount = 106`）锁定 `ottavaAlta`（`U+E511`）、`ottavaBassaVb`（`U+E51C`）、`octaveParensLeft`（`U+E51A`）、`octaveParensRight`（`U+E51B`）与 `octaveLineThickness = 0.16 sp`；`layoutSystemOttavas` 严格运行于 `layoutFingerings` 之后、`layoutDynamicsAndHairpins` / `layoutTextAnnotations` / `layoutSystemVoltas` / `layoutTempoMarks` 之前并驱动 `GRAND-02` 与 `SYS-05`。
+   - 单音跨度仅输出居中缩放 `0.85` 的字形（无虚线无钩）；多音跨度按 `OTTAVA_CONSTANTS` 清障放置并绘制 `[0.55, 0.45] sp` 虚线，仅在最终系统发射终止垂直折钩，续行系统于前导后输出三字形 `(8va)` / `(8vb)`；`src/svg/emitter.ts` 对带 `dashArray` 的 `LineShape` 强制发射 `<line stroke-dasharray>`（HAST `strokeDashArray`）而不折叠为 `<rect>`。

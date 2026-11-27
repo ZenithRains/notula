@@ -1860,4 +1860,72 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     const lastRem = remTl.events[remTl.events.length - 1]!;
     expect(lastRem.startSec + lastRem.durationSec).toBeCloseTo(60 / 132, 9);
   });
+
+  it('OTT-01: preserves sounding-pitch playback invariance across 8va, 8vb, trills, ties, and Grand Staff', () => {
+    // 1. \ottava 1 c'''4 plays sounding C6 (MIDI 84), identical to un-ottava'd c'''4
+    const plainHigh = buildPlaybackTimeline(analyze(parse("\\clef treble \\time 4/4 c'''4 r2. |.")), {
+      bpm: 120,
+    });
+    const ottavaHigh = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 \\ottava 1 c'''4 \\ottava 0 r2. |.")),
+      { bpm: 120 }
+    );
+    expect(ottavaHigh.events).toHaveLength(1);
+    expect(ottavaHigh.events[0]!.midi).toBe(84);
+    expect(ottavaHigh.events[0]!.midi).toBe(plainHigh.events[0]!.midi);
+    expect(ottavaHigh.events[0]!.frequencyHz).toBeCloseTo(plainHigh.events[0]!.frequencyHz, 6);
+    expect(ottavaHigh.events[0]!.startSec).toBeCloseTo(plainHigh.events[0]!.startSec, 9);
+    expect(ottavaHigh.events[0]!.durationSec).toBeCloseTo(plainHigh.events[0]!.durationSec, 9);
+
+    // 2. \ottava -1 c,4 plays sounding C2 (MIDI 36)
+    const plainLow = buildPlaybackTimeline(analyze(parse('\\clef bass \\time 4/4 c,4 r2. |.')), {
+      bpm: 120,
+    });
+    const ottavaLow = buildPlaybackTimeline(
+      analyze(parse('\\clef bass \\time 4/4 \\ottava -1 c,4 \\ottava 0 r2. |.')),
+      { bpm: 120 }
+    );
+    expect(ottavaLow.events).toHaveLength(1);
+    expect(ottavaLow.events[0]!.midi).toBe(36);
+    expect(ottavaLow.events[0]!.midi).toBe(plainLow.events[0]!.midi);
+    expect(ottavaLow.events[0]!.frequencyHz).toBeCloseTo(plainLow.events[0]!.frequencyHz, 6);
+
+    // 3. \ottava 1 c'''4\trill in C major alternates sounding C6 <-> D6 (MIDI 84 <-> 86)
+    const ottavaTrill = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key c \\major \\time 4/4 \\ottava 1 c'''4\\trill \\ottava 0 r2. |.")),
+      { bpm: 120 }
+    );
+    expect(ottavaTrill.events).toHaveLength(8);
+    expect(ottavaTrill.events.map((e) => e.midi)).toEqual([84, 86, 84, 86, 84, 86, 84, 86]);
+
+    // 4. Cross-boundary tie \ottava 1 c'''2~ \ottava 0 c'''2 merges cleanly into single tied C6 (2 half notes = 4 quarter beats = 2.0s at 120 BPM)
+    const crossBoundaryTie = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\time 4/4 \\ottava 1 c'''2~ \\ottava 0 c'''2 |.")),
+      { bpm: 120 }
+    );
+    expect(crossBoundaryTie.events).toHaveLength(1);
+    expect(crossBoundaryTie.events[0]!.midi).toBe(84);
+    expect(crossBoundaryTie.events[0]!.startSec).toBeCloseTo(0, 9);
+    expect(crossBoundaryTie.events[0]!.durationSec).toBeCloseTo(2.0, 6);
+
+    // 5. Grand Staff with RH \ottava 1 and LH \ottava -1 preserves independent sounding octaves on both staves
+    const gsOttava = buildPlaybackTimeline(
+      analyze(
+        parse(`
+          \\grandStaff {
+            \\staff { \\clef treble \\time 4/4 \\ottava 1 \\grace { d'''16 } c'''2 \\ottava 0 g''2 |. }
+            \\staff { \\clef bass \\time 4/4 \\ottava -1 c,2 \\ottava 0 g,2 |. }
+          }
+        `)
+      ),
+      { bpm: 120 }
+    );
+    const rh = gsOttava.events.filter((e) => e.staffId === 's1');
+    const lh = gsOttava.events.filter((e) => e.staffId === 's2');
+    expect(rh.map((e) => e.midi)).toEqual([86, 84, 79]); // grace D6, C6, G5
+    expect(rh[0]!.isGrace).toBe(true);
+    expect(lh.map((e) => e.midi)).toEqual([36, 43]); // C2, G2
+    expect(rh[1]!.startSec).toBeCloseTo(lh[0]!.startSec, 9);
+    expect(rh[2]!.startSec).toBeCloseTo(lh[1]!.startSec, 9);
+  });
 });

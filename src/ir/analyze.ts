@@ -27,6 +27,7 @@ import type {
   DynamicKind,
   HairpinKind,
   MarkPlacement,
+  OttavaShift,
   PitchLetter,
   Span,
   TimeSignatureSymbol,
@@ -43,6 +44,7 @@ import type {
   MeasureIR,
   NoteOrChordEventIR,
   OrnamentIR,
+  OttavaSpanIR,
   PitchIR,
   RestEventIR,
   ScoreIR,
@@ -1053,6 +1055,7 @@ interface IdCounters {
   graceBeamGroup: number;
   tuplet: number;
   tempo: number;
+  ottava: number;
   readonly pitchMeta: WeakMap<PitchIR, PitchAccMeta>;
 }
 
@@ -1094,6 +1097,7 @@ interface StreamContextConfig {
   readonly allowPartialDeclaration?: boolean;
   readonly startRelativeStack: readonly number[];
   readonly startHighlightStack: readonly string[];
+  readonly startOttavaShift?: OttavaShift;
   readonly counters: IdCounters;
   readonly staffBudget: StaffBudget;
   readonly allowEmptyMeasureFallback: boolean;
@@ -1107,6 +1111,7 @@ interface VoiceStreamResult {
   readonly rawHairpins: RawHairpinDraft[];
   readonly tempos: TempoMarkIR[];
   readonly rawVoltas: RawVoltaMarker[];
+  readonly ottavas: OttavaSpanIR[];
   readonly sigChangeMeasures: ReadonlySet<number>;
   readonly hasInvalidRepeat: boolean;
   readonly diagnostics: Diagnostic[];
@@ -1144,10 +1149,39 @@ function analyzeVoiceStream(
   const rawHairpins: RawHairpinDraft[] = [];
   const tempos: TempoMarkIR[] = [];
   const rawVoltas: RawVoltaMarker[] = [];
+  const ottavas: OttavaSpanIR[] = [];
   const sigChangeMeasures = new Set<number>();
   let hasInvalidRepeat = false;
   const seenTempoKeys = new Set<string>();
   let hairpinSourceCounter = 0;
+  let currentOttava: OttavaShift = cfg.startOttavaShift ?? 0;
+  let openOttava: {
+    shift: -1 | 1;
+    startMeasure: number;
+    startEventId: string;
+    endMeasure: number;
+    endEventId: string;
+  } | null = null;
+  const touchOttava = (mIdx: number, eventId: string): void => {
+    if (currentOttava === 0) return;
+    if (!openOttava) {
+      openOttava = {
+        shift: currentOttava,
+        startMeasure: mIdx,
+        startEventId: eventId,
+        endMeasure: mIdx,
+        endEventId: eventId,
+      };
+    } else {
+      openOttava.endMeasure = mIdx;
+      openOttava.endEventId = eventId;
+    }
+  };
+  const closeOttava = (): void => {
+    if (!openOttava) return;
+    ottavas.push({ id: `ott-${++cfg.counters.ottava}`, ...openOttava });
+    openOttava = null;
+  };
 
   let lastCommittedClef: ClefName = cfg.startLastCommittedClef ?? cfg.startClef;
   let lastCommittedKey: KeySignatureIR = cfg.startLastCommittedKey ?? cfg.startKey;
@@ -1196,6 +1230,7 @@ function analyzeVoiceStream(
     readonly rawPitches: readonly AstPitch[];
     readonly baseDen: BaseDurationDen;
     readonly dots: 0 | 1 | 2;
+    readonly ottavaShift?: -1 | 1;
     readonly highlight?: string;
     readonly span: Span;
   }
@@ -1577,6 +1612,7 @@ function analyzeVoiceStream(
             rawPitches,
             baseDen: state.gDen,
             dots: state.gDots,
+            ...(currentOttava !== 0 ? { ottavaShift: currentOttava } : {}),
             highlight: st.highlight ?? activeHl,
             span: st.span,
           });
@@ -1614,6 +1650,8 @@ function analyzeVoiceStream(
         }
       } else if (st.kind === 'tempo') {
         warn('IR_TEMPO_INVALID_CONTEXT', '\\tempo invalid in grace', st.span);
+      } else if (st.kind === 'ottava') {
+        warn('IR_UNSUPPORTED_GRACE_MARK', '\\ottava invalid in grace', st.span);
       } else {
         warn('IR_INVALID_GRACE_CONTENT', 'Only notes/chords allowed in grace', st.span);
       }
@@ -1712,6 +1750,7 @@ function analyzeVoiceStream(
       allowPartialDeclaration: false,
       startRelativeStack: relativeStack,
       startHighlightStack: highlightStack,
+      startOttavaShift: currentOttava,
       counters: cfg.counters,
       staffBudget: cfg.staffBudget,
       allowEmptyMeasureFallback: false,
@@ -2033,6 +2072,12 @@ function analyzeVoiceStream(
       });
       lastCommittedClef = refClef;
       lastCommittedKey = refKey;
+      if (currentOttava !== 0) {
+        const polyNotes = [...v1Events, ...v2Events]
+          .filter((ev): ev is NoteOrChordEventIR => ev.kind === 'notes')
+          .sort((a, b) => cmp(a.beatStart, b.beatStart));
+        for (const ev of polyNotes) touchOttava(mGlobalIdx, ev.id);
+      }
     }
 
     stripHairpinsForDropped();
@@ -2229,6 +2274,19 @@ function analyzeVoiceStream(
             if (events.length > 0 && cmp(barPos, effectiveCapacity()) >= 0) {
               pendingAutoClose = true;
             }
+          }
+          break;
+        }
+
+        case 'ottava': {
+          if (cfg.inPolyphony) {
+            warn('IR_OTTAVA_IN_POLYPHONY', '\\ottava invalid in polyphony', stmt.span);
+            break;
+          }
+          discardOrphanGrace();
+          if (stmt.shift !== currentOttava) {
+            closeOttava();
+            currentOttava = stmt.shift;
           }
           break;
         }
@@ -2441,6 +2499,7 @@ function analyzeVoiceStream(
               beamCount: beamCountForBaseDen(gd.baseDen),
               graceBlockId: gd.graceBlockId,
               ...(gd.graceBeamGroup !== undefined ? { graceBeamGroup: gd.graceBeamGroup } : {}),
+              ...(gd.ottavaShift ? { ottavaShift: gd.ottavaShift } : {}),
               highlight: gd.highlight,
               span: gd.span,
             }));
@@ -2514,6 +2573,7 @@ function analyzeVoiceStream(
             duration: dur,
             beatStart: barPos,
             beamCount: beamCountForBaseDen(currentDurationDen),
+            ...(currentOttava !== 0 ? { ottavaShift: currentOttava } : {}),
             highlight: eventHl,
             annotations,
             articulations,
@@ -2527,6 +2587,7 @@ function analyzeVoiceStream(
             span: stmt.span,
           };
           events.push(ev);
+          if (!cfg.inPolyphony) touchOttava(currentMeasureGlobalIndex(), evId);
           recordHairpins(evId, stmt.hairpins);
           lastNoteEventId = evId;
           if (cadenzaActive) cadenzaEventIds.add(evId);
@@ -2761,6 +2822,25 @@ function analyzeVoiceStream(
     );
   }
 
+  if (!cfg.inPolyphony) closeOttava();
+  if (measureStopped && ottavas.length > 0) {
+    const committedNotes: Array<{ m: number; id: string }> = [];
+    for (const m of measures) {
+      for (const ev of m.events) if (ev.kind === 'notes') committedNotes.push({ m: m.index, id: ev.id });
+    }
+    const committedSet = new Set(committedNotes.map((n) => n.id));
+    for (let i = ottavas.length - 1; i >= 0; i--) {
+      const o = ottavas[i]!;
+      if (!committedSet.has(o.startEventId)) {
+        ottavas.splice(i, 1);
+      } else if (!committedSet.has(o.endEventId)) {
+        const last = committedNotes.filter((n) => n.m >= o.startMeasure).pop();
+        if (last) ottavas[i] = { ...o, endMeasure: last.m, endEventId: last.id };
+        else ottavas.splice(i, 1);
+      }
+    }
+  }
+
   return {
     measures,
     ties,
@@ -2769,6 +2849,7 @@ function analyzeVoiceStream(
     rawHairpins,
     tempos,
     rawVoltas,
+    ottavas,
     sigChangeMeasures,
     hasInvalidRepeat,
     diagnostics,
@@ -2845,6 +2926,7 @@ function analyzeSingleStaffStatements(
       ties: res.ties,
       slurs: res.slurs,
       tuplets: res.tuplets,
+      ...(res.ottavas.length > 0 ? { ottavas: res.ottavas } : {}),
     },
     rawHairpins: res.rawHairpins,
     tempos: res.tempos,
@@ -2865,6 +2947,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     graceBeamGroup: 0,
     tuplet: 0,
     tempo: 0,
+    ottava: 0,
     pitchMeta: new WeakMap(),
   };
 

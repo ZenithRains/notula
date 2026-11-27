@@ -18,6 +18,7 @@ import type {
   MarkPlacement,
   OrnamentAst,
   OrnamentKind,
+  OttavaShift,
   Span,
 } from './ast.js';
 import { MAX_INPUT_LENGTH, tokenize, type Token } from './lexer.js';
@@ -720,6 +721,52 @@ export function parse(source: string): AstDocument {
         }
         if (ending !== null) {
           out.push({ kind: 'volta', ending, span: mergeSpan(cmd.span, endSpan) });
+        }
+        break;
+      }
+
+      case 'ottava': {
+        let endSpan = cmd.span;
+        let shift: OttavaShift | null = null;
+        if (peek().type === 'minus') {
+          const minusTok = next();
+          endSpan = minusTok.span;
+          if (peek().type === 'int') {
+            const intTok = next() as Extract<Token, { type: 'int' }>;
+            endSpan = intTok.span;
+            if (peek().type === 'dots' && peek().span.start.offset === intTok.span.end.offset) {
+              endSpan = next().span;
+              while (peek().type === 'int' && peek().span.start.offset === endSpan.end.offset) {
+                endSpan = next().span;
+              }
+              err('PARSE_INVALID_OTTAVA', 'Expected \\ottava 1, -1, or 0', mergeSpan(cmd.span, endSpan));
+            } else if (intTok.value === 1) {
+              shift = -1;
+            } else {
+              err('PARSE_INVALID_OTTAVA', 'Expected \\ottava 1, -1, or 0', mergeSpan(cmd.span, endSpan));
+            }
+          } else {
+            err('PARSE_INVALID_OTTAVA', 'Expected \\ottava 1, -1, or 0', mergeSpan(cmd.span, endSpan));
+          }
+        } else if (peek().type === 'int') {
+          const intTok = next() as Extract<Token, { type: 'int' }>;
+          endSpan = intTok.span;
+          if (peek().type === 'dots' && peek().span.start.offset === intTok.span.end.offset) {
+            endSpan = next().span;
+            while (peek().type === 'int' && peek().span.start.offset === endSpan.end.offset) {
+              endSpan = next().span;
+            }
+            err('PARSE_INVALID_OTTAVA', 'Expected \\ottava 1, -1, or 0', mergeSpan(cmd.span, endSpan));
+          } else if (intTok.value === 0 || intTok.value === 1) {
+            shift = intTok.value;
+          } else {
+            err('PARSE_INVALID_OTTAVA', 'Expected \\ottava 1, -1, or 0', mergeSpan(cmd.span, endSpan));
+          }
+        } else {
+          err('PARSE_INVALID_OTTAVA', 'Expected \\ottava 1, -1, or 0', cmd.span);
+        }
+        if (shift !== null) {
+          out.push({ kind: 'ottava', shift, span: mergeSpan(cmd.span, endSpan) });
         }
         break;
       }

@@ -25,13 +25,14 @@ import type {
   MeasureEventIR,
   MeasureIR,
   NoteOrChordEventIR,
+  OttavaSpanIR,
   RestEventIR,
   ScoreIR,
   StaffIR,
   TempoMarkIR,
   VoltaRegionIR,
 } from '../ir/types.js';
-import { BRAVURA_METRICS, type SmuflMetrics } from '../metrics/bravura-metrics.js';
+import { BRAVURA_METRICS, type SmuflGlyphName, type SmuflMetrics } from '../metrics/bravura-metrics.js';
 import {
   buildTempoMarkLocalItems,
   collectObstacleBoxes,
@@ -57,7 +58,7 @@ import {
   type DynamicAnchorInput,
   type HairpinFragmentInput,
 } from './articulations.js';
-import { chooseGroupStemDirection, layoutBeamGroup } from './beaming.js';
+import { layoutBeamGroup } from './beaming.js';
 import { layoutGracePrefix } from './grace.js';
 import { buildGrandStaffBrace, resolveVoicePairCollision } from './polyphony.js';
 import {
@@ -77,7 +78,7 @@ import {
   PREAMBLE_CONSTANTS,
   type SyncPreambleInput,
 } from './staff.js';
-import { layoutNoteColumn, layoutRestColumn } from './stems-chords.js';
+import { chooseStemDirection, layoutNoteColumn, layoutRestColumn } from './stems-chords.js';
 import {
   computeSlurDirection,
   computeTieGroupDirections,
@@ -90,6 +91,7 @@ import {
 } from './ties-slurs.js';
 import { layoutTuplets } from './tuplets.js';
 import {
+  makeGlyphBox,
   shiftItemX,
   shiftItemY,
   type BBox,
@@ -123,6 +125,17 @@ export const VOLTA_CONSTANTS = {
   sameSystemOpenGap: 0.35,
   afterBarStartGap: 0.25,
   afterPreambleStartGap: 0.35,
+} as const;
+
+export const OTTAVA_CONSTANTS = {
+  glyphScale: 0.85,
+  minClearance: 0.75,
+  parenGap: 0.04,
+  labelToLineGap: 0.35,
+  endRightPad: 0.25,
+  hookLength: 0.85,
+  dashArray: [0.55, 0.45] as const,
+  minDashSpan: 0.45,
 } as const;
 
 function ratKey(r: Rational): string {
@@ -256,7 +269,13 @@ function buildPreparedStaves(
               forcedDir ??
               (v.stemRole === 'up' || v.stemRole === 'down'
                 ? v.stemRole
-                : chooseGroupStemDirection(noteEvs, (dp) => diatonicToStaffStep(dp, m.clef)));
+                : chooseStemDirection(
+                    noteEvs.flatMap((ev) =>
+                      ev.notes.map((n) =>
+                        diatonicToStaffStep(n.diatonicPitch - 7 * (ev.ottavaShift ?? 0), m.clef)
+                      )
+                    )
+                  ));
             for (const ev of noteEvs) {
               beamedIds.add(ev.id);
               beamedStemDir.set(ev.id, dir);
@@ -1904,6 +1923,179 @@ function layoutSystemVoltas(
   return out;
 }
 
+function colHeadBoundsX(
+  entry: { col: ColumnLayout; x: number },
+  metrics: SmuflMetrics
+): { minX: number; maxX: number } {
+  if (entry.col.heads.length === 0) {
+    return { minX: entry.x, maxX: entry.x + metrics.glyphs.noteheadBlack.width };
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const h of entry.col.heads) {
+    minX = Math.min(minX, entry.x + h.glyph.bbox.minX);
+    maxX = Math.max(maxX, entry.x + h.glyph.bbox.maxX);
+  }
+  return Number.isFinite(minX)
+    ? { minX, maxX }
+    : { minX: entry.x, maxX: entry.x + metrics.glyphs.noteheadBlack.width };
+}
+
+function layoutSystemOttavas(
+  ottavas: readonly OttavaSpanIR[],
+  sysIdx: number,
+  sys: SolvedSystemGeometry,
+  staffIdx: number,
+  staffStartX: number,
+  closingBarlineLeftInkX: number,
+  eventSystemLookup: ReadonlyMap<
+    string,
+    { systemIdx: number; staffIdx: number; col: ColumnLayout; x: number; staffOrderIdx: number }
+  >,
+  existingItems: readonly LayoutItem[],
+  metrics: SmuflMetrics
+): LayoutItem[] {
+  if (ottavas.length === 0) return [];
+  const obstacleBoxes = collectObstacleBoxes(existingItems);
+  const staffThickness = metrics.engravingDefaults.staffLineThickness;
+  const thickness = metrics.engravingDefaults.octaveLineThickness ?? 0.16;
+  const scale = OTTAVA_CONSTANTS.glyphScale;
+  const out: LayoutItem[] = [];
+
+  for (const ott of ottavas) {
+    const startLoc = eventSystemLookup.get(ott.startEventId);
+    const endLoc = eventSystemLookup.get(ott.endEventId);
+    if (!startLoc || !endLoc) continue;
+    const sysA = startLoc.systemIdx;
+    const sysB = endLoc.systemIdx;
+    if (sysIdx < sysA || sysIdx > sysB) continue;
+
+    const mainName: SmuflGlyphName = ott.shift === 1 ? 'ottavaAlta' : 'ottavaBassaVb';
+    const mainGm = metrics.glyphs[mainName];
+    const isSingleNote = ott.startEventId === ott.endEventId && sysIdx === sysA;
+    const isContinuation = sysIdx > sysA;
+    const glyphNames: readonly SmuflGlyphName[] = isContinuation
+      ? ['octaveParensLeft', mainName, 'octaveParensRight']
+      : [mainName];
+
+    let minRelY = Infinity;
+    let maxRelY = -Infinity;
+    for (const gName of glyphNames) {
+      const gm = metrics.glyphs[gName];
+      minRelY = Math.min(minRelY, gm.bBoxSW[1]);
+      maxRelY = Math.max(maxRelY, gm.bBoxNE[1]);
+    }
+
+    const startBounds = colHeadBoundsX(startLoc, metrics);
+    const endBounds = colHeadBoundsX(endLoc, metrics);
+
+    const labelSpecs: Array<{ glyphName: SmuflGlyphName; x: number }> = [];
+    let labelMinX: number;
+    let labelMaxX: number;
+
+    if (isSingleNote) {
+      const headCenterX = (startBounds.minX + startBounds.maxX) / 2;
+      const gx = headCenterX - ((mainGm.bBoxSW[0] + mainGm.bBoxNE[0]) / 2) * scale;
+      labelSpecs.push({ glyphName: mainName, x: gx });
+      labelMinX = gx + mainGm.bBoxSW[0] * scale;
+      labelMaxX = gx + mainGm.bBoxNE[0] * scale;
+    } else {
+      const startLeftInk =
+        sysIdx === sysA
+          ? Math.max(staffStartX, startBounds.minX)
+          : sys.preambleInkRightByStaff[staffIdx]! + CROSS_SYSTEM_CONSTANTS.incomingEdgePad;
+      const parenGap = OTTAVA_CONSTANTS.parenGap * scale;
+      let curLeftInk = startLeftInk;
+      let maxRightInk = startLeftInk;
+      for (let i = 0; i < glyphNames.length; i++) {
+        const gName = glyphNames[i]!;
+        const gm = metrics.glyphs[gName];
+        const gx = curLeftInk - gm.bBoxSW[0] * scale;
+        labelSpecs.push({ glyphName: gName, x: gx });
+        maxRightInk = gx + gm.bBoxNE[0] * scale;
+        curLeftInk = maxRightInk + parenGap;
+      }
+      labelMinX = startLeftInk;
+      labelMaxX = maxRightInk;
+    }
+
+    const endX = isSingleNote
+      ? labelMaxX
+      : sysIdx === sysB
+        ? endBounds.maxX + OTTAVA_CONSTANTS.endRightPad
+        : closingBarlineLeftInkX - CROSS_SYSTEM_CONSTANTS.outgoingBarlinePad;
+
+    const spanLeftMinX = labelMinX;
+    const spanRightMaxX = Math.max(labelMaxX, endX);
+
+    let maxObsY = -Infinity;
+    let minObsY = Infinity;
+    for (const b of obstacleBoxes) {
+      if (b.maxX >= spanLeftMinX - 0.1 && b.minX <= spanRightMaxX + 0.1) {
+        maxObsY = Math.max(maxObsY, b.maxY);
+        minObsY = Math.min(minObsY, b.minY);
+      }
+    }
+
+    let glyphY: number;
+    let lineY: number;
+    if (ott.shift === 1) {
+      const floorMinY = 2.0 + staffThickness / 2 + OTTAVA_CONSTANTS.minClearance;
+      const baseMinY = Math.max(floorMinY, maxObsY + OTTAVA_CONSTANTS.minClearance);
+      glyphY = baseMinY - minRelY * scale;
+      lineY = glyphY + mainGm.bBoxNE[1] * 0.78 * scale;
+    } else {
+      const floorMaxY = -2.0 - staffThickness / 2 - OTTAVA_CONSTANTS.minClearance;
+      const baseMaxY = Math.min(floorMaxY, minObsY - OTTAVA_CONSTANTS.minClearance);
+      glyphY = baseMaxY - maxRelY * scale;
+      lineY = glyphY + mainGm.bBoxNE[1] * 0.12 * scale;
+    }
+
+    const placedForSpan: LayoutItem[] = labelSpecs.map((sp) =>
+      makeGlyphBox(sp.glyphName, sp.x, glyphY, 'ottava', metrics, scale)
+    );
+
+    if (!isSingleNote) {
+      const dashStartX = labelMaxX + OTTAVA_CONSTANTS.labelToLineGap;
+      if (endX - dashStartX >= OTTAVA_CONSTANTS.minDashSpan) {
+        placedForSpan.push({
+          kind: 'line',
+          x1: dashStartX,
+          y1: lineY,
+          x2: endX,
+          y2: lineY,
+          thickness,
+          role: 'ottavaBracket',
+          dashArray: OTTAVA_CONSTANTS.dashArray,
+        });
+        if (sysIdx === sysB) {
+          const hookX = endX - thickness / 2;
+          const hookEndY =
+            ott.shift === 1
+              ? lineY - OTTAVA_CONSTANTS.hookLength
+              : lineY + OTTAVA_CONSTANTS.hookLength;
+          placedForSpan.push({
+            kind: 'line',
+            x1: hookX,
+            y1: lineY,
+            x2: hookX,
+            y2: hookEndY,
+            thickness,
+            role: 'ottavaBracket',
+          });
+        }
+      }
+    }
+
+    for (const item of placedForSpan) {
+      out.push(item);
+      obstacleBoxes.push(getItemBBox(item));
+    }
+  }
+
+  return out;
+}
+
 export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {}): LayoutTree {
   const metrics = options.metrics ?? BRAVURA_METRICS;
   const mode = options.mode === 'compact' ? 'compact' : 'display';
@@ -2261,8 +2453,20 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         ...stageB.items,
       ];
 
-      // Fingerings -> Dynamics & Hairpins -> Text Annotations (Roman numerals & above labels)
+      // Fingerings -> Ottava -> Dynamics & Hairpins -> Text Annotations (Roman numerals & above labels)
       const fingRes = layoutFingerings(staffCols, postOuterItems, options.palette, metrics);
+      const postFingItems = [...postOuterItems, ...fingRes.fingerings];
+      const ottavaItems = layoutSystemOttavas(
+        staffIr.ottavas ?? [],
+        sysIdx,
+        sys,
+        sIdx,
+        staffStartX,
+        closingBarlineLeftInkX,
+        eventSystemLookup,
+        postFingItems,
+        metrics
+      );
       const staffDynAnchors: DynamicAnchorInput[] = sys.placedDynamics
         .filter((d) => d.staffIdx === sIdx)
         .map((d) => ({ spec: d.spec, anchorX: d.anchorX }));
@@ -2320,7 +2524,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         }
       }
 
-      const preDynItems = [...postOuterItems, ...fingRes.fingerings];
+      const preDynItems = [...postFingItems, ...ottavaItems];
       const dynHpRes = layoutDynamicsAndHairpins(
         staffDynAnchors,
         staffHairpinFrags,

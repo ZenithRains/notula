@@ -11,6 +11,7 @@ import type {
   HairpinKind,
   MarkPlacement,
   OrnamentKind,
+  OttavaShift,
   PitchLetter,
   Span,
   TimeSignatureSymbol,
@@ -22,6 +23,7 @@ export type {
   HairpinKind,
   MarkPlacement,
   OrnamentKind,
+  OttavaShift,
   TimeSignatureSymbol,
 } from '../dsl/ast.js';
 
@@ -84,6 +86,7 @@ export interface GraceEventIR {
   readonly beamCount: 0 | 1 | 2 | 3;
   readonly graceBlockId?: number;
   readonly graceBeamGroup?: number;
+  readonly ottavaShift?: -1 | 1;
   readonly highlight?: string;
   readonly span: Span;
 }
@@ -99,6 +102,7 @@ export interface NoteOrChordEventIR {
   readonly duration: Rational;
   readonly beatStart: Rational;
   readonly beamCount: 0 | 1 | 2 | 3;
+  readonly ottavaShift?: -1 | 1;
   readonly highlight?: string;
   readonly annotations?: AnnotationIR;
   readonly articulations?: readonly ArticulationIR[];
@@ -218,6 +222,15 @@ export interface MeasureIR {
   readonly breakAfter?: boolean;
 }
 
+export interface OttavaSpanIR {
+  readonly id: string;
+  readonly shift: -1 | 1;
+  readonly startMeasure: number;
+  readonly startEventId: string;
+  readonly endMeasure: number;
+  readonly endEventId: string;
+}
+
 export interface StaffIR {
   readonly id: string;
   readonly index: number;
@@ -226,6 +239,7 @@ export interface StaffIR {
   readonly slurs: readonly SlurLinkIR[];
   readonly tuplets: readonly TupletIR[];
   readonly hairpins?: readonly HairpinIR[];
+  readonly ottavas?: readonly OttavaSpanIR[];
 }
 
 export interface TempoMarkIR {

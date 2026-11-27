@@ -248,8 +248,9 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
       const x2 = toSvgX(item.x2);
       const y2 = toSvgY(item.y2);
       const tPx = item.thickness * pxPerSp;
-      const isHoriz = item.role !== 'hairpin' && Math.abs(y1 - y2) < 1e-6;
-      const isVert = !isHoriz && item.role !== 'hairpin' && Math.abs(x1 - x2) < 1e-6;
+      const hasDash = item.dashArray !== undefined;
+      const isHoriz = !hasDash && item.role !== 'hairpin' && Math.abs(y1 - y2) < 1e-6;
+      const isVert = !hasDash && !isHoriz && item.role !== 'hairpin' && Math.abs(x1 - x2) < 1e-6;
       if (isHoriz || isVert) {
         const attrs: Record<string, string> = {
           class: `notula-${item.role}`,
@@ -272,6 +273,9 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
           'stroke-width': fmtSvgNumber(tPx),
           'stroke-linecap': item.role === 'hairpin' ? 'round' : 'butt',
         };
+        if (item.dashArray) {
+          attrs['stroke-dasharray'] = `${fmtSvgNumber(item.dashArray[0] * pxPerSp)} ${fmtSvgNumber(item.dashArray[1] * pxPerSp)}`;
+        }
         if (item.highlightTag) attrs['data-hl'] = item.highlightTag;
         if (item.role !== 'hairpin') applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
         lineNodes.push({ tagName: 'line', attrs, children: [] });

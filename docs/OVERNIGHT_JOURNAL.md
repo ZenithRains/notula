@@ -264,3 +264,24 @@
 - **Codex 审查与人工核验**：触发 1 次只读 `codex exec` 审查（`task-5455`），因上游 `chatgpt.com/backend-api/ps/mcp` 路由发现超时再次中断而及时终止，随即完成 `5e32e19..HEAD` 全量改动人工核验（覆盖 `vite.lib.config.ts` ESM 最小化与 `.map`、`ORN-01`/`ORN-02` 叠放清障与复调、`AUD-08` 调号邻音/跨小节延音/`gainContour`、及 Rule ID 唯一性）。
 - **全门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**25 文件 / 203 tests passing**，`spec/` `87` 条主章节 Rule ID 去重校验 0 重复）；`dist-lib` 闭包实测：`Audio` **`91,201 B`**（`31,707 B` gzip，远低于 `122,880 B` / `35,840 B` 上限）、`Integrations` `246,394 B`（`85,552 B` gzip）、`Main (index)` `270,415 B`（`94,574 B` gzip）、`All JS` `270,633 B`（`94,760 B` gzip），零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，`92087be0`）**：核验顶栏 `Bravura 1.482 (102 glyphs)`、Preset 19 字体与 `Standalone Paths` 双模式（`10` 枚可见 `path.notula-glyph.notula-ornament`、`0` `<text class="notula-glyph">`）、`▶ Play`/`■ Stop` `.notula-playing` 高亮，及重度叠放句 `\clef treble \time 4/4 c'4-.->^\trill\fermata^"Trill" d'4\prall e'4\mordent f'4\turn |.`（`0 issues`，各层上下零碰撞），截图存档于 `browser_evidence/92087be0-2ddc-427c-9adb-98a093314455/final_step_20.png`，Vite 守护进程已关闭。
+
+---
+
+## Cycle 11
+
+- **时间**：`2026-11-27 15:26 – 15:46 CST`
+- **分支 / 基线**：`nightly/sprint-2` @ `fe49d6e`（Cycle 10 本地提交）
+
+### 1. 本轮核心交付（八度移调记号 `\ottava 1 | -1 | 0`：`8va` / `8vb` 跨度与真实音高不变性）
+- **SMuFL 106 字形与线宽基线提取（`scripts/extract-smufl-metrics.mjs`, `scripts/extract-smufl-paths.mjs`）**：官方核实并提取 `ottavaAlta`（`U+E511`）、`ottavaBassaVb`（`U+E51C`）、`octaveParensLeft`（`U+E51A`）、`octaveParensRight`（`U+E51B`）4 枚八度记号字形及 `octaveLineThickness = 0.16 sp`（`106 glyphs`，`upm=1000`，`max BBox error = 0.0000 sp`）。
+- **DSL / AST / IR（`OTT-01`）**：在 [ast.ts](file:///Users/catoarcus/Scores/src/dsl/ast.ts)、[parser.ts](file:///Users/catoarcus/Scores/src/dsl/parser.ts)、[types.ts](file:///Users/catoarcus/Scores/src/ir/types.ts) 与 [analyze.ts](file:///Users/catoarcus/Scores/src/ir/analyze.ts) 新增 `\ottava 1 | -1 | 0`（含 `PARSE_INVALID_OTTAVA`、`IR_OTTAVA_IN_POLYPHONY`、`IR_UNSUPPORTED_GRACE_MARK` 与预算裁切守卫），完整保持 `PitchIR` 与 `\relative` 的**真实发声音高不变**，并支持复调语音继承与 `StaffIR.ottavas`（`OttavaSpanIR`）归约；同步在 [audio-timeline.test.ts](file:///Users/catoarcus/Scores/tests/audio-timeline.test.ts) 验证单音、和弦、`8va` 颤音、跨 `\ottava` 边界延音线与大谱表双谱表独立 `\ottava` 下的回放音高不变性。
+- **视觉八度平移（`OTT-02`）**：在 [stems-chords.ts](file:///Users/catoarcus/Scores/src/layout/stems-chords.ts)、[grace.ts](file:///Users/catoarcus/Scores/src/layout/grace.ts) 与 [systems.ts](file:///Users/catoarcus/Scores/src/layout/systems.ts) `buildPreparedStaves` 统一通过 `diatonicToStaffStep(pitch.diatonicPitch - 7 * (ottavaShift ?? 0), clef)` 将符头、加线、变音记号、附点、符干方向、符杠、弧线、装饰音与倚音整套无侵入平移至 `8va` / `8vb` 记谱谱位。
+- **虚线括号、跨系统 `(8va)` / `(8vb)` 续行与 HAST `strokeDashArray`（`OTT-03`）**：
+  - [types.ts](file:///Users/catoarcus/Scores/src/layout/types.ts) 新增 `GlyphRole = 'ottava'`、`LineShape.role = 'ottavaBracket'` 与 `dashArray?: readonly [number, number]`；[emitter.ts](file:///Users/catoarcus/Scores/src/svg/emitter.ts) 保障带 `dashArray` 的 `LineShape` 一律发射 `<line stroke-dasharray>`（HAST `strokeDashArray`）而不折叠为 `<rect>`。
+  - [systems.ts](file:///Users/catoarcus/Scores/src/layout/systems.ts) 新增 `layoutSystemOttavas`（运行于指法之后、力度/渐强/标注/Volta/速度之前，并撑开 `GRAND-02` 大谱表谱距），支持单音居中无钩 `8va`/`8vb`、多音 `[0.55, 0.45] sp` 虚线、仅在末尾系统绘制 `0.85 sp` 垂直终止折钩、跨系统三字形 `(8va)`/`(8vb)` 续行与连续跨度避让。
+  - 新增 [ottava.test.ts](file:///Users/catoarcus/Scores/tests/ottava.test.ts)（8 tests）、Playground Preset `20. Ottava Brackets (8va / 8vb Grand Staff)`（[main.ts](file:///Users/catoarcus/Scores/playground/main.ts)）及 `spec/` 规范（[00-architecture-and-smufl.md](file:///Users/catoarcus/Scores/spec/00-architecture-and-smufl.md)、[02-staff-clefs-key-time.md](file:///Users/catoarcus/Scores/spec/02-staff-clefs-key-time.md)、[REVIEW_CHECKLIST.md](file:///Users/catoarcus/Scores/spec/REVIEW_CHECKLIST.md)）。
+
+### 2. 对抗审查、全门禁与真机实拍闭环
+- **Codex 审查与全量核验**：`codex exec`（`task-5643`）仍受上游 `chatgpt.com/backend-api/ps/mcp` 路由超时中断，已及时取消并完成 `fe49d6e..HEAD` 全量差异人工审阅（确认无 `P0/P1/P2` 缺陷）。
+- **全门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**26 文件 / 212 tests passing**，`spec/` `90` 条主章节 Rule ID 去重校验 0 重复）；`dist-lib` 闭包实测：`Audio` `93,472 B`（`32,242 B` gz `<= 122,880 B` / `35,840 B`）、`Integrations` `253,850 B`（`87,976 B` gz）、`Main (index)` `277,871 B`（`96,998 B` gz）、`All JS` `278,089 B`（`97,183 B` gz），零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，`63d0d305`）**：核验 `Bravura 1.482 (106 glyphs)`、Preset 20 在 `48 sp`（Font + `Standalone Paths` 8 枚 `.notula-ottava` 路径、4 条 `stroke-dasharray="6.6 5.4"` 虚线、`▶ Play`/`■ Stop` `.notula-playing` 高亮）与窄栏 `38 sp` 6 系统折叠（系统 1 `8va` -> 系统 2–4 `(8va)` / `(8vb)` -> 仅末尾系统 4 输出闭合折钩，`0 issues`），截图存档于 `browser_evidence/63d0d305-b6c2-45db-ac44-5f17189b10f5/final_step_29.png`，Vite 守护进程已关闭。

@@ -257,6 +257,33 @@ b'4\\prall c''4\\mordent d''2\\p\\<\\trill~ |
 d''4\\f e''4 a'4\\turn g'4 |.
 `,
   },
+  {
+    label: '20. Ottava Brackets (8va / 8vb Grand Staff)',
+    wrapWidth: 48,
+    code: `% Grand Staff with RH 8va wrapping into (8va) across break, LH 8vb bass octaves, ornaments, slurs & hairpins
+\\grandStaff {
+  \\staff {
+    \\clef treble \\key g \\major \\time 4/4
+    \\tempo "Andante" 4 = 92
+    g'4(\\mp b'4 \\ottava 1 d''4\\< g''4 |
+    b''4\\trill a''4 g''2\\f) |
+    e'''4(\\prall d'''4 c'''4 b''4 |
+    a''4\\mordent\\> g''4 fis''2\\p\\!) |
+    \\ottava 0 d''4(\\mp c''4 b'4 a'4 |
+    g'2\\pp) r2 |.
+  }
+  \\staff {
+    \\clef bass \\key g \\major \\time 4/4
+    g,4\\mp_"I" b,4 d2 |
+    \\ottava -1 g,,4_"I" b,,4 d,2\\f |
+    c,4_"IV" b,,4 a,,4 g,,4 |
+    d,,2\\>_"V" d,2\\p\\! |
+    \\ottava 0 g,4\\mp_"I" a,4 b,4 d4 |
+    g,2\\pp_"I" r2 |.
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
