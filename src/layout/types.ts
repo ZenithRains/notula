@@ -26,6 +26,7 @@ export type GlyphRole =
   | 'tupletDigit'
   | 'repeatDot'
   | 'articulation'
+  | 'ornament'
   | 'dynamic'
   | 'fingering'
   | 'figbass'

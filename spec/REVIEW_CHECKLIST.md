@@ -66,6 +66,8 @@
 | `HAIRPIN-04` | `spec/14-articulations-dynamics.md` | 跨 `k` 处系统断行接缝处按 `clamp(i/(k+1), 0.35, 0.65)` 插值开口比例 | 3 系统以上极长渐变线在接缝处的渐进开口比例自然度 | Gould p. 106–107 |
 | `AUD-03` | `spec/13-standalone-audio-ecosystem.md` | 门控倍率（`staccato: 0.50`, `portato: 0.75`, `marcato: 0.70`, `tenuto: 1.00`）、加力倍率（`accent: 1.20`, `marcato: 1.30`）、`fermata +0.5x` 保持、力度表 `0.24..1.00` | 浪漫派 vs 巴洛克时期断奏时值比例及 `sfz`/`fp` 听感冲击幅度 | 试听主观与声学校验 |
 | `AUD-05` | `spec/13-standalone-audio-ecosystem.md` | 裸 `\!` 默认步进 `±0.18`（夹紧 `[0.24, 1.00]`）与持续态保持 | 无目标力度记号终止时 `cresc`/`dim` 响度对比度 | 试听主观与声学校验 |
+| `ORN-02` | `spec/14-articulations-dynamics.md` | `ornamentGap = 0.50 sp`；单声部/`v1` 默认置上、`v2` 自动置下；垂直堆叠位次 `3.5`（`accent/marcato` 之外、`fermata` 之内） | 密集装饰音与加线/圆滑线/延音符号并列时的紧凑度 | Gould p. 122–127 |
+| `AUD-08` | `spec/13-standalone-audio-ecosystem.md` | `trill` 步长 `clamp(beatSec/8, 0.055, 0.085)` 与短音回退门限（`0.12 / 0.14 / 0.16 s`）；`prall`/`mordent` `q = min(0.065, 0.22*dur)`；`turn` `q = min(0.10, dur/4)` | 古典/巴洛克不同速度下颤音颗粒度与短音符不可分辨回退阈值 | 试听主观与声学校验 |
 
 ---
 
@@ -296,3 +298,16 @@ Cycle 9 聚焦一二房反复括号（`\volta 1` / `\volta 2` / `\volta 0`）、
    - 新增 `LineShape.role: 'voltaBracket'`（线宽 `0.16 sp`）与 `TextBox.role: 'voltaLabel'`，仅在顶层谱表上方按同系统齐平 `y` 清障 `>= 1.0 sp` 绘制 `~1.5 sp` 折钩（二房右钩受 `ending2Closed` 控制）与 `'1.'`/`'2.'` 标签，并支持跨系统折行切片与续行重复标签；系统末尾 `:|:` 自动拆分为切出末尾 `:|` 与续行前导后 `|:` 并保持 DP 宽度一致。
 3. **左侧标注边界夹紧与嵌入 `currentColor`（`SYS-05`、`ECO-01`）**：
    - 最左侧音符上的长上方/下方标注与罗马数字强制夹紧至 `bbox.minX >= staffStartX`（系统左界 `>= 0`）并同步更新 `overflowed` 与 `LayoutTree.width`；Markdown / Rehype / Obsidian 嵌入适配器新增 `NotulaPluginOptions.color` 默认 `'currentColor'`，同时保留独立 `emitSvg` / `compileMicro` 默认 `#18181b`。
+
+---
+
+## 17. Cycle 10 收敛不变量
+
+Cycle 10 聚焦巴洛克装饰音（`\trill`、`\prall`、`\mordent`、`\turn`）的 DSL/IR 归一（`ORN-01`）、SMuFL 精确排版堆叠（`ORN-02`）与调性感知确定性试听展开（`AUD-08`），核心闭环不变量如下：
+
+1. **装饰音 DSL 后缀、宿主约束与 IR 归一（`ORN-01`）**：
+   - 支持 `\trill`、`\prall`、`\mordent`、`\turn` 及其显式方向 `^`/`_`，限制仅附着于音符与和弦（`r` / `\measureRest` 报 `PARSE_REST_POSTFIX`，`s` 报 `PARSE_SPACER_POSTFIX`，孤立命令报 `PARSE_ORPHAN_POSTFIX`，倚音内报警告 `IR_UNSUPPORTED_GRACE_MARK`）；同事件多装饰音或冲突方向经 `normalizeOrnament` 报警告 `IR_CONFLICTING_ORNAMENT` 并稳定保留首选。
+2. **Bravura 1.482 装饰音度量、堆叠序 `3.5` 与跨声部置向（`ORN-02`）**：
+   - `spec/smufl-mvp-metrics.json` 锁定 `ornamentTrill`（`U+E566`）、`ornamentShortTrill`（`U+E56C`）、`ornamentMordent`（`U+E56D`）与 `ornamentTurn`（`U+E567`）实测包围盒；排版使用 `ornamentGap = 0.50 sp`、堆叠位次 `3.5`（介于 `accent/marcato` 与 `fermata` 之间）、`v2` 自动置下、`GlyphRole = 'ornament'` 且无 `data-event-id`。
+3. **调性感知试听展开、和弦顶音与渐变包络贯穿（`AUD-08`）**：
+   - 仅展开和弦最高音（同 MIDI 按最高 `PitchIR` 稳定决断），其余低音保持正常持续；延音线链首音装饰音仅触发一次并覆盖完整合并时长；基于小节 `key.fifths` 查表计算自然上下邻音，按 `beatSec = 60 / segQuarterBpm` 实现 `trill`/`prall`/`mordent`/`turn` 时值序列及 `0.12 / 0.14 / 0.16 s` 短音回退，保持 `eventId` 与 `visualSpans` 跟随高亮不变并在每个子音区间独立采样 `gainContour`；`dist-lib/audio.js` 维持零排版/路径/集成静态闭包隔离。

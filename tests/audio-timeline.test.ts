@@ -1748,4 +1748,116 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(vgGraces[0]!.velocity).toBeCloseTo(0.72 * 0.76, 6);
     expect(vgGraces[1]!.velocity).toBeCloseTo(0.72 * 0.76, 6);
   });
+
+  it('AUD-08: realizes key-aware trill/prall/mordent/turn, chord top-note-only, tied chains, hairpins, and fallbacks', () => {
+    // 1. Key-aware diatonic neighbors: G major e'4\trill (E4 <-> F#4), F major a'4\prall (A4-Bb4-A4),
+    //    C major c'4\mordent (C4-B3-C4), C major e'4\turn (F4-E4-D4-E4)
+    const gTrill = buildPlaybackTimeline(analyze(parse("\\clef treble \\key g \\major \\time 4/4 e'4\\trill r2. |.")), {
+      bpm: 120,
+    });
+    expect(gTrill.events).toHaveLength(8);
+    expect(gTrill.events.map((e) => e.midi)).toEqual([64, 66, 64, 66, 64, 66, 64, 66]);
+    expect(gTrill.events.every((e) => e.eventId === 'ev-1' && e.staffId === 's1' && e.voiceId === 'v1')).toBe(true);
+    expect(gTrill.events[7]!.startSec + gTrill.events[7]!.durationSec).toBeCloseTo(0.5, 9);
+    expect(gTrill.visualSpans).toHaveLength(1);
+    expect(gTrill.visualSpans[0]).toMatchObject({ eventId: 'ev-1', startSec: 0, endSec: 0.5, isGrace: false });
+
+    const fPrall = buildPlaybackTimeline(analyze(parse("\\clef treble \\key f \\major \\time 4/4 a'4\\prall r2. |.")), {
+      bpm: 120,
+    });
+    expect(fPrall.events.map((e) => e.midi)).toEqual([69, 70, 69]);
+    [0.065, 0.065, 0.37].forEach((d, i) => expect(fPrall.events[i]!.durationSec).toBeCloseTo(d, 6));
+
+    const cMordent = buildPlaybackTimeline(analyze(parse("\\clef treble \\key c \\major \\time 4/4 c'4\\mordent r2. |.")), {
+      bpm: 120,
+    });
+    expect(cMordent.events.map((e) => e.midi)).toEqual([60, 59, 60]);
+    [0.065, 0.065, 0.37].forEach((d, i) => expect(cMordent.events[i]!.durationSec).toBeCloseTo(d, 6));
+
+    const cTurn = buildPlaybackTimeline(analyze(parse("\\clef treble \\key c \\major \\time 4/4 e'4\\turn r2. |.")), {
+      bpm: 120,
+    });
+    expect(cTurn.events.map((e) => e.midi)).toEqual([65, 64, 62, 64]);
+    [0.1, 0.1, 0.1, 0.2].forEach((d, i) => expect(cTurn.events[i]!.durationSec).toBeCloseTo(d, 6));
+
+    // 2. Chord top-note-only ornament: <c' e' g'>2\trill sustains C4 & E4 and trills G4 <-> A4
+    const chordTrill = buildPlaybackTimeline(analyze(parse("\\clef treble \\key c \\major \\time 4/4 <c' e' g'>2\\trill r2 |.")), {
+      bpm: 120,
+    });
+    const cNotes = chordTrill.events.filter((e) => e.midi === 60);
+    const eNotes = chordTrill.events.filter((e) => e.midi === 64);
+    const upperTrill = chordTrill.events.filter((e) => e.midi === 67 || e.midi === 69);
+    expect(cNotes).toHaveLength(1);
+    expect(cNotes[0]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(eNotes).toHaveLength(1);
+    expect(eNotes[0]!.durationSec).toBeCloseTo(1.0, 6);
+    expect(upperTrill).toHaveLength(16);
+    expect(upperTrill[0]!.midi).toBe(67);
+    expect(upperTrill[1]!.midi).toBe(69);
+
+    // 3. Tied trill & prall across barline: realized once across full merged chain duration
+    const tiedTrill = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key g \\major \\time 4/4 r2 e'2\\trill~ | e'2 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(tiedTrill.events).toHaveLength(32);
+    expect(tiedTrill.events[0]!.startSec).toBeCloseTo(1.0, 6);
+    expect(tiedTrill.events[31]!.startSec + tiedTrill.events[31]!.durationSec).toBeCloseTo(3.0, 6);
+    expect(tiedTrill.events.every((e) => e.midi === 64 || e.midi === 66)).toBe(true);
+
+    const tiedPrall = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key f \\major \\time 4/4 a'2\\prall~ | a'2 r2 |.")),
+      { bpm: 120 }
+    );
+    expect(tiedPrall.events.map((e) => e.midi)).toEqual([69, 70, 69]);
+    expect(tiedPrall.events[0]!.durationSec).toBeCloseTo(0.065, 6);
+    expect(tiedPrall.events[1]!.durationSec).toBeCloseTo(0.065, 6);
+    expect(tiedPrall.events[2]!.durationSec).toBeCloseTo(1.87, 6);
+
+    // 4. Hairpin gainContour rising smoothly across trill sub-notes
+    const hpTrill = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key g \\major \\time 4/4 d''2\\p\\<\\trill~ | d''4\\f e''4 r2 |.")),
+      { bpm: 120 }
+    );
+    const dTrillNotes = hpTrill.events.filter((e) => e.eventId === 'ev-1');
+    expect(dTrillNotes).toHaveLength(24); // 1.5s / 0.0625s = 24
+    const crescNotes = dTrillNotes.slice(0, 16); // [0, 1.0s] under \p\<..\f
+    for (let i = 1; i < crescNotes.length; i++) {
+      expect(crescNotes[i]!.velocity).toBeGreaterThan(crescNotes[i - 1]!.velocity);
+      expect(crescNotes[i]!.startSec).toBeGreaterThan(crescNotes[i - 1]!.startSec);
+    }
+    for (const ev of crescNotes) {
+      expect(ev.gainContour).toBeDefined();
+      expect(ev.gainContour![0]).toEqual({ offsetSec: 0, multiplier: 1 });
+      expect(ev.gainContour![ev.gainContour!.length - 1]!.multiplier).toBeGreaterThan(1);
+    }
+    const tailNotes = dTrillNotes.slice(16); // [1.0s, 1.5s] steady \f
+    expect(tailNotes.every((e) => Math.abs(e.velocity - 0.84) < 1e-6 && e.gainContour === undefined)).toBe(true);
+
+    // 5. Short-note fallback thresholds (trill < 0.12, prall/mordent < 0.14, turn < 0.16)
+    const shortTl = buildPlaybackTimeline(
+      analyze(parse("\\clef treble \\key c \\major \\time 4/4 e'32\\trill a'16\\prall c'16\\mordent e'16\\turn r2 r4 r32 |.")),
+      { bpm: 120 }
+    );
+    expect(shortTl.events.map((e) => e.midi)).toEqual([64, 69, 60, 64]);
+
+    // 6. Monotonic timestamps & exact end alignment under odd greedy remainder
+    const remTl = buildPlaybackTimeline(analyze(parse("\\clef treble \\key c \\major \\time 4/4 e'4\\trill r2. |.")), {
+      bpm: 132,
+    });
+    expect(remTl.events.length).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < remTl.events.length; i++) {
+      expect(remTl.events[i]!.startSec).toBeGreaterThanOrEqual(0);
+      expect(remTl.events[i]!.durationSec).toBeGreaterThan(0);
+      if (i > 0) {
+        expect(remTl.events[i]!.startSec).toBeGreaterThan(remTl.events[i - 1]!.startSec);
+        expect(remTl.events[i]!.startSec).toBeCloseTo(
+          remTl.events[i - 1]!.startSec + remTl.events[i - 1]!.durationSec,
+          9
+        );
+      }
+    }
+    const lastRem = remTl.events[remTl.events.length - 1]!;
+    expect(lastRem.startSec + lastRem.durationSec).toBeCloseTo(60 / 132, 9);
+  });
 });

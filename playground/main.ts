@@ -246,6 +246,17 @@ c'1 | c'2 d'2 | c'4 d' e' f' | c'16 d' e' f' g'8 a' b'8. r32 r32 r4 |.
 \\volta 2 e'4\\mf_"iii" g'4 c''4 b'4 | c''2^"Cadence"_"I" c'2 ||
 `,
   },
+  {
+    label: '19. Baroque Ornaments (Trill, Prall, Mordent, Turn)',
+    code: `% Key-aware ornaments (trill, prall, mordent, turn), chord trill, stacked marks & crescendo trill
+\\clef treble \\key g \\major \\time 4/4
+\\tempo "Moderato" 4 = 96
+e'4\\trill fis'4\\prall g'4\\mordent a'4\\turn |
+<g' b' d''>2\\trill e''4-.->^\\trill\\fermata^"Cadenza" d''4 |
+b'4\\prall c''4\\mordent d''2\\p\\<\\trill~ |
+d''4\\f e''4 a'4\\turn g'4 |.
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

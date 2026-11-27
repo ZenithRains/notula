@@ -4,6 +4,8 @@ import type {
   DynamicIR,
   DynamicKind,
   MarkPlacement,
+  OrnamentIR,
+  OrnamentKind,
 } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { getItemBBox, resolveHighlightColor } from './annotations.js';
@@ -27,6 +29,7 @@ export const ARTICULATION_CONSTANTS = {
   staffLineClearance: 0.12,
   accentGap: 0.45,
   marcatoGap: 0.50,
+  ornamentGap: 0.50,
   fermataGap: 0.55,
   dynamicGap: 0.65,
   dynamicHorizontalGap: 0.45,
@@ -78,15 +81,23 @@ export const DYNAMIC_GLYPH_MAP: Readonly<Record<DynamicKind, SmuflGlyphName>> = 
   fp: 'dynamicFortePiano',
 };
 
+export const ORNAMENT_GLYPH_MAP: Readonly<Record<OrnamentKind, SmuflGlyphName>> = {
+  trill: 'ornamentTrill',
+  prall: 'ornamentShortTrill',
+  mordent: 'ornamentMordent',
+  turn: 'ornamentTurn',
+};
+
 const STAFF_LINE_CENTERS = [-2, -1, 0, 1, 2] as const;
 const STAFF_SPACE_CENTERS_ASC = [-1.5, -0.5, 0.5, 1.5] as const;
 const STAFF_SPACE_CENTERS_DESC = [1.5, 0.5, -0.5, -1.5] as const;
 const INNER_KINDS = new Set<ArticulationKind>(['staccato', 'tenuto']);
-const OUTER_ORDER: Readonly<Record<ArticulationKind, number>> = {
+const OUTER_ORDER: Readonly<Record<ArticulationKind | 'ornament', number>> = {
   staccato: 0,
   tenuto: 1,
   accent: 2,
   marcato: 3,
+  ornament: 3.5,
   fermata: 4,
 };
 
@@ -149,13 +160,16 @@ function resolveInnerSide(placement: MarkPlacement, col: ColumnLayout): 'above' 
 }
 
 function resolveOuterSide(
-  kind: 'accent' | 'marcato' | 'fermata',
+  kind: 'accent' | 'marcato' | 'fermata' | 'ornament',
   placement: MarkPlacement,
   col: ColumnLayout
 ): 'above' | 'below' {
   if (placement === 'above' || placement === 'below') return placement;
   if (kind === 'accent') {
     return resolveInnerSide(placement, col);
+  }
+  if (kind === 'ornament') {
+    return col.voiceIndex === 1 ? 'below' : 'above';
   }
   if (col.stemRole === 'down' || col.voiceIndex === 1) return 'below';
   return 'above';
@@ -547,30 +561,60 @@ export function layoutOuterArticulations(
   const allObstacles = itemToObstacleBoxes(postSlurItems);
   const sharedHeadsByX = buildSharedHeadsMap(staffCols);
 
-  const outerSpecs: Array<{
-    col: ColumnLayout;
-    colX: number;
-    art: ArticulationIR & { kind: 'accent' | 'marcato' | 'fermata' };
-  }> = [];
+  type OuterSpec =
+    | {
+        readonly kind: 'articulation';
+        readonly order: number;
+        readonly col: ColumnLayout;
+        readonly colX: number;
+        readonly art: ArticulationIR & { kind: 'accent' | 'marcato' | 'fermata' };
+      }
+    | {
+        readonly kind: 'ornament';
+        readonly order: number;
+        readonly col: ColumnLayout;
+        readonly colX: number;
+        readonly ornament: OrnamentIR;
+      };
+
+  const outerSpecs: OuterSpec[] = [];
 
   for (const { col, x } of staffCols) {
     for (const art of col.event.articulations ?? []) {
       if (art.kind === 'accent' || art.kind === 'marcato' || art.kind === 'fermata') {
         outerSpecs.push({
+          kind: 'articulation',
+          order: OUTER_ORDER[art.kind],
           col,
           colX: x,
           art: art as ArticulationIR & { kind: 'accent' | 'marcato' | 'fermata' },
         });
       }
     }
+    if (col.event.kind === 'notes' && col.event.ornament) {
+      outerSpecs.push({
+        kind: 'ornament',
+        order: OUTER_ORDER.ornament,
+        col,
+        colX: x,
+        ornament: col.event.ornament,
+      });
+    }
   }
 
-  // Place accent -> marcato -> fermata so fermata is strictly outermost across all columns
-  outerSpecs.sort((a, b) => OUTER_ORDER[a.art.kind] - OUTER_ORDER[b.art.kind]);
+  // Place accent -> marcato -> ornament -> fermata so outer marks stack monotonically outward
+  outerSpecs.sort((a, b) => a.order - b.order);
 
-  for (const { col, colX, art } of outerSpecs) {
-    const side = resolveOuterSide(art.kind, art.placement, col);
-    const gName = articulationGlyphName(art.kind, side);
+  for (const spec of outerSpecs) {
+    const { col, colX } = spec;
+    const isOrnament = spec.kind === 'ornament';
+    const side = isOrnament
+      ? resolveOuterSide('ornament', spec.ornament.placement, col)
+      : resolveOuterSide(spec.art.kind, spec.art.placement, col);
+    const gName = isOrnament
+      ? ORNAMENT_GLYPH_MAP[spec.ornament.kind]
+      : articulationGlyphName(spec.art.kind, side);
+    const role = isOrnament ? 'ornament' : 'articulation';
     const gm = metrics.glyphs[gName];
     const { anchorX, headBoundY } = findColumnAnchor(col, colX, side, sharedHeadsByX, metrics);
     const gx = anchorX - (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
@@ -595,15 +639,16 @@ export function layoutOuterArticulations(
       xObstacles.push({ minX: gMinX, maxX: gMaxX, minY: ownStemEnv.minY, maxY: ownStemEnv.maxY });
     }
 
-    const gap =
-      art.kind === 'accent'
+    const gap = isOrnament
+      ? ARTICULATION_CONSTANTS.ornamentGap
+      : spec.art.kind === 'accent'
         ? ARTICULATION_CONSTANTS.accentGap
-        : art.kind === 'marcato'
+        : spec.art.kind === 'marcato'
           ? ARTICULATION_CONSTANTS.marcatoGap
           : ARTICULATION_CONSTANTS.fermataGap;
 
     let gy: number;
-    if (art.kind === 'accent') {
+    if (!isOrnament && spec.art.kind === 'accent') {
       if (side === 'above') {
         const targetMinY = clearObstaclesOutward(
           'above',
@@ -630,7 +675,7 @@ export function layoutOuterArticulations(
         gy = targetMaxY - gm.bBoxNE[1];
       }
     } else {
-      // marcato & fermata: strictly outside staff lines and overlapping ink
+      // marcato, ornament, & fermata: strictly outside staff lines and overlapping ink
       if (side === 'above') {
         const floorMinY = 2.0 + halfStaff + gap;
         const targetMinY = clearObstaclesOutward(
@@ -664,7 +709,7 @@ export function layoutOuterArticulations(
       gName,
       gx,
       gy,
-      'articulation',
+      role,
       metrics,
       1,
       col.event.id,

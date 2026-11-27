@@ -129,6 +129,11 @@ const MVP_GLYPHS = [
   'figbassSharp',
   'figbassFlat',
   'figbassNatural',
+  // Cycle 10 Baroque & Classical Ornaments (4)
+  'ornamentTrill',
+  'ornamentShortTrill',
+  'ornamentMordent',
+  'ornamentTurn',
 ];
 
 async function fetchJson(url) {
@@ -283,8 +288,8 @@ export const BRAVURA_METRICS: SmuflMetrics = {
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 98) {
-    throw new Error(`Expected 98 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 102) {
+    throw new Error(`Expected 102 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

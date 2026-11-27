@@ -13,6 +13,7 @@ export default defineConfig({
         const out = await transformWithEsbuild(code, chunk.fileName, {
           minify: true,
           format: 'esm',
+          target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
           sourcemap: true,
         });
         return { code: out.code, map: out.map };
@@ -22,6 +23,7 @@ export default defineConfig({
   build: {
     outDir: 'dist-lib',
     emptyOutDir: false,
+    target: 'esnext',
     lib: {
       entry: {
         index: resolve(__dirname, 'src/index.ts'),
@@ -32,6 +34,6 @@ export default defineConfig({
       fileName: (_format, entryName) => `${entryName}.js`,
     },
     sourcemap: true,
-    minify: 'esbuild',
+    minify: false,
   },
 });

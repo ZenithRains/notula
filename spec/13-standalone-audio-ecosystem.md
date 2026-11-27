@@ -1,6 +1,6 @@
 # Spec 13 — 零字体独立 SVG Path 导出、Web Audio 试听与生态集成
 
-本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟与一二房回放隔离（`AUD-01`–`AUD-07`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
+本规范定义 Notula Phase 4（v0.5.0）的三大生态与教学交付能力：零字体独立 SVG 矢量路径导出（`PATH-01`–`PATH-02`）、确定性 Web Audio 试听引擎、连续力度包络、实时跟随高亮、分段速度时钟、一二房回放隔离与装饰音实现（`AUD-01`–`AUD-08`）及零依赖 Markdown / Rehype / Obsidian 集成层（`ECO-01`）。
 
 ---
 
@@ -194,6 +194,33 @@
   - `|: c'1 | \volta 1 d'1 :| \volta 2 e'1 ||` 在 `expandRepeats: true` 下精确播放 `[0, 1, 0, 2]`（`[C4, D4, C4, E4]`），在 `expandRepeats: false` 下播放 `[0, 1, 2]`；含 `:|:` 结尾的二房继续正确展开后续反复段。
   - `|: c'1 |: d'1 :| e'1 :|`（`hasInvalidRepeats === true`）在 `expandRepeats: true` 下回退播放 `[0, 1, 2]`。
   - 在 `\volta 1` 内标注 `\f\<` / `\ff`、`\tempo 4 = 240` 或从公共小节延音进入 `\volta 1`（`c'1~ | \volta 1 c'1 :| \volta 2 d'1`）时，第 2 遍与 `\volta 2` 严格恢复公共段入口状态并保持各自音符与时长完全独立。
+
+---
+
+## AUD-08：装饰音（Trill / Prall / Mordent / Turn）调性感知试听实现
+- **置信度**：`[STANDARD]`（步长曲线与短音回退门限为 `[VERIFY-BOOK]`）
+- **规则出处**：`ORN-01` (`NoteOrChordEventIR.ornament`)、`AUD-01` 延音线合并、`AUD-05` 连续渐变包络与 `AUD-06` 分段常值速度时钟。
+- **数学定义**：
+  1. **和弦最高音展开规则**：
+     - 对 `NoteOrChordEventIR` 仅取最高音高（最大 `midi`，同 `midi` 按最大 `diatonicPitch` 及 `alter` 稳定决断）展开 `ev.ornament`；单音取该唯一音高；和弦其余较低音高维持常规单音 `AudioNoteEvent` 全时长发声。
+  2. **延音线链全跨度覆盖**：
+     - 当合并延音线链首音携带 `ev.ornament`（如 `e'2\trill~ | e'2`）时，仅在起音节点实现一次（被 `absorbedTargets` 吸收的后续延续音不再触发），并以完整合并延音时长 `dur` 作为装饰音总展开时长（`trill` 在完整时长上交替震荡；`prall` / `mordent` / `turn` 在起音快速完成装饰并由本音延留剩余时长）。
+  3. **调性感知自然音级邻音**：
+     - 基于当前小节 `MeasureIR.key.fifths` 与主音 `PitchIR.letter`、`octave` 计算自然上邻音与下邻音：
+       - 上邻音音名序号 `upIdx = (LETTER_INDEX[letter] + 1) % 7`（若 `b -> c` 则 `octave + 1`）；
+       - 下邻音音名序号 `dnIdx = (LETTER_INDEX[letter] + 6) % 7`（若 `c -> b` 则 `octave - 1`）；
+       - 邻音升降号查当前小节 `fifths` 调号映射表（如 G 大调 `fifths = +1` 下 `e'` 上邻音为 `f#'` MIDI `66`；F 大调 `fifths = -1` 下 `a'` 上邻音为 `bb'` MIDI `70`；C 大调 `c'` 下邻音为 `b` MIDI `59`）。
+  4. **四种实现模式、短音回退门限与渐变包络采样**：
+     - 当前拍长 `beatSec = 60 / segQuarterBpm` 取自当前展开出现 `occIdx` 于 `ev.beatStart` 命中的 `TempoSegment`。
+     - **`trill`**：主音起音交替序列 `main -> upper -> main -> upper ...`，步长 $\text{stepSec} = \min(0.085,\; \max(0.055,\; \text{beatSec} / 8))$，贪心切分总时长 `dur`（若尾部剩余 `< stepSec * 0.5` 且已有 `>= 2` 子音，则并入末子音使末子音精确止于 `startSec + dur`）；当 `dur < 0.12 s` 时回退为单个未装饰音符。
+     - **`prall`**：`main -> upper -> main`，前两子音时长 $q = \min(0.065,\; 0.22 \cdot \text{dur})$，第三子音延留 $\text{dur} - 2q$；当 `dur < 0.14 s` 时回退为单音。
+     - **`mordent`**：`main -> lower -> main`，前两子音时长 $q = \min(0.065,\; 0.22 \cdot \text{dur})$，第三子音延留 $\text{dur} - 2q$；当 `dur < 0.14 s` 时回退为单音。
+     - **`turn`**：`upper -> main -> lower -> main`，前三子音时长 $q = \min(0.10,\; \text{dur} / 4)$，第四子音延留 $\text{dur} - 3q$；当 `dur < 0.16 s` 时回退为单音。
+     - 所有子音完整保留 `eventId`、`staffId`、`voiceId`（`visualSpans` 保持宿主整段 `[visMinStart, visMaxEnd)` 跟随高亮不变），起止时刻严格非负且单调递增并精确收尾于 `startSec + dur`；在含 hairpin 谱表上对每个子音 `[subStart, subStart + subDur]` 独立采样 `velocity` 与归一化 `gainContour`（夹紧 `[0.01, +inf)`），使渐强/渐弱连线平滑贯穿全部颤音子音。
+- **可测不变量（Invariants）**：
+  - G 大调 `e'4\trill` 严格产出 `64/66` 交替序列，F 大调 `a'4\prall` 产出 `[69, 70, 69]`，C 大调 `c'4\mordent` 产出 `[60, 59, 60]`，`e'4\turn` 产出 `[65, 64, 62, 64]`。
+  - `<c' e' g'>2\trill` 仅对 `G4`（`67`）展开 `67 <-> 69`，而 `C4` 与 `E4` 维持 `1.0 s` 单音；`e'2\trill~ | e'2` 仅展开一次并覆盖完整 `2.0 s`；`d''2\p\<\trill~ | d''4\f` 各颤音子音呈现单调递增的起音力度与上升 `gainContour`。
+  - 低于对应门限（`0.12 / 0.14 / 0.16 s`）的短音符安全回退为单一 `AudioNoteEvent`。
 
 ---
 

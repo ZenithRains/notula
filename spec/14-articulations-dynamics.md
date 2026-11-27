@@ -1,6 +1,6 @@
-# Spec 14 — 奏法记号、力度记号、延长音与渐变力度连线规范
+# Spec 14 — 奏法记号、装饰音、力度记号、延长音与渐变力度连线规范
 
-本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、力度记号（`DYN-01`–`DYN-03`）与渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟与连续渐变增益包络定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`）。
+本规范定义 Notula 的奏法记号（`ART-01`–`ART-04`）、装饰音（`ORN-01`–`ORN-02`）、力度记号（`DYN-01`–`DYN-03`）与渐强/渐弱连线（`HAIRPIN-01`–`HAIRPIN-04`）从 DSL 语法、Music IR 语义、Bravura 1.482 SMuFL 度量到纯 `sp` 防碰撞排版与跨系统拆分的完整契约；配套试听映射、共用延长音时钟、连续渐变增益包络与调性感知装饰音实现定义于 [spec/13-standalone-audio-ecosystem.md](file:///Users/catoarcus/Scores/spec/13-standalone-audio-ecosystem.md)（`AUD-03`、`AUD-05`、`AUD-08`）。
 
 ---
 
@@ -210,7 +210,60 @@
 
 ---
 
-## 4. 黄金测试乐句（Golden Test Snippets）
+## 4. 装饰音（Ornaments）
+
+### `ORN-01` DSL 后缀语法、Music IR 归一与诊断码 `[STANDARD]`
+- **出处**：净室原创类 LilyPond 后缀语法与单事件装饰音语义约束。
+- **定义**：
+  1. **支持种类（4 类 `OrnamentKind`）**：
+     - 无方向（`placement: 'auto'`）：`\trill`（`trill`）、`\prall`（`prall`）、`\mordent`（`mordent`）、`\turn`（`turn`）。
+     - 显式方向（`placement: 'above' | 'below'`）：`^\trill` / `_\trill`、`^\prall` / `_\prall`、`^\mordent` / `_\mordent`、`^\turn` / `_\turn`。
+  2. **宿主约束与诊断码**：
+     - 仅允许附着于音符（`note`）与和弦（`chord`），可与 `~`、`(`、`)`、`[`、`]`、奏法记号、力度记号、`^"..."`、`_"..."`、指法及 `@tag` 任意交错附着；
+     - 休止符（`r<dur>` / `\measureRest`）附着装饰音报 `PARSE_REST_POSTFIX`；
+     - 空白占位符（`s<dur>`）附着装饰音报 `PARSE_SPACER_POSTFIX`；
+     - 孤立装饰音命令报 `PARSE_ORPHAN_POSTFIX`；
+     - 倚音块（`\grace` / `\acciaccatura`）内的装饰音报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略。
+  3. **IR 归一（`normalizeOrnament`）**：
+     - 同事件出现多个装饰音时由 `normalizeSingleMark` 归一为单个 `OrnamentIR`（`{ kind, placement }`）存储于 `NoteOrChordEventIR.ornament`：
+       - 若种类冲突，报警告 `IR_CONFLICTING_ORNAMENT` 并保留首次出现的 `kind`；
+       - 若同种类显式方向冲突（`'above'` vs `'below'`），报警告 `IR_CONFLICTING_ORNAMENT` 并保留首次显式方向；
+       - 若 `'auto'` 与显式方向同现，升级为显式方向。
+- **可测不变量（Invariants）**：
+  - `e'4\trill`、`e'4^\prall`、`<c' e' g'>2_\mordent`、`e'4-.->^\trill\fermata^"Cadenza"` 均合法且零诊断。
+  - `r4\trill`、`s4\turn`、独立 `\mordent` 与 `\grace { d'8\trill } c'4` 分别稳定触发 `PARSE_REST_POSTFIX`、`PARSE_SPACER_POSTFIX`、`PARSE_ORPHAN_POSTFIX` 与 `IR_UNSUPPORTED_GRACE_MARK`。
+
+---
+
+### `ORN-02` Bravura 1.482 装饰音度量、堆叠位次与防碰撞排版 `[VERIFIED-SMUFL]` / `[VERIFY-BOOK]`
+- **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`，`glyphCount = 102`）与 Gould *Behind Bars* p. 122–127。
+- **Bravura 1.482 官方度量真值表 `[VERIFIED-SMUFL]`**：
+
+| `OrnamentKind` | `SmuflGlyphName` | Codepoint | `bBoxSW` (`[x, y]`) | `bBoxNE` (`[x, y]`) | `width` (`sp`) | `height` (`sp`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `trill` | `ornamentTrill` | `U+E566` | `[0, -0.04]` | `[2.084, 1.56]` | `2.084` | `1.6` |
+| `prall` | `ornamentShortTrill` | `U+E56C` | `[0, 0]` | `[2.9, 0.98]` | `2.9` | `0.98` |
+| `mordent` | `ornamentMordent` | `U+E56D` | `[0.004, -0.292]` | `[2.916, 1.276]` | `2.912` | `1.568` |
+| `turn` | `ornamentTurn` | `U+E567` | `[0, 0]` | `[1.84, 0.872]` | `1.84` | `0.872` |
+
+- **布局常量、侧向规则与垂直堆叠序 `[VERIFY-BOOK]`**：
+  1. **`ornamentGap = 0.50 sp`**：装饰音强制位于五线谱外侧（上方 `minY >= 2 + staffLineThickness / 2 + 0.50 = 2.565 sp`，下方 `maxY <= -2 - staffLineThickness / 2 - 0.50 = -2.565 sp`），并清除所有水平重叠墨迹（符头、加线、符干、符杠、延音线、连音、圆滑线及内/外奏法）至少 `0.50 sp`。
+  2. **侧向选择（`side ∈ {'above', 'below'}`）**：
+     - 优先级：`显式方向 ('above' | 'below') > 复调声部规则 > 单声部默认规则`；
+     - 复调 `v2` 在 `placement === 'auto'` 时自动置下（`'below'`）；单声部与 `v1` 默认置上（`'above'`）。
+  3. **堆叠顺序位次 `3.5`（介于 `accent/marcato` 与 `fermata` 之间）**：
+     - **上方**：`staccato -> tenuto -> slur -> accent/marcato -> ornament -> fermata -> fingering -> above-dynamic -> above-label`
+     - **下方**：`staccato -> tenuto -> slur -> accent/marcato -> ornament -> fermata -> fingering -> below-dynamic -> below-Roman-numerals`
+  4. **SVG / `LayoutTree` 角色契约**：
+     - 产出的 `GlyphBox` 使用 `role: 'ornament'`（`.notula-ornament`），中性不输出 `data-event-id`；支持 `standalone: true` 零字体 `<path>` 导出与 HAST 输出。
+- **可测不变量（Invariants）**：
+  - 四种装饰音 `bBoxSW` / `bBoxNE` / `width` / `height` 与 [spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json) 精确一致。
+  - 当 `e'4-.->^\trill\fermata^"Cadenza"` 同列共存时，垂直位置严格满足 `accent < ornament < fermata < analysisAbove`，且 `ornament` 包围盒严格位于五线谱外 `>= 2.565 sp`。
+  - 复调 `<< { c'2 } \\ { g4\trill a4 } >>` 中 `v2` 的 `\trill` 自动置于 `'below'`；`standalone: true` 下零 `<text class="notula-glyph">` 残留。
+
+---
+
+## 5. 黄金测试乐句（Golden Test Snippets）
 
 ```lilypond
 % 1. 复合奏法、非豁免圆滑线与延长音同步时钟

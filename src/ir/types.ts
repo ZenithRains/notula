@@ -10,6 +10,7 @@ import type {
   FingeringDigit,
   HairpinKind,
   MarkPlacement,
+  OrnamentKind,
   PitchLetter,
   Span,
   TimeSignatureSymbol,
@@ -20,11 +21,17 @@ export type {
   DynamicKind,
   HairpinKind,
   MarkPlacement,
+  OrnamentKind,
   TimeSignatureSymbol,
 } from '../dsl/ast.js';
 
 export interface ArticulationIR {
   readonly kind: ArticulationKind;
+  readonly placement: MarkPlacement;
+}
+
+export interface OrnamentIR {
+  readonly kind: OrnamentKind;
   readonly placement: MarkPlacement;
 }
 
@@ -95,6 +102,7 @@ export interface NoteOrChordEventIR {
   readonly highlight?: string;
   readonly annotations?: AnnotationIR;
   readonly articulations?: readonly ArticulationIR[];
+  readonly ornament?: OrnamentIR;
   readonly dynamic?: DynamicIR;
   readonly gracePrefix?: readonly GraceEventIR[];
   readonly tupletIds?: readonly string[];

@@ -7,7 +7,7 @@
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 98,
+  "glyphCount": 102,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -1827,6 +1827,70 @@
       "width": 0.372,
       "height": 1.252,
       "advanceWidth": 0.536,
+      "anchors": null
+    },
+    "ornamentTrill": {
+      "codepoint": "U+E566",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.04
+      ],
+      "bBoxNE": [
+        2.084,
+        1.56
+      ],
+      "width": 2.084,
+      "height": 1.6,
+      "advanceWidth": 2.084,
+      "anchors": null
+    },
+    "ornamentShortTrill": {
+      "codepoint": "U+E56C",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        0
+      ],
+      "bBoxNE": [
+        2.9,
+        0.98
+      ],
+      "width": 2.9,
+      "height": 0.98,
+      "advanceWidth": 2.92,
+      "anchors": null
+    },
+    "ornamentMordent": {
+      "codepoint": "U+E56D",
+      "unicode": "",
+      "bBoxSW": [
+        0.004,
+        -0.292
+      ],
+      "bBoxNE": [
+        2.916,
+        1.276
+      ],
+      "width": 2.912,
+      "height": 1.568,
+      "advanceWidth": 2.916,
+      "anchors": null
+    },
+    "ornamentTurn": {
+      "codepoint": "U+E567",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        0
+      ],
+      "bBoxNE": [
+        1.84,
+        0.872
+      ],
+      "width": 1.84,
+      "height": 0.872,
+      "advanceWidth": 1.84,
       "anchors": null
     }
   }

@@ -180,7 +180,7 @@ export function tokenize(source: string): {
         tokens.push({ type: 'barline', value: bar, span: { start, end: pos() } });
       } else {
         advance();
-        lexErr('LEX_UNEXPECTED_CHAR', 'Unexpected character ":" (expected :| or :|:)', { start, end: pos() });
+        lexErr('LEX_UNEXPECTED_CHAR', 'Unexpected ":"', { start, end: pos() });
       }
       continue;
     }
@@ -287,7 +287,7 @@ export function tokenize(source: string): {
         }
         const span: Span = { start, end: pos() };
         if (mixed) {
-          lexErr('LEX_MIXED_OCTAVE_MARKS', `Cannot mix "'" and "," octave marks on pitch "${word}"`, span);
+          lexErr('LEX_MIXED_OCTAVE_MARKS', `Mixed octave marks on "${word}"`, span);
         }
         tokens.push({
           type: 'pitch',
@@ -306,12 +306,12 @@ export function tokenize(source: string): {
     }
 
     advance();
-    lexErr('LEX_UNEXPECTED_CHAR', `Unexpected character "${ch}"`, { start, end: pos() });
+    lexErr('LEX_UNEXPECTED_CHAR', `Unexpected "${ch}"`, { start, end: pos() });
   }
 
   const eofPos = pos();
   if (truncated) {
-    lexErr('LEX_INPUT_TOO_LONG', `Input length (${source.length}) exceeds maximum (${MAX_INPUT_LENGTH}); truncated`, { start: eofPos, end: eofPos });
+    lexErr('LEX_INPUT_TOO_LONG', `Input > ${MAX_INPUT_LENGTH}; truncated`, { start: eofPos, end: eofPos });
   }
   tokens.push({ type: 'eof', span: { start: eofPos, end: eofPos } });
   return { tokens, diagnostics, truncated };

@@ -245,3 +245,22 @@
 - **Codex 对抗审查**：Pass 1（`01a21ba3`：`0 P0 · 4 P1 · 2 P2`）与 Pass 2（`01a21bae`：`0 P0 · 2 P1 · 3 P2`）全部精准复现并逐一补齐修复与回归单测；Pass 3 受上游 `chatgpt.com/backend-api` 网络路由超时（`workspace routing discovery timed out`）阻塞，已排入 Cycle 10 开场补齐盲审与 `audio.js` 原生体积瘦身。
 - **全门禁实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全绿（**24 文件 / 196 tests passing**，`spec/` 全规则 ID 唯一）；`dist-lib` 闭包实测：`Audio` `122,803 B`（`34,370 B` gzip）、`Integrations` `315,071 B`（`91,683 B` gzip）、`Main (index)` `344,217 B`（`100,838 B` gzip）、`All JS` `344,448 B`（`101,030 B` gzip），零 runtime `dependencies`。
 - **真机浏览器实拍（`http://localhost:5179`，`ce890453`）**：Preset 18（`52 sp`、`35 sp` 跨行拆房、Standalone Paths、`▶ Play`/`■ Stop` 高亮）、长左缘 `analysisAbove`（0 左裁切）与 `:|:` 跨行拆分（续行前导 `F♯` 后紧随 `|:`）全部通过，`0 issues`，截图存档于 `browser_evidence/ce890453-a617-4f34-bd17-00b0c744f8d6/final_step_28.png`，Vite 守护进程已关闭。
+
+---
+
+## Cycle 10
+
+- **时间**：`2026-11-27 14:55 – 15:17 CST`
+- **分支 / 基线**：`nightly/sprint-2` @ `5e32e19`（Cycle 9 本地提交）
+
+### 1. 本轮核心交付（音频产物压缩裕量回收 + 巴洛克与古典装饰音 `\trill` / `\prall` / `\mordent` / `\turn`）
+- **产物管线根因修复与 ~34 KB 原生体积回收（`vite.lib.config.ts`）**：定位到 Vite 6 内置 `vite:esbuild-transpile` 在 `enforce: 'post'` 之后因默认 `build.target` 重新注入 ~33 KB 空白换行的根因；将 `target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14']` 下沉至 `notula-es-minify` 插件并配置 `build.target: 'esnext'`、`build.minify: false`，同时保持精确源码映射（`.js.map`），一举释放出 `~31.7 KB` 的 `audio.js` 闭包压缩裕量。
+- **SMuFL 102 字形扩展（`scripts/extract-smufl-metrics.mjs`, `scripts/extract-smufl-paths.mjs`）**：从官方 Bravura 数据提取并核实 `ornamentTrill`、`ornamentShortTrill`、`ornamentMordent`、`ornamentTurn` 4 枚装饰音度量与无损矢量化 `<path>`（`102` glyphs，`upm=1000`，`max BBox error = 0.0000 sp`）。
+- **DSL / AST / IR（`ORN-01`）**：在 `src/dsl/` 与 `src/ir/` 支持裸记、上方 `^` 与下方 `_` 装饰音后缀（`\trill` / `\prall` / `\mordent` / `\turn`），保留 `NoteOrChordEventIR.ornament` 语义并覆盖休止符/空白占位符/孤立后缀/倚音/重复修饰冲突诊断；配套清理 `parser.ts` 与 `analyze.ts` 诊断字符串压缩公共分片体积。
+- **纯 `sp` 排版与单调叠放避让（`ORN-02`）**：`src/layout/types.ts` 新增 `GlyphRole` `'ornament'`，`src/layout/articulations.ts` 注册 `ornamentGap = 0.50 sp` 与 `OUTER_ORDER.ornament = 3.5`（严格位于重音/强音与延长音之间，以及上方/下方分析文本与速度记号之内），支持复调第二声部自动置下与 `^`/`_` 显式覆盖、严格谱外净空（`>= 2.565 sp`）、无重叠外推避让、`sourceId`/`highlightTag` 传递与 `Standalone Paths` 渲染。
+- **调性感知 Web Audio 装饰音实现（`AUD-08`）**：`src/audio/timeline.ts` 仅对和弦最高音触发装饰音（低音正常延音），依据当前小节调号 `KeySignatureIR.fifths` 与音名计算自然音级上/下邻音，完整跨越延音线合并时值（含跨小节线），采样动态渐强/渐弱 `gainContour` 覆盖各细分音，按节拍与短音阈值执行真实时值或回退单音，并保持零排版/路径依赖隔离；同步新增 Playground Preset `19. Baroque Ornaments (Trill, Prall, Mordent, Turn)`。
+
+### 2. 对抗审查、全门禁与真机实拍闭环
+- **Codex 审查与人工核验**：触发 1 次只读 `codex exec` 审查（`task-5455`），因上游 `chatgpt.com/backend-api/ps/mcp` 路由发现超时再次中断而及时终止，随即完成 `5e32e19..HEAD` 全量改动人工核验（覆盖 `vite.lib.config.ts` ESM 最小化与 `.map`、`ORN-01`/`ORN-02` 叠放清障与复调、`AUD-08` 调号邻音/跨小节延音/`gainContour`、及 Rule ID 唯一性）。
+- **全门禁与包体实测**：`npm run typecheck && npm run build && npm run build:lib && npm test` 全通过（**25 文件 / 203 tests passing**，`spec/` `87` 条主章节 Rule ID 去重校验 0 重复）；`dist-lib` 闭包实测：`Audio` **`91,201 B`**（`31,707 B` gzip，远低于 `122,880 B` / `35,840 B` 上限）、`Integrations` `246,394 B`（`85,552 B` gzip）、`Main (index)` `270,415 B`（`94,574 B` gzip）、`All JS` `270,633 B`（`94,760 B` gzip），零 runtime `dependencies`。
+- **真机浏览器实拍（`http://localhost:5179`，`92087be0`）**：核验顶栏 `Bravura 1.482 (102 glyphs)`、Preset 19 字体与 `Standalone Paths` 双模式（`10` 枚可见 `path.notula-glyph.notula-ornament`、`0` `<text class="notula-glyph">`）、`▶ Play`/`■ Stop` `.notula-playing` 高亮，及重度叠放句 `\clef treble \time 4/4 c'4-.->^\trill\fermata^"Trill" d'4\prall e'4\mordent f'4\turn |.`（`0 issues`，各层上下零碰撞），截图存档于 `browser_evidence/92087be0-2ddc-427c-9adb-98a093314455/final_step_20.png`，Vite 守护进程已关闭。

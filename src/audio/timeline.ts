@@ -1,4 +1,5 @@
 import { cmp, toNumber, tryAdd, ZERO, type Rational } from '../core/rational.js';
+import type { PitchLetter } from '../dsl/ast.js';
 import type {
   ArticulationIR,
   DynamicKind,
@@ -6,6 +7,8 @@ import type {
   MeasureEventIR,
   MeasureIR,
   NoteOrChordEventIR,
+  OrnamentKind,
+  PitchIR,
   ScoreIR,
   TempoMarkIR,
   VoltaRegionIR,
@@ -346,7 +349,7 @@ function buildGainContour(
 
     const startVal = evalSegmentAt(seg, segStart);
     const startOffset = Math.min(totalDur, Math.max(0, segStart - evStart));
-    const startMult = startVal / steadyAtAttack;
+    const startMult = Math.max(0.01, startVal / steadyAtAttack);
     if (Number.isFinite(startOffset) && Number.isFinite(startMult)) {
       const prev = points[points.length - 1]!;
       if (
@@ -359,7 +362,7 @@ function buildGainContour(
 
     const endVal = evalSegmentAt(seg, segEnd);
     const offsetSec = Math.min(totalDur, Math.max(0, segEnd - evStart));
-    const multiplier = endVal / steadyAtAttack;
+    const multiplier = Math.max(0.01, endVal / steadyAtAttack);
     if (!Number.isFinite(offsetSec) || !Number.isFinite(multiplier)) continue;
     const prev = points[points.length - 1]!;
     if (
@@ -371,6 +374,142 @@ function buildGainContour(
   }
 
   return points.length > 1 ? points : undefined;
+}
+
+const LETTERS: readonly PitchLetter[] = ['c', 'd', 'e', 'f', 'g', 'a', 'b'];
+const LETTER_INDEX: Readonly<Record<PitchLetter, number>> = {
+  c: 0,
+  d: 1,
+  e: 2,
+  f: 3,
+  g: 4,
+  a: 5,
+  b: 6,
+};
+const LETTER_SEMITONE: Readonly<Record<PitchLetter, number>> = {
+  c: 0,
+  d: 2,
+  e: 4,
+  f: 5,
+  g: 7,
+  a: 9,
+  b: 11,
+};
+const SHARP_ORDER: readonly PitchLetter[] = ['f', 'c', 'g', 'd', 'a', 'e', 'b'];
+const FLAT_ORDER: readonly PitchLetter[] = ['b', 'e', 'a', 'd', 'g', 'c', 'f'];
+
+function keyAlterForLetter(letter: PitchLetter, fifths: number): number {
+  const n = Math.min(7, Math.abs(Math.trunc(fifths)));
+  if (fifths > 0) {
+    for (let i = 0; i < n; i++) if (SHARP_ORDER[i] === letter) return 1;
+  } else if (fifths < 0) {
+    for (let i = 0; i < n; i++) if (FLAT_ORDER[i] === letter) return -1;
+  }
+  return 0;
+}
+
+function diatonicNeighborMidi(pitch: PitchIR, fifths: number, step: 1 | -1): number {
+  const idx = LETTER_INDEX[pitch.letter];
+  const nextIdx = (idx + (step === 1 ? 1 : 6)) % 7;
+  const oct = pitch.octave + (step === 1 && idx === 6 ? 1 : step === -1 && idx === 0 ? -1 : 0);
+  const nextLetter = LETTERS[nextIdx]!;
+  const midi = (oct + 1) * 12 + LETTER_SEMITONE[nextLetter] + keyAlterForLetter(nextLetter, fifths);
+  return Math.max(0, Math.min(127, midi));
+}
+
+function selectHighestPitch(notes: readonly PitchIR[]): PitchIR | null {
+  if (notes.length === 0) return null;
+  let best = notes[0]!;
+  for (let i = 1; i < notes.length; i++) {
+    const p = notes[i]!;
+    if (
+      p.midi > best.midi ||
+      (p.midi === best.midi &&
+        (p.diatonicPitch > best.diatonicPitch ||
+          (p.diatonicPitch === best.diatonicPitch && p.alter > best.alter)))
+    ) {
+      best = p;
+    }
+  }
+  return best;
+}
+
+function beatSecAt(segs: readonly TempoSegment[], beat: number): number {
+  for (const s of segs) {
+    if (beat < s.b1 - 1e-12) return s.secPerWhole / 4;
+  }
+  return (segs[segs.length - 1]?.secPerWhole ?? 2.4) / 4;
+}
+
+interface OrnamentSlice {
+  readonly midi: number;
+  readonly startSec: number;
+  readonly durationSec: number;
+}
+
+function buildOrnamentSlices(
+  kind: OrnamentKind,
+  pitch: PitchIR,
+  fifths: number,
+  startSec: number,
+  dur: number,
+  beatSec: number
+): OrnamentSlice[] {
+  const main = pitch.midi;
+  const fallback = [{ midi: main, startSec, durationSec: dur }];
+  if (!Number.isFinite(dur) || !Number.isFinite(startSec) || startSec < 0) {
+    return fallback;
+  }
+
+  let midis: number[];
+  let durs: number[];
+
+  if (kind === 'trill') {
+    if (dur < 0.12) return fallback;
+    const upper = diatonicNeighborMidi(pitch, fifths, 1);
+    const stepSec = Math.min(0.085, Math.max(0.055, beatSec / 8));
+    durs = [];
+    let rem = dur;
+    while (rem > 1e-9) {
+      if (rem <= stepSec + 1e-9) {
+        if (durs.length >= 2 && rem < stepSec * 0.5) {
+          durs[durs.length - 1]! += rem;
+        } else {
+          durs.push(rem);
+        }
+        break;
+      }
+      durs.push(stepSec);
+      rem -= stepSec;
+    }
+    midis = durs.map((_, i) => (i % 2 === 0 ? main : upper));
+  } else if (kind === 'prall' || kind === 'mordent') {
+    if (dur < 0.14) return fallback;
+    const neighbor = diatonicNeighborMidi(pitch, fifths, kind === 'prall' ? 1 : -1);
+    const q = Math.min(0.065, dur * 0.22);
+    midis = [main, neighbor, main];
+    durs = [q, q, dur - 2 * q];
+  } else {
+    if (dur < 0.16) return fallback;
+    const upper = diatonicNeighborMidi(pitch, fifths, 1);
+    const lower = diatonicNeighborMidi(pitch, fifths, -1);
+    const q = Math.min(0.1, dur / 4);
+    midis = [upper, main, lower, main];
+    durs = [q, q, q, dur - 3 * q];
+  }
+
+  const out: OrnamentSlice[] = [];
+  const endTarget = startSec + dur;
+  let curStart = startSec;
+  for (let i = 0; i < durs.length; i++) {
+    const isLast = i === durs.length - 1;
+    const subEnd = isLast ? endTarget : curStart + durs[i]!;
+    const subDur = subEnd - curStart;
+    if (subDur <= 0) return fallback;
+    out.push({ midi: midis[i]!, startSec: curStart, durationSec: subDur });
+    curStart = subEnd;
+  }
+  return out;
 }
 
 export function buildPlaybackTimeline(
@@ -576,6 +715,8 @@ export function buildPlaybackTimeline(
     interface OccNoteEntry {
       readonly occIdx: number;
       readonly mIdx: number;
+      readonly keyFifths: number;
+      readonly beatSec: number;
       readonly beatStart: Rational;
       readonly beatEnd: Rational | null;
       readonly measureEnd: Rational | null;
@@ -835,6 +976,8 @@ export function buildPlaybackTimeline(
           const entry: OccNoteEntry = {
             occIdx,
             mIdx,
+            keyFifths: m.key.fifths,
+            beatSec: beatSecAt(occTempoSegments[occIdx]!, toNumber(item.ev.beatStart)),
             beatStart: item.ev.beatStart,
             beatEnd,
             measureEnd: mEndRat,
@@ -955,6 +1098,7 @@ export function buildPlaybackTimeline(
       let visMinStart = Infinity;
       let visMaxEnd = -Infinity;
       const entryGate = getGateMultiplier(ev.articulations);
+      const ornamentTargetPitch = ev.ornament ? selectHighestPitch(ev.notes) : null;
 
       for (const pitch of ev.notes) {
         const forward = findContiguousNextEntry(entry, pitch.diatonicPitch, pitch.alter);
@@ -992,6 +1136,52 @@ export function buildPlaybackTimeline(
           priorMappedDur + terminalMappedDur * gate
         );
         const velocity = Math.min(1.0, entry.attackVel * attackBoost);
+
+        if (ev.ornament && pitch === ornamentTargetPitch) {
+          const slices = buildOrnamentSlices(
+            ev.ornament.kind,
+            pitch,
+            entry.keyFifths,
+            hostStartSec,
+            durationSec,
+            entry.beatSec
+          );
+          for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+            const sl = slices[sIdx]!;
+            const subVel =
+              sIdx === 0
+                ? velocity
+                : hasStaffHairpins
+                  ? Math.min(
+                      1.0,
+                      sampleContourAt(contourSegments, sl.startSec) *
+                        (entry.sustainVel !== undefined ? 1 : attackBoost)
+                    )
+                  : entry.sustainVel !== undefined
+                    ? entry.sustainVel
+                    : velocity;
+            const subContour = hasStaffHairpins
+              ? buildGainContour(contourSegments, sl.startSec, sl.startSec + sl.durationSec)
+              : undefined;
+            rawAudioEvents.push({
+              eventId: ev.id,
+              staffId: staff.id,
+              voiceId,
+              midi: sl.midi,
+              frequencyHz: midiToFrequency(sl.midi),
+              startSec: sl.startSec,
+              durationSec: sl.durationSec,
+              velocity: subVel,
+              ...(sIdx === 0 && entry.sustainVel !== undefined
+                ? { sustainVelocity: entry.sustainVel }
+                : {}),
+              ...(subContour ? { gainContour: subContour } : {}),
+              isGrace: false,
+            });
+          }
+          continue;
+        }
+
         const gainContour = hasStaffHairpins
           ? buildGainContour(contourSegments, hostStartSec, hostStartSec + durationSec)
           : undefined;
