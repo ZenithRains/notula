@@ -3,6 +3,14 @@
   "version": "0.5.0",
   "description": "Clean-room, KaTeX-like pure TypeScript music snippet engine driven by SMuFL metrics, sp-unit optical layout, standalone SVG paths, and Web Audio playback.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZenithRains/notula.git"
+  },
+  "homepage": "https://github.com/ZenithRains/notula#readme",
+  "bugs": {
+    "url": "https://github.com/ZenithRains/notula/issues"
+  },
   "type": "module",
   "main": "./dist-lib/index.js",
   "types": "./dist-lib/index.d.ts",
