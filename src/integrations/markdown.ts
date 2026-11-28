@@ -1,6 +1,7 @@
 import { renderToHast, renderToString, type RenderOptions } from '../render.js';
 import type { HastNode } from '../svg/emitter.js';
 import { compileMicroHast, renderMicroToString } from '../micro/micro.js';
+import { isNotulaInlineCode, isRenderedNotula } from './markdown-dom.js';
 
 export type { HastNode };
 
@@ -324,6 +325,7 @@ export function renderNotulaInElement(
   root: HTMLElement,
   options: AutoRenderOptions = {}
 ): { destroy(): void } {
+  const doc = root.ownerDocument ?? document;
   const pxPerSp = sanitizeFinite(options.defaultPxPerSp, 12, 4, 64);
   const maxWidthSp = sanitizeOptionalFinite(options.maxWidthSp, 12, 500);
   const emPerSp = sanitizeFinite(options.emPerSp, 0.25, 0.05, 2);
@@ -336,10 +338,11 @@ export function renderNotulaInElement(
   const blockCodes = Array.from(root.querySelectorAll('pre > code.language-notula'));
   for (const codeEl of blockCodes) {
     const pre = codeEl.parentElement;
-    if (!pre) continue;
+    if (!pre || isRenderedNotula(codeEl)) continue;
     const dsl = codeEl.textContent ?? '';
-    const wrapper = document.createElement('div');
+    const wrapper = doc.createElement('div');
     wrapper.className = 'notula-block';
+    wrapper.setAttribute?.('data-notula-rendered', '1');
     pre.replaceWith(wrapper);
 
     const host: Element = wrapper.parentElement ?? root;
@@ -373,17 +376,10 @@ export function renderNotulaInElement(
   // Inline elements: <code>notula:...</code> / <code>notula-compact:...</code>
   const inlineCodes = Array.from(root.querySelectorAll('code'));
   for (const codeEl of inlineCodes) {
-    let inPre = false;
-    for (let p = codeEl.parentElement; p; p = p.parentElement) {
-      if (p.tagName?.toLowerCase() === 'pre') {
-        inPre = true;
-        break;
-      }
-    }
-    if (inPre) continue;
     const raw = codeEl.textContent ?? '';
+    if (!isNotulaInlineCode(codeEl, raw)) continue;
     if (raw.startsWith('notula:')) {
-      const span = document.createElement('span');
+      const span = doc.createElement('span');
       span.className = 'notula-inline';
       span.innerHTML = renderMicroToString(raw.slice('notula:'.length).trim(), {
         standalone,
@@ -391,8 +387,8 @@ export function renderNotulaInElement(
         color,
       });
       codeEl.replaceWith(span);
-    } else if (raw.startsWith('notula-compact:')) {
-      const span = document.createElement('span');
+    } else {
+      const span = doc.createElement('span');
       span.className = 'notula-inline';
       span.innerHTML = renderToString(raw.slice('notula-compact:'.length).trim(), {
         mode: 'compact',
@@ -407,13 +403,14 @@ export function renderNotulaInElement(
   }
 
   let observer: ResizeObserver | null = null;
+  const Observer = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
   if (
     options.autoResize &&
     options.maxWidthSp === undefined &&
     hostMap.size > 0 &&
-    typeof ResizeObserver !== 'undefined'
+    Observer
   ) {
-    observer = new ResizeObserver((entries) => {
+    observer = new Observer((entries) => {
       if (!observer) return;
       for (const entry of entries) {
         const records = hostMap.get(entry.target);
@@ -445,9 +442,10 @@ export function renderNotulaInElement(
 
   return {
     destroy(): void {
-      observer?.disconnect();
+      const currentObserver = observer;
       observer = null;
       hostMap.clear();
+      currentObserver?.disconnect();
     },
   };
 }

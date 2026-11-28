@@ -28,9 +28,9 @@ await build({
       load(id) {
         if (id === VIRTUAL_RESOLVED_ID) {
           return [
-            `import { Plugin } from 'obsidian';`,
+            `import { MarkdownRenderChild, Plugin } from 'obsidian';`,
             `import { createNotulaObsidianPluginClass } from ${JSON.stringify(OBSIDIAN_ENTRY_PATH)};`,
-            `export default createNotulaObsidianPluginClass(Plugin);`,
+            `export default createNotulaObsidianPluginClass(Plugin, { MarkdownRenderChild });`,
           ].join('\n');
         }
         return null;

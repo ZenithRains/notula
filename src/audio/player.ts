@@ -247,6 +247,18 @@ export class NotulaPlayer {
     this.stopInternal(true);
   }
 
+  dispose(): void {
+    try {
+      this.stop();
+    } finally {
+      const ctx = this.ctx;
+      this.ctx = null;
+      if (ctx && typeof ctx.close === 'function' && ctx.state !== 'closed') {
+        void Promise.resolve(ctx.close()).catch(() => {});
+      }
+    }
+  }
+
   private stopInternal(emitCallback: boolean): void {
     const wasPlaying = this.playing;
     const cb = this.activeCallback;

@@ -2,14 +2,14 @@ import { compile, type RenderOptions } from '../render.js';
 import { NotulaPlayer } from '../audio/player.js';
 import { attachPlaybackHighlight, type PlaybackHighlightController } from '../audio/highlight.js';
 import { renderNotulaInElement } from './markdown.js';
+import { isNotulaInlineCode, isRenderedNotula } from './markdown-dom.js';
+import {
+  trackObsidianRenderChild,
+  type ObsidianMarkdownContextLike,
+  type ObsidianRenderChildCtor,
+} from './obsidian-child.js';
 
-export interface ObsidianChildLike {
-  onunload?(): void;
-}
-
-export interface ObsidianMarkdownContextLike {
-  addChild?(child: ObsidianChildLike): void;
-}
+export type { ObsidianChildLike, ObsidianMarkdownContextLike, ObsidianRenderChildCtor } from './obsidian-child.js';
 
 export interface ObsidianPluginLike {
   registerMarkdownCodeBlockProcessor(
@@ -39,6 +39,7 @@ export interface NotulaObsidianOptions {
   readonly color?: string;
   readonly palette?: Readonly<Record<string, string>>;
   readonly enableAudio?: boolean;
+  readonly MarkdownRenderChild?: ObsidianRenderChildCtor;
 }
 
 interface PluginRuntimeState {
@@ -85,16 +86,10 @@ function quantizeObsidianWidthSp(rawWidthPx: number, pxPerSp: number): number {
   return Math.floor(Math.max(24, rawWidthPx / pxPerSp - 2) * 2) / 2;
 }
 
-function isInsideRenderedNotulaBlock(el: HTMLElement): boolean {
-  const anyEl = el as unknown as {
-    getAttribute?: (name: string) => string | null;
-    classList?: { contains?: (cls: string) => boolean };
-    closest?: (sel: string) => Element | null;
-  };
-  if (anyEl.getAttribute?.('data-notula-rendered') === '1') return true;
-  if (anyEl.classList?.contains?.('notula-obsidian-block')) return true;
-  if (typeof anyEl.closest === 'function') {
-    return anyEl.closest('[data-notula-rendered="1"], .notula-obsidian-block') !== null;
+function hasNotulaCode(el: HTMLElement): boolean {
+  for (const code of Array.from(el.querySelectorAll('code'))) {
+    if (code.matches?.('pre > code.language-notula') && !isRenderedNotula(code)) return true;
+    if (isNotulaInlineCode(code, code.textContent ?? '')) return true;
   }
   return false;
 }
@@ -109,7 +104,7 @@ function clearElement(el: HTMLElement): void {
 }
 
 export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
-  BasePlugin: ObsidianPluginCtor<T>,
+  BasePlugin: abstract new (...args: ConstructorParameters<ObsidianPluginCtor<T>>) => T,
   opts: NotulaObsidianOptions = {}
 ): ObsidianPluginCtor<T> {
   const pxPerSp = sanitizeFinite(opts.pxPerSp, 12, 4, 64);
@@ -167,6 +162,8 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
         let player: NotulaPlayer | null = null;
         let highlighter: PlaybackHighlightController | null = null;
         let playBtn: HTMLButtonElement | null = null;
+        let onPlayClick: (() => void) | undefined;
+        let cleaned = false;
 
         const stopBlockPlayback = (): void => {
           player?.stop();
@@ -191,7 +188,8 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
           btn.setAttribute?.('aria-label', 'Play music snippet');
           playBtn = btn;
 
-          btn.addEventListener('click', () => {
+          onPlayClick = () => {
+            if (cleaned) return;
             if (player?.isPlaying()) {
               stopBlockPlayback();
               return;
@@ -222,7 +220,8 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
                 }
               },
             });
-          });
+          };
+          btn.addEventListener('click', onPlayClick);
 
           toolbar.appendChild(btn);
           wrap.appendChild(toolbar);
@@ -232,8 +231,9 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
         el.appendChild(wrap);
 
         let observer: ResizeObserver | null = null;
-        if (fixedMaxWidthSp === undefined && typeof ResizeObserver !== 'undefined') {
-          observer = new ResizeObserver((entries) => {
+        const Observer = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
+        if (fixedMaxWidthSp === undefined && Observer) {
+          observer = new Observer((entries) => {
             if (!observer) return;
             const entry = entries[0];
             const nextRawW =
@@ -258,36 +258,26 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
           observer.observe(el);
         }
 
-        let cleaned = false;
-        const cleanup = (): void => {
-          if (cleaned) return;
+        trackObsidianRenderChild(el, ctx, state.activeCleanups, () => {
           cleaned = true;
-          observer?.disconnect();
+          const currentObserver = observer;
           observer = null;
-          player?.stop();
-          highlighter?.clear();
-          highlighter?.dispose();
-          highlighter = null;
-          if (playBtn) {
-            playBtn.textContent = '▶ Play';
-            playBtn.classList?.remove('is-playing');
+          try {
+            player?.dispose();
+          } finally {
+            player = null;
+            stopBlockPlayback();
+            highlighter?.dispose();
+            highlighter = null;
+            if (onPlayClick) playBtn?.removeEventListener?.('click', onPlayClick);
+            currentObserver?.disconnect();
           }
-          if (state.stopActiveBlock === stopBlockPlayback) {
-            state.stopActiveBlock = null;
-          }
-          state.activeCleanups.delete(cleanup);
-        };
-
-        state.activeCleanups.add(cleanup);
-        if (typeof this.register === 'function') {
-          this.register(cleanup);
-        }
-        ctx?.addChild?.({ onunload: cleanup });
+        }, opts.MarkdownRenderChild);
       });
 
       this.registerMarkdownPostProcessor((el, ctx) => {
         if (!el || typeof el.querySelectorAll !== 'function') return;
-        if (isInsideRenderedNotulaBlock(el)) return;
+        if (isRenderedNotula(el) || !hasNotulaCode(el)) return;
 
         const handle = renderNotulaInElement(el, {
           defaultPxPerSp: pxPerSp,
@@ -299,19 +289,7 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
           autoResize: true,
         });
 
-        let destroyed = false;
-        const cleanup = (): void => {
-          if (destroyed) return;
-          destroyed = true;
-          handle.destroy();
-          state.activeCleanups.delete(cleanup);
-        };
-
-        state.activeCleanups.add(cleanup);
-        if (typeof this.register === 'function') {
-          this.register(cleanup);
-        }
-        ctx?.addChild?.({ onunload: cleanup });
+        trackObsidianRenderChild(el, ctx, state.activeCleanups, handle.destroy, opts.MarkdownRenderChild);
       });
 
       return superResult;
@@ -319,13 +297,20 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
 
     override onunload(): void {
       const state = getPluginState(this);
-      state.stopActiveBlock?.();
-      state.stopActiveBlock = null;
-      for (const cleanup of Array.from(state.activeCleanups)) {
-        cleanup();
+      let firstError: unknown;
+      try {
+        for (const cleanup of [...Array.from(state.activeCleanups), () => super.onunload?.()]) {
+          try {
+            cleanup();
+          } catch (err) {
+            firstError ??= err;
+          }
+        }
+      } finally {
+        state.activeCleanups.clear();
+        state.stopActiveBlock = null;
       }
-      state.activeCleanups.clear();
-      super.onunload?.();
+      if (firstError !== undefined) throw firstError;
     }
   }
 

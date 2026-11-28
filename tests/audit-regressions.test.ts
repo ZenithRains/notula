@@ -1,18 +1,44 @@
 // SPDX-License-Identifier: MIT
-import { expect, it, vi } from 'vitest';
+import { expect, expectTypeOf, it, vi } from 'vitest';
+import type { MarkdownPostProcessorContext, MarkdownRenderChild, Plugin } from 'obsidian';
+import NotulaObsidianAdapter from '../examples/obsidian-plugin/main.js';
 import {
   BRAVURA_GLYPH_PATHS, buildPlaybackTimeline, compile, createRehypeNotulaPlugin,
   emitSvg, renderNotulaInElement, type HastNode, type LayoutTree,
 } from '../src/index.js';
 import {
-  createNotulaObsidianPluginClass, type ObsidianPluginLike,
+  createNotulaObsidianPluginClass, type ObsidianChildLike, type ObsidianMarkdownContextLike,
+  type ObsidianPluginLike,
 } from '../src/integrations/obsidian.js';
 import { ACCIDENTAL_CONSTANTS } from '../src/layout/accidentals.js';
 import { TUPLET_CONSTANTS } from '../src/layout/tuplets.js';
 import type { GlyphBox, GlyphRole, PolygonShape } from '../src/layout/types.js';
 import { checkScoreInvariants } from './helpers/invariants.js';
+import { MockMarkdownRenderChild, mockMarkdownContext } from './helpers/obsidian.js';
 
 const raw = String.raw;
+
+it('accepts the official Obsidian plugin and render child types under strict TypeScript', () => {
+  expectTypeOf<MarkdownRenderChild>().toExtend<ObsidianChildLike>();
+  expectTypeOf<MarkdownPostProcessorContext>().toExtend<ObsidianMarkdownContextLike>();
+
+  function wirePlugins(BasePlugin: typeof Plugin, RenderChild: typeof MarkdownRenderChild) {
+    class ExamplePlugin extends BasePlugin {
+      private readonly adapter = new NotulaObsidianAdapter();
+
+      override onload(): void {
+        this.adapter.onload(this, RenderChild);
+      }
+    }
+
+    return {
+      example: ExamplePlugin,
+      bundled: createNotulaObsidianPluginClass(BasePlugin, { MarkdownRenderChild: RenderChild }),
+    };
+  }
+
+  expectTypeOf(wirePlugins).returns.toExtend<{ example: typeof Plugin; bundled: typeof Plugin }>();
+});
 
 function glyphs(tree: LayoutTree, role: GlyphRole) {
   return tree.items.filter((item): item is GlyphBox => item.kind === 'glyph' && item.role === role);
@@ -175,7 +201,9 @@ it('preserves literal HAST fences and still renders inline and labeled Notula co
 
 it.each(['DOM', 'Obsidian'])('preserves literal fences in %s rendering', async integration => {
   const makeCode = (parentTag: string, textContent: string, grandparentTag?: string) => ({
-    parentElement: { tagName: parentTag, parentElement: grandparentTag && { tagName: grandparentTag } },
+    closest(selector: string) {
+      return /(\bpre\b)/.test(selector) && [parentTag, grandparentTag].includes('PRE') ? {} : null;
+    },
     textContent, replaceWith: vi.fn(),
   });
   const literal = [makeCode('PRE', 'notula:F#\n'), makeCode('PRE', "notula-compact:c'4\n"), makeCode('SPAN', 'notula:F#', 'PRE')];
@@ -198,11 +226,15 @@ it.each(['DOM', 'Obsidian'])('preserves literal fences in %s rendering', async i
         onload() {}
         onunload() {}
       }
-      const ObsidianPlugin = createNotulaObsidianPluginClass(Plugin);
+      const ObsidianPlugin = createNotulaObsidianPluginClass(Plugin, { MarkdownRenderChild: MockMarkdownRenderChild });
       const plugin = new ObsidianPlugin();
+      const children: ObsidianChildLike[] = [];
       await plugin.onload();
-      await plugin.postProcess!(root, {});
-      await plugin.onunload();
+      await plugin.postProcess!(root, mockMarkdownContext(root, children));
+      expect(children).toHaveLength(1);
+      expect(children[0]).toBeInstanceOf(MockMarkdownRenderChild);
+      plugin.onunload();
+      expect(children[0]).toMatchObject({ unloadCount: 1 });
     }
     for (const code of literal) expect(code.replaceWith).not.toHaveBeenCalled();
     expect(inline.replaceWith).toHaveBeenCalledExactlyOnceWith(
