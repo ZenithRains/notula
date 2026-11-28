@@ -3,7 +3,7 @@ import type { BeamGroupIR, NoteOrChordEventIR } from '../ir/types.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { overlapYRangeAtX, resolveHighlightColor } from './annotations.js';
 import { chooseStemDirection } from './stems-chords.js';
-import type { BBox, ColumnLayout, LineShape, PolygonShape } from './types.js';
+import type { BBox, ColumnLayout, GlyphBox, LineShape, PolygonShape } from './types.js';
 
 export const BEAM_CONSTANTS = {
   maxSlope: 0.4,
@@ -19,6 +19,7 @@ export const BEAM_CONSTANTS = {
   beamletGapRatio: 0.45,
   crossStaffOverlapPad: 0.3,
   crossStaffLaneGap: 0.45,
+  headClearance: 0.25,
 } as const;
 
 export function chooseGroupStemDirection(
@@ -170,6 +171,7 @@ export interface BeamLayoutResult {
 export function layoutBeamGroup(
   group: BeamGroupIR,
   columnsById: ReadonlyMap<string, { col: ColumnLayout; x: number }>,
+  staffHeads: readonly GlyphBox[],
   metrics: SmuflMetrics,
   palette?: Readonly<Record<string, string>>
 ): BeamLayoutResult {
@@ -284,26 +286,40 @@ export function layoutBeamGroup(
   }
 
   const segments = buildBeamSegments(cols, stemXs);
+  const memberIndices = new Map(cols.map((col, i) => [col.event.id, i]));
+  const clearances: { left: number; right: number; outward: number }[] = [];
+  for (const head of staffHeads) {
+    const { minX, maxX, minY, maxY } = head.bbox;
+    if (maxX <= x0 || minX >= stemXs[stemXs.length - 1]!) continue;
+    const owners = [head.sourceId, ...(head.sourceIds ?? [])];
+    for (const seg of segments) {
+      const left = Math.max(minX, seg.xStart);
+      const right = Math.min(maxX, seg.xEnd);
+      if (left >= right || owners.some((id) => {
+        const i = id === undefined ? undefined : memberIndices.get(id);
+        return i !== undefined && i >= seg.startIndex && i <= seg.endIndex;
+      })) continue;
+      clearances.push({
+        left: left - x0,
+        right: right - x0,
+        outward: (stemDir === 'up' ? maxY : -minY) + BEAM_CONSTANTS.headClearance +
+          beamThickness + seg.level * beamStride,
+      });
+    }
+  }
 
   const computeMinValidOuterY0 = (slope: number): number => {
-    const delta = slope * xSpan;
-    if (stemDir === 'up') {
-      let bound = -Infinity;
-      for (let i = 0; i < cols.length; i++) {
-        bound = Math.max(bound, headRefYs[i]! + minStemSpan - slope * (stemXs[i]! - x0));
-      }
-      // Reach to centerline (at least one end >= 0)
-      bound = Math.max(bound, -Math.max(0, delta));
-      return bound;
-    } else {
-      let bound = Infinity;
-      for (let i = 0; i < cols.length; i++) {
-        bound = Math.min(bound, headRefYs[i]! - minStemSpan - slope * (stemXs[i]! - x0));
-      }
-      // Reach to centerline (at least one end <= 0)
-      bound = Math.min(bound, -Math.min(0, delta));
-      return bound;
+    const outwardSlope = dirSign * slope;
+    // At least one end reaches the centerline.
+    let bound = -Math.max(0, outwardSlope * xSpan);
+    for (let i = 0; i < cols.length; i++) {
+      bound = Math.max(bound, dirSign * headRefYs[i]! + minStemSpan - outwardSlope * (stemXs[i]! - x0));
     }
+    // The inner edge is closest to the head at one end of the shared X span.
+    for (const { left, right, outward } of clearances) {
+      bound = Math.max(bound, outward - outwardSlope * (outwardSlope >= 0 ? left : right));
+    }
+    return dirSign * bound;
   };
 
   const evaluateCandidate = (
@@ -575,10 +591,16 @@ export function layoutCrossStaffBeamGroup(
       const dir = staffIdx === 0 ? -1 : 1;
       const anchor = col.anchors.find((a) => a.label === (dir === -1 ? 'stemDownNW' : 'stemUpSE'))!;
       const x = xs[i]!;
+      let shift = 0;
+      if (col.event.beamCount > 1) {
+        for (const seg of segments) {
+          if (seg.startIndex <= i && i <= seg.endIndex) shift = Math.max(shift, dir * seg.shift);
+        }
+      }
       return {
         kind: 'line', role: 'stem', thickness: stemThickness, x1: x, x2: x,
         y1: anchor.y + offsets[staffIdx]!,
-        y2: centerAt(x) + dir * (half - trim),
+        y2: centerAt(x) + dir * (shift + half - trim),
         sourceId: col.event.id,
         ...beamHighlight([col], palette),
       };

@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 import { BRAVURA_METRICS, compile, renderToString, type RenderOptions } from '../src/index.js';
 import { buildPlaybackTimeline } from '../src/audio/index.js';
 import { getItemBBox } from '../src/layout/annotations.js';
+import { stackCrossStaffBeamGroups } from '../src/layout/beaming.js';
 import { diatonicToStaffStep } from '../src/layout/staff.js';
+import { TIE_SLUR_CONSTANTS } from '../src/layout/ties-slurs.js';
 import type { LineShape, PolygonShape } from '../src/layout/types.js';
 import { checkScoreInvariants } from './helpers/invariants.js';
 
@@ -62,11 +65,11 @@ function checkBeam(result: ReturnType<typeof checked>, memberIds: readonly strin
     const upper = ev.visualStaffIndex === 0 || (ev.visualStaffIndex === undefined && ev.staffId === 's1');
     const dir = upper ? -1 : 1;
     expect(dir * (stem.y2 - stem.y1)).toBeGreaterThan(0);
-    const center = beamCenterAt(primary, stem.x1);
-    const farEdge = center + dir * metrics.beamThickness / 2;
+    const attached = beams.filter(({ points: [a, b] }) => stem.x1 >= a!.x - tol && stem.x1 <= b!.x + tol);
+    const farEdge = dir * (Math.max(...attached.map((beam) => dir * beamCenterAt(beam, stem.x1))) +
+      metrics.beamThickness / 2);
     const trim = Math.abs(slope) > 1e-6 ? 0.06 * Math.abs(slope) + 0.02 : 0;
     close(stem.y2, farEdge - dir * trim);
-    expect(Math.abs(stem.y2 - center)).toBeLessThanOrEqual(metrics.beamThickness / 2 + tol);
     const ys = layout.items.flatMap((item) => item.kind === 'glyph' && item.role === 'notehead' &&
       (item.sourceId === ev.id || item.sourceIds?.includes(ev.id)) ? [item.y] : []);
     const anchors = BRAVURA_METRICS.glyphs.noteheadBlack.anchors!;
@@ -89,6 +92,50 @@ function checkBeam(result: ReturnType<typeof checked>, memberIds: readonly strin
 }
 
 describe('BEAM-07 cross-staff kneed beams', () => {
+  it('reaches the far secondary edge on a cross-staff pair of sixteenths', () => {
+    const result = checked(grand('s4', String.raw`g16[ \staffUp e'16] s8`));
+    const group = result.ir.staves[1]!.measures[0]!.beamGroups[0]!;
+    const { beams, primary, stems: [, upper] } = checkBeam(result, group.eventIds);
+    expect(beams).toHaveLength(2);
+    expect(upper!.y2).toBeLessThan(beamCenterAt(primary, upper!.x1) - metrics.beamThickness / 2);
+  });
+
+  it('keeps a steep slur attached and within the system at zero padding', () => {
+    const result = checked(grand('s4', String.raw`g,16[ \staffUp g,16( \staffDown g,16) \staffUp g,16]`),
+      { paddingX: 0, paddingY: 0 });
+    const [link] = result.ir.staves[1]!.slurs;
+    const { items, systems } = result.layout;
+    const slur = items.find((item) => item.kind === 'bezierPath' && item.role === 'slur')!;
+    if (slur.kind !== 'bezierPath') throw new Error('Expected a slur ribbon');
+    const head = items.find((item) => item.kind === 'glyph' && item.sourceId === link!.fromEventId);
+    const stem = items.find((item) => item.kind === 'line' && item.sourceId === link!.toEventId);
+    if (head?.kind !== 'glyph' || stem?.kind !== 'line') throw new Error('Expected the slur anchors');
+    const mid = (i: 0 | 3, axis: 'x' | 'y') => (slur.inner[i][axis] + slur.outer[i][axis]) / 2;
+    close(mid(0, 'x'), (head.bbox.minX + head.bbox.maxX) / 2);
+    close(mid(0, 'y'), head.y + TIE_SLUR_CONSTANTS.slurHeadClearance);
+    close(mid(3, 'x'), stem.x1);
+    close(mid(3, 'y'), stem.y2 + TIE_SLUR_CONSTANTS.slurStemClearance);
+    const box = getItemBBox(slur);
+    const bounds = systems![0]!;
+    expect(box.minX).toBeGreaterThanOrEqual(bounds.minX ?? 0);
+    expect(box.maxX).toBeLessThanOrEqual(bounds.width);
+    expect(box.minX).toBeGreaterThan(mid(0, 'x') - 0.25);
+    expect(box.maxX).toBeLessThan(mid(3, 'x') + 0.25);
+  });
+
+  it.each([
+    ['pedal', String.raw`e'16\sustainOn g'16 e'16 g'16`],
+    ['ottava', String.raw`\ottava -1 e'16 g'16 e'16 g'16 \ottava 0`],
+  ])('places %s clear of the final cross-staff stem and beam ink', (role, upper) => {
+    const result = checked(grand(String.raw`\time 1/4 ${upper}`,
+      String.raw`\time 1/4 g16[ \staffUp e'16 \staffDown g16 \staffUp g'16]`));
+    const { items, systems } = result.layout;
+    const markings = items.filter((item) => item.role === role || item.role === `${role}Bracket`);
+    expect(markings).toHaveLength(role === 'pedal' ? 1 : 3);
+    const lowerStaffBottom = systems![0]!.staffCenterYs[1]! - 2;
+    expect(markings.every((item) => getItemBBox(item).maxY < lowerStaffBottom)).toBe(true);
+  });
+
   it.each([8, 32])('stacks independent overlapping %s-note beam bands with stem clearance', (den) => {
     const result = checked(grand(
       String.raw`\time 3/${den} e'${den}[ \staffDown g${den} \staffUp e'${den}]`,
@@ -123,6 +170,19 @@ describe('BEAM-07 cross-staff kneed beams', () => {
     }
     if (den === 32) expect(-lowerCenter).toBeGreaterThan(10);
   });
+
+  it.each([[0.29, 0.45], [0.30, 0.45], [0.31, -metrics.beamThickness]])(
+    'applies the GRAND-02 lane clearance at a horizontal gap of %s sp', (gap, expected) => {
+      const half = metrics.beamThickness / 2;
+      const plan = (start: number) => ({
+        upperLimit: -3, lowerLimit: 3, bandAbove: half, bandBelow: half,
+        entries: [], xs: [start, start + 2], midX: start + 1, localCenter: 0,
+        segments: [], slope: 0, half, stemThickness: metrics.stemThickness,
+      });
+      const { plans: [first, second] } = stackCrossStaffBeamGroups([plan(0), plan(2 + gap)]);
+      close(second!.localCenter - second!.bandBelow - first!.localCenter - first!.bandAbove, expected);
+    }
+  );
 
   it('routes a tie joining opposite sides of its own beam around the beam end', () => {
     const result = checked(grand('s4', String.raw`g8[~ \staffUp g8]`));

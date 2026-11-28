@@ -710,10 +710,10 @@ export function getItemBBox(item: LayoutItem): BBox {
         maxY: Math.max(item.y1, item.y2),
       };
     }
-    const capPad = item.role === 'hairpin' ? ht : 0;
+    const horizontalPad = item.role === 'hairpin' || item.role === 'stem' ? ht : 0;
     return {
-      minX: Math.min(item.x1, item.x2) - capPad,
-      maxX: Math.max(item.x1, item.x2) + capPad,
+      minX: Math.min(item.x1, item.x2) - horizontalPad,
+      maxX: Math.max(item.x1, item.x2) + horizontalPad,
       minY: Math.min(item.y1, item.y2) - ht,
       maxY: Math.max(item.y1, item.y2) + ht,
     };

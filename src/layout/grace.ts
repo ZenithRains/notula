@@ -30,12 +30,13 @@ export const GRACE_CONSTANTS = {
   slashThickness: 0.1,
 } as const;
 
-function itemHorizontalBounds(item: LayoutItem): { minX: number; maxX: number } {
+export function graceItemBBox(item: LayoutItem): BBox {
+  const box = getItemBBox(item);
   if (item.kind === 'line') {
     const padX = Math.abs(item.y2 - item.y1) > 1e-6 ? item.thickness / 2 : 0;
-    return { minX: Math.min(item.x1, item.x2) - padX, maxX: Math.max(item.x1, item.x2) + padX };
+    return { ...box, minX: box.minX - padX, maxX: box.maxX + padX };
   }
-  return getItemBBox(item);
+  return box;
 }
 
 function expandBoundsX(
@@ -46,7 +47,7 @@ function expandBoundsX(
   let minX = initMin;
   let maxX = initMax;
   for (const it of items) {
-    const b = itemHorizontalBounds(it);
+    const b = graceItemBBox(it);
     minX = Math.min(minX, b.minX);
     maxX = Math.max(maxX, b.maxX);
   }
@@ -409,7 +410,7 @@ export function layoutGracePrefix(
   for (const item of localGroupItems) {
     const shifted = shiftItem(item, 'x', shiftToHost);
     items.push(shifted);
-    minLeft = Math.min(minLeft, itemHorizontalBounds(shifted).minX);
+    minLeft = Math.min(minLeft, graceItemBBox(shifted).minX);
   }
 
   // GRC-04: Locate final acciaccatura block's first grace column for automatic slur anchoring

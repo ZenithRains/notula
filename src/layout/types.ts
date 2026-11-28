@@ -154,14 +154,16 @@ export interface DebugColumnInfo {
 export interface SystemBounds {
   readonly index: number;
   readonly measureIndices: readonly number[];
-  readonly width: number;
+  readonly width: number; // Right edge in system coordinates.
+  readonly minX?: number;
   readonly minY: number;
   readonly maxY: number;
   readonly staffCenterYs: readonly number[];
 }
 
 export interface LayoutTree {
-  readonly width: number;
+  readonly width: number; // Right edge in layout coordinates.
+  readonly minX?: number;
   readonly minY: number;
   readonly maxY: number;
   readonly overflowed: boolean;

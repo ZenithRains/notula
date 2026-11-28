@@ -74,7 +74,10 @@ import {
   stackCrossStaffBeamGroups,
 } from './beaming.js';
 import { layoutAcciaccaturaSlurs, layoutGracePrefix } from './grace.js';
-import { buildGrandStaffBrace, resolveVoicePairCollision, resolveVisualStaffCollisions, shiftColumnForLink } from './polyphony.js';
+import {
+  buildGrandStaffBrace, placeSimultaneousGracePrefixes, resolveVoicePairCollision,
+  resolveVisualStaffCollisions, shiftColumnForLink, shiftPolyphonicRest,
+} from './polyphony.js';
 import {
   buildBarlineShapes,
   buildConnectedBarlineShapes,
@@ -104,7 +107,6 @@ import {
   computeSlurDirection,
   computeTieGroupDirections,
   CROSS_SYSTEM_CONSTANTS,
-  cubicPoint,
   layoutCrossSystemSlurHalf,
   layoutCrossSystemTieHalf,
   layoutSlurs,
@@ -221,25 +223,19 @@ function measureItemsExtent(
   items: readonly LayoutItem[],
   staffThickness: number,
   baseWidth = 0
-): { totalWidth: number; minY: number; maxY: number } {
+): { totalWidth: number; minX: number; minY: number; maxY: number } {
   let totalWidth = baseWidth;
+  let minX = 0;
   let minY = -2.0 - staffThickness / 2;
   let maxY = 2.0 + staffThickness / 2;
   for (const item of items) {
     const b = getItemBBox(item);
     minY = Math.min(minY, b.minY);
     maxY = Math.max(maxY, b.maxY);
-    if (item.kind !== 'polygon' && item.role !== 'slur') {
-      totalWidth = Math.max(totalWidth, b.maxX);
-    } else if (item.kind === 'bezierPath' && item.role === 'slur') {
-      for (const c of [item.outer, item.inner]) {
-        for (let s = 0; s <= 24; s++) {
-          totalWidth = Math.max(totalWidth, cubicPoint(c[0], c[1], c[2], c[3], s / 24).x);
-        }
-      }
-    }
+    if (item.kind !== 'polygon') totalWidth = Math.max(totalWidth, b.maxX);
+    if (item.role === 'slur') minX = Math.min(minX, b.minX);
   }
-  return { totalWidth, minY, maxY };
+  return { totalWidth, minX, minY, maxY };
 }
 
 function makeSysLine(
@@ -518,10 +514,10 @@ function buildPreparedStaves(
 
       const beatSlices = new Map<string, ColumnLayout[]>();
       for (const [k, bucket] of voiceBuckets.entries()) {
-        let rawCols: ColumnLayout[];
+        let rawCols: readonly ColumnLayout[];
         if (bucket.v1 && bucket.v2 && !routed) {
           const resolved = resolveVoicePairCollision(bucket.v1, bucket.v2, metrics);
-          rawCols = [resolved.v1, resolved.v2];
+          rawCols = placeSimultaneousGracePrefixes([resolved.v1, resolved.v2], metrics);
         } else {
           rawCols = [bucket.v1, bucket.v2].filter((col) => col !== undefined);
         }
@@ -2454,17 +2450,49 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
     const layoutStaff = (sIdx: number, final: boolean): StaffSystemLocal => {
       const staffIr = ir.staves[sIdx]!;
       const columnsById = new Map<string, { col: ColumnLayout; x: number }>();
-      const staffCols: Array<{ col: ColumnLayout; x: number }> = [];
+      const staffCols = sys.placedColumns.filter((pc) => pc.staffIdx === sIdx).map((pc) => ({ ...pc }));
       const colItems: LayoutItem[] = [];
       const anchors: Array<{ x: number; y: number; label: string }> = [];
       const debugCols: StaffSystemLocal['debugCols'] = [];
 
-      for (const pc of sys.placedColumns) {
-        if (pc.staffIdx !== sIdx) continue;
+      for (const pc of staffCols) columnsById.set(pc.col.event.id, pc);
+      const sysBeamGroups = beamGroupsByStaff[sIdx]!;
+      const staffHeads = staffCols.flatMap(({ col, x }) => [
+        ...col.graceItems.filter((item): item is GlyphBox => item.kind === 'glyph' && item.role === 'notehead'),
+        ...(col.unisonMergedIntoV1 ? [] : col.heads.map((head) => head.glyph)),
+      ].map((head) => shiftItem(head, 'x', x)));
+      const localBeams: PolygonShape[] = [];
+      const beamedStems: LineShape[] = [];
+      for (const group of sysBeamGroups) {
+        const res = layoutBeamGroup(group, columnsById, staffHeads, metrics, options.palette);
+        beamedStems.push(...res.stems);
+        localBeams.push(...res.polygons);
+      }
+      const staffOffset = localStaffOffsets[sIdx]!;
+      const crossBeamObstacles = crossPolygons.map((p) => shiftItem(p, 'y', -staffOffset));
+      const crossBeamBoxes = crossBeamObstacles.map(getItemBBox);
+      const beamPolygons = [...localBeams, ...crossBeamObstacles];
+      const localizedCrossStems = crossStems.map((stem) => shiftItem(stem, 'y', -staffOffset));
+      const linkStems = [...beamedStems, ...localizedCrossStems];
+      beamedStems.push(...localizedCrossStems.filter((stem) => columnsById.has(stem.sourceId!)));
+
+      // POLY-06: Resolve rests against the finished stems before placing other obstacles.
+      const restObstacles: Partial<Record<'up' | 'down', BBox[]>> = {};
+      for (const pc of staffCols) {
+        const { col, x } = pc;
+        const role = col.stemRole;
+        if (!col.restGlyph || (role !== 'up' && role !== 'down')) continue;
+        const opposite = role === 'up' ? 'down' : 'up';
+        const boxes = restObstacles[opposite] ??= beamedStems.flatMap((stem) => {
+          const other = columnsById.get(stem.sourceId!)!;
+          if (other.col.stemRole !== opposite) return [];
+          return [getItemBBox(stem), ...other.col.heads.map(({ glyph }) => shiftItem(glyph, 'x', other.x).bbox)];
+        });
+        pc.col = shiftPolyphonicRest(col, boxes, role === 'up' ? 1 : -1, metrics, x);
+      }
+
+      for (const pc of staffCols) {
         const { col, x, springWidth } = pc;
-        const placed = { col, x };
-        columnsById.set(col.event.id, placed);
-        staffCols.push(placed);
 
         const pushShifted = (arr: readonly LayoutItem[]): void => {
           for (const it of arr) colItems.push(shiftItem(it, 'x', x));
@@ -2515,22 +2543,6 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
           localBarlineItems.push(...built.shapes, ...built.dots);
         }
       }
-
-      const sysBeamGroups = beamGroupsByStaff[sIdx]!;
-      const localBeams: PolygonShape[] = [];
-      const beamedStems: LineShape[] = [];
-      for (const group of sysBeamGroups) {
-        const res = layoutBeamGroup(group, columnsById, metrics, options.palette);
-        beamedStems.push(...res.stems);
-        localBeams.push(...res.polygons);
-      }
-      const staffOffset = localStaffOffsets[sIdx]!;
-      const crossBeamObstacles = crossPolygons.map((p) => shiftItem(p, 'y', -staffOffset));
-      const crossBeamBoxes = crossBeamObstacles.map(getItemBBox);
-      const beamPolygons = [...localBeams, ...crossBeamObstacles];
-      const localizedCrossStems = crossStems.map((stem) => shiftItem(stem, 'y', -staffOffset));
-      const linkStems = [...beamedStems, ...localizedCrossStems];
-      beamedStems.push(...localizedCrossStems.filter((stem) => columnsById.has(stem.sourceId!)));
 
       const linkColumns = final && routed ? new Map(columnsById) : columnsById;
       if (linkColumns !== columnsById) {
@@ -2695,10 +2707,11 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       );
 
       // Slurs: intra-system + SYS-04 split halves (non-exempt inner articulation clearance)
-      const crossSlurSide = (from: string, to: string): 1 | -1 | undefined => {
+      const crossSlurSide = (from: string, to: string): 1 | -1 | 'between' | undefined => {
         const a = systemColumns.get(from);
         const b = systemColumns.get(to);
-        if (!a || !b || a.staffIdx !== b.staffIdx) return undefined;
+        if (!a || !b) return undefined;
+        if (a.staffIdx !== b.staffIdx) return 'between';
         const crossesBeam = crossGroups.some(({ entries }) => entries[0]!.x <= b.x &&
           entries[entries.length - 1]!.x >= a.x);
         return crossesBeam ? (a.staffIdx === 0 ? 1 : -1) : undefined;
@@ -2714,7 +2727,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         tupletRes.boxes,
         metrics,
         stageA.boxes,
-        crossGroups.length ? crossSlurSide : undefined
+        routed ? crossSlurSide : undefined
       );
       const staffOrderedCols = allColsByStaff[sIdx]!;
       for (const sl of staffIr.slurs) {
@@ -2783,7 +2796,23 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       // Fingerings -> Ottava -> Dynamics & Hairpins -> Text Annotations (Roman numerals & above labels)
       const fingRes = layoutFingerings(staffCols, postOuterItems, options.palette, metrics);
       const postFingItems = [...postOuterItems, ...fingRes.fingerings];
-      const ottavaItems = layoutSystemOttavas(
+      const crossObstacles = [...crossBeamObstacles, ...localizedCrossStems];
+      const placeMarkings = (place: (obstacles: LayoutItem[]) => LayoutItem[]): LayoutItem[] => {
+        const items = place([]);
+        if (!crossObstacles.length || !items.length) return items;
+        const boxes = crossObstacles.map(getItemBBox);
+        if (!items.some((item) => {
+          const b = getItemBBox(item);
+          return boxes.some((c) => c.minX <= b.maxX && c.maxX >= b.minX &&
+            c.minY <= b.maxY + 0.3 && c.maxY >= b.minY - 0.3);
+        })) return items;
+        // If the band blocks this lane, clear the receiving staff as well.
+        const other = 1 - sIdx;
+        const dy = localStaffOffsets[other]! - staffOffset;
+        return place([...crossObstacles, ...preliminary[other]!.items.map((item) =>
+          shiftItem(item.kind === 'line' && item.role === 'staffLine' ? { ...item, role: 'barline' } : item, 'y', dy))]);
+      };
+      const ottavaItems = placeMarkings((obstacles) => layoutSystemOttavas(
         staffIr.ottavas ?? [],
         sysIdx,
         sys,
@@ -2791,9 +2820,9 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         staffStartX,
         closingBarlineLeftInkX,
         eventSystemLookup,
-        postFingItems,
+        [...postFingItems, ...obstacles],
         metrics
-      );
+      ));
       const staffDynAnchors: DynamicAnchorInput[] = sys.placedDynamics
         .filter((d) => d.staffIdx === sIdx)
         .map((d) => ({ spec: d.spec, anchorX: d.anchorX }));
@@ -2855,7 +2884,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       const dynHpRes = layoutDynamicsAndHairpins(
         staffDynAnchors,
         staffHairpinFrags,
-        [...preDynItems, ...crossBeamObstacles, ...localizedCrossStems],
+        [...preDynItems, ...crossObstacles],
         options.palette,
         metrics,
         crossPolygons.length ? {
@@ -2879,7 +2908,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         options.palette,
         metrics,
         staffStartX,
-        [...crossBeamObstacles, ...localizedCrossStems]
+        crossObstacles
       );
 
       const staffItems: LayoutItem[] = [
@@ -2888,17 +2917,18 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         ...textAnnRes.aboveItems,
       ];
 
-      if (staffIr.pedals && staffIr.pedals.length > 0) {
+      const pedals = staffIr.pedals;
+      if (pedals?.length) {
         staffItems.push(
-          ...layoutSystemPedals(
-            staffIr.pedals,
+          ...placeMarkings((obstacles) => layoutSystemPedals(
+            pedals,
             { startM: sys.startM, endM: sys.endM },
             sys.anchorXByEventId,
-            staffItems,
+            [...staffItems, ...obstacles],
             staffStartX,
             metrics,
             sys.measureSlicesX
-          )
+          ))
         );
       }
 
@@ -3085,7 +3115,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
 
     const sysWidthFromItems = sysEnvLocal.totalWidth;
     const effectiveWidthLimit = plans[sysIdx]?.targetWidth ?? maxWidth ?? targetWidth;
-    if (effectiveWidthLimit !== undefined && sysWidthFromItems > effectiveWidthLimit + 1e-6) {
+    if (effectiveWidthLimit !== undefined && sysWidthFromItems - sysEnvLocal.minX > effectiveWidthLimit + 1e-6) {
       anyOverflowed = true;
     }
 
@@ -3093,6 +3123,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       index: sysIdx,
       measureIndices,
       width: sysWidthFromItems,
+      minX: sysEnvLocal.minX,
       minY: sysAbsMinY,
       maxY: sysAbsMaxY,
       staffCenterYs: absStaffYs,
@@ -3107,6 +3138,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
 
   return {
     width: bounds.totalWidth,
+    minX: bounds.minX,
     minY: bounds.minY,
     maxY: bounds.maxY,
     overflowed: anyOverflowed,

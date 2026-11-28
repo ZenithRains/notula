@@ -308,7 +308,8 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
   const padY = sanitizeFinite(options.paddingY, isCompact ? 0.55 : 1.5, 0, 50);
   const color = options.color ?? '#18181b';
 
-  const totalSpW = tree.width + padX * 2;
+  const minX = tree.minX ?? 0;
+  const totalSpW = tree.width - minX + padX * 2;
   const contentSpH = Math.max(4, tree.maxY - tree.minY);
   const totalSpH = contentSpH + padY * 2;
 
@@ -316,7 +317,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
   const svgW = totalSpW * pxPerSp;
   const svgH = totalSpH * pxPerSp;
 
-  const toSvgX = (xSp: number): number => (xSp + padX) * pxPerSp;
+  const toSvgX = (xSp: number): number => (xSp - minX + padX) * pxPerSp;
   const toSvgY = (ySp: number): number => (originY - ySp) * pxPerSp;
   const ptStr = (pt: Point): string => `${fmtSvgNumber(toSvgX(pt.x))},${fmtSvgNumber(toSvgY(pt.y))}`;
 

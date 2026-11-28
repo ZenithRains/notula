@@ -399,13 +399,13 @@ interface InnerArticulationBox {
   readonly side: 'above' | 'below';
 }
 
-export function buildSlurControls(a: Point, b: Point, dir: 1 | -1, h: number): [Point, Point] {
+export function buildSlurControls(a: Point, b: Point, dir: 1 | -1, h: number, steep = false): [Point, Point] {
   const vx = b.x - a.x;
   const vy = b.y - a.y;
   const L = Math.hypot(vx, vy);
   const nx = dir * (-vy / L);
   const ny = dir * (vx / L);
-  const lift = (4 / 3) * h;
+  const lift = steep ? Math.min(4 / 3 * h, vx / (4 * Math.abs(nx))) : 4 / 3 * h;
   return [
     { x: a.x + vx * 0.25 + nx * lift, y: a.y + vy * 0.25 + ny * lift },
     { x: a.x + vx * 0.75 + nx * lift, y: a.y + vy * 0.75 + ny * lift },
@@ -442,9 +442,7 @@ function resolveSlurEndpointAnchor(
     if (col.unBeamedStem) {
       stemEndY = col.unBeamedStem.y2;
     } else {
-      const bs =
-        beamedStems.find((st) => st.sourceId === col.event.id) ??
-        beamedStems.find((st) => Math.abs(st.x1 - stemX) < 0.05);
+      const bs = beamedStems.find((st) => st.sourceId === col.event.id);
       if (bs) stemEndY = bs.y2;
     }
     anchor = { x: stemX, y: stemEndY + dir * TIE_SLUR_CONSTANTS.slurStemClearance };
@@ -576,12 +574,16 @@ function liftSlurCurveOverObstacles(
   midT: number,
   allObstacles: readonly SlurObstacle[],
   exemptA?: string,
-  exemptB?: string
+  exemptB?: string,
+  betweenStaves = false
 ): { p0: Point; p1: Point; p2: Point; p3: Point; archH: number } {
   let p0 = p0Init;
   let p3 = p3Init;
   let archH = archInit;
-  let [p1, p2] = buildSlurControls(p0, p3, dir, archH);
+  // One-sided clearance can pull a steep slur's endpoints past adjacent staves.
+  // Keep these anchors fixed and limit the normal bow to the horizontal span.
+  const steep = betweenStaves && Math.abs(p3.y - p0.y) > p3.x - p0.x;
+  let [p1, p2] = buildSlurControls(p0, p3, dir, archH, steep);
   const ctrlHalfT = ((midT - 0.25 * endT) / 0.75) / 2;
   const endHalfT = endT / 2;
 
@@ -629,6 +631,11 @@ function liftSlurCurveOverObstacles(
     }
 
     if (maxDeficit <= 0.01) break;
+    if (steep) {
+      archH += midDeficit;
+      [p1, p2] = buildSlurControls(p0, p3, dir, archH, true);
+      break;
+    }
     if (leftDeficit > 0) p0 = { x: p0.x, y: p0.y + dir * leftDeficit * 0.9 };
     if (rightDeficit > 0) p3 = { x: p3.x, y: p3.y + dir * rightDeficit * 0.9 };
     if (midDeficit > 0) {
@@ -653,7 +660,7 @@ export function layoutSlurs(
   tupletBoxes: readonly BBox[],
   metrics: SmuflMetrics,
   innerArticulationBoxes: readonly InnerArticulationBox[] = [],
-  getCrossStaffDirection?: (fromEventId: string, toEventId: string) => 1 | -1 | undefined
+  getCrossStaffDirection?: (fromEventId: string, toEventId: string) => 1 | -1 | 'between' | undefined
 ): BezierCurveShape[] {
   if (slurs.length === 0) return [];
   const endT = metrics.engravingDefaults.slurEndpointThickness;
@@ -681,7 +688,8 @@ export function layoutSlurs(
     const endEntry = columnsInOrder[endIdx]!;
     const spannedCols = columnsInOrder.slice(startIdx, endIdx + 1).map((e) => e.col);
     // SLUR-02 / SLUR-05: voice-aware slur direction; never let interleaved opposite voice flip dir
-    const dir = getCrossStaffDirection?.(slur.fromEventId, slur.toEventId) ?? computeSlurDirection(spannedCols);
+    const staffDirection = getCrossStaffDirection?.(slur.fromEventId, slur.toEventId);
+    const dir = typeof staffDirection === 'number' ? staffDirection : computeSlurDirection(spannedCols);
 
     const p0Raw = resolveSlurEndpointAnchor(startEntry, dir, beamedStems, innerArticulationBoxes, endT);
     const p3Raw = resolveSlurEndpointAnchor(endEntry, dir, beamedStems, innerArticulationBoxes, endT);
@@ -697,7 +705,8 @@ export function layoutSlurs(
       midT,
       allObstacles,
       slur.fromEventId,
-      slur.toEventId
+      slur.toEventId,
+      staffDirection === 'between'
     );
 
     const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);

@@ -2,18 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import { analyze, compile, parse, type RenderOptions } from '../src/index.js';
 import { checkMicroInvariants, checkScoreInvariants } from './helpers/invariants.js';
+import { mulberry32, phase3Case, phase3Families } from './helpers/phase3-cases.js';
 
 const seed = 0x4e4f5455;
-
-function mulberry32(initial: number): () => number {
-  let state = initial >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let bits = Math.imul(state ^ (state >>> 15), state | 1);
-    bits ^= bits + Math.imul(bits ^ (bits >>> 7), bits | 61);
-    return ((bits ^ (bits >>> 14)) >>> 0) / 0x100000000;
-  };
-}
 
 interface ScoreCase {
   snippet: string;
@@ -270,4 +261,31 @@ describe('high-density stress combinations', () => {
     const diagnostics = analyze(parse(snippet)).diagnostics;
     expect({ diagnostics, p0, p1 }, snippet).toEqual({ diagnostics: [], p0: [], p1: [] });
   });
+});
+
+describe('Phase 3 seeded engraving combinations', () => {
+  it('accepts cross-staff ties curving past beam tips', () => {
+    // The tie strips clear the beam even where their rectangular extents overlap.
+    for (const seed of [0x4e4f54e6, 0x4e4f54f6, 0x4e4f5598]) {
+      const { snippet, options, expected } = phase3Case('crossStaff', seed);
+      const { p0, p1 } = checkScoreInvariants(snippet, options, { expected });
+      expect({ p0, p1 }, `seed 0x${seed.toString(16)}\n${snippet}`).toEqual({ p0: [], p1: [] });
+    }
+  });
+
+  const trialsPerFamily = 24;
+  for (const [familyIndex, family] of phase3Families.entries()) {
+    it(`${family} (${trialsPerFamily} seeds)`, () => {
+      const failures: string[] = [];
+      for (let trial = 0; trial < trialsPerFamily; trial++) {
+        const trialSeed = (seed + familyIndex * 0x10000 + trial) >>> 0;
+        const { snippet, options, expected } = phase3Case(family, trialSeed);
+        const { p0, p1 } = checkScoreInvariants(snippet, options, { expected });
+        if (p0.length || p1.length) {
+          failures.push(JSON.stringify({ seed: `0x${trialSeed.toString(16)}`, options, p0, p1, snippet }));
+        }
+      }
+      expect(failures.length, failures.join('\n')).toBe(0);
+    });
+  }
 });
