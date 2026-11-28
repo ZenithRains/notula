@@ -200,11 +200,12 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
   interface Frame {
     readonly source: HastNode;
     readonly outChildren: HastNode[];
+    readonly inPre: boolean;
     cursor: number;
   }
 
   const rootOutChildren: HastNode[] = [];
-  const stack: Frame[] = [{ source: root, outChildren: rootOutChildren, cursor: 0 }];
+  const stack: Frame[] = [{ source: root, outChildren: rootOutChildren, cursor: 0, inPre: root.tagName === 'pre' }];
 
   while (stack.length > 0) {
     const top = stack[stack.length - 1]!;
@@ -254,7 +255,7 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
       }
     }
 
-    if (child.type === 'element' && child.tagName === 'code') {
+    if (child.type === 'element' && child.tagName === 'code' && !top.inPre) {
       const text = getTextContent(child);
       if (text.startsWith('notula:')) {
         const svgHast = compileMicroHast(text.slice('notula:'.length).trim(), {
@@ -292,7 +293,7 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
     if (!child.children) {
       top.outChildren.push(child);
     } else {
-      stack.push({ source: child, outChildren: [], cursor: 0 });
+      stack.push({ source: child, outChildren: [], cursor: 0, inPre: top.inPre || child.tagName === 'pre' });
     }
   }
 
@@ -372,6 +373,14 @@ export function renderNotulaInElement(
   // Inline elements: <code>notula:...</code> / <code>notula-compact:...</code>
   const inlineCodes = Array.from(root.querySelectorAll('code'));
   for (const codeEl of inlineCodes) {
+    let inPre = false;
+    for (let p = codeEl.parentElement; p; p = p.parentElement) {
+      if (p.tagName?.toLowerCase() === 'pre') {
+        inPre = true;
+        break;
+      }
+    }
+    if (inPre) continue;
     const raw = codeEl.textContent ?? '';
     if (raw.startsWith('notula:')) {
       const span = document.createElement('span');

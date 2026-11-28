@@ -69,6 +69,10 @@ export function fmtSvgNumber(n: number): string {
   return (v === 0 ? 0 : v).toString();
 }
 
+function fmtSvgScale(n: number): string {
+  return Number.isFinite(n) && n !== 0 ? String(Number(n.toPrecision(6))) : '0';
+}
+
 export function sanitizeFinite(val: number | undefined, fallback: number, min: number, max: number): number {
   if (val === undefined || !Number.isFinite(val)) return fallback;
   return Math.max(min, Math.min(max, val));
@@ -207,8 +211,8 @@ export function buildSvgGlyphNode(
     const s = (4 * item.scale * pxPerSp) / pathMap.unitsPerEm;
     attrs.transform =
       item.rotateDeg !== undefined
-        ? `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) rotate(${item.rotateDeg}) scale(${fmtSvgNumber(s)})`
-        : `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgNumber(s)})`;
+        ? `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) rotate(${item.rotateDeg}) scale(${fmtSvgScale(s)})`
+        : `translate(${fmtSvgNumber(gx)},${fmtSvgNumber(gy)}) scale(${fmtSvgScale(s)})`;
     attrs.d = typeof dRaw === 'string' ? dRaw : '';
   } else {
     if (item.rotateDeg !== undefined) {

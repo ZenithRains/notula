@@ -242,6 +242,7 @@ function resolveCrossVoiceAccidentals(
       if (h.parentheses) staticObstacles.push(h.parentheses[0].bbox, h.parentheses[1].bbox);
     }
     for (const ll of col.ledgerLines) staticObstacles.push(getItemBBox(ll));
+    if (col.unBeamedFlag) staticObstacles.push(col.unBeamedFlag.bbox);
   }
 
   const v1Units = groupAccidentalUnits(v1.accidentals);
@@ -347,17 +348,22 @@ function resolveCrossVoiceDots(
   // POLY-05: Avoid identical dot Y across voices (push v1 dot up, v2 dot down)
   if (v1Dots.length > 0 && v2Dots.length > 0) {
     const takenSteps = new Set<number>(v1Dots.map((d) => Math.round(d.y * 2)));
+    const resolvedStepFor = new Map<number, number>();
     const newV2Dots: GlyphBox[] = [];
-    for (let i = 0; i < v2Dots.length; i++) {
-      let d = v2Dots[i]!;
-      let step = Math.round(d.y * 2);
-      if (takenSteps.has(step)) {
-        const cand = step % 2 === 0 ? step - 1 : step - 2;
-        d = shiftItemY(d, cand * 0.5 - d.y);
-        step = cand;
+    for (const dot of v2Dots) {
+      const origStep = Math.round(dot.y * 2);
+      let targetStep = resolvedStepFor.get(origStep);
+      if (targetStep === undefined) {
+        targetStep = origStep;
+        if (takenSteps.has(targetStep)) {
+          let cand = targetStep % 2 === 0 ? targetStep - 1 : targetStep - 2;
+          while (takenSteps.has(cand)) cand -= 2;
+          targetStep = cand;
+        }
+        takenSteps.add(targetStep);
+        resolvedStepFor.set(origStep, targetStep);
       }
-      takenSteps.add(step);
-      newV2Dots.push(d);
+      newV2Dots.push(targetStep === origStep ? dot : shiftItemY(dot, targetStep * 0.5 - dot.y));
     }
     v2Dots = newV2Dots;
   }
@@ -595,10 +601,13 @@ export function resolveVoicePairCollision(
         unisonMergedIntoV1: true,
       });
     } else {
-      v2 = shiftColumnLocalX(
-        v2,
-        headsXRange(v1.heads).maxX - headsXRange(v2.heads).minX + 0.1
-      );
+      let right = headsXRange(v1.heads).maxX;
+      const flag = v1.unBeamedFlag?.bbox;
+      const head = v2.heads[0]!.glyph.bbox;
+      if (flag && flag.minY < head.maxY + 0.05 && flag.maxY > head.minY - 0.05) {
+        right = Math.max(right, flag.maxX);
+      }
+      v2 = shiftColumnLocalX(v2, right - head.minX + 0.1);
     }
   } else if (v1MinStep - v2MaxStep === 1) {
     // Standard 2nd collision: align v1 & v2 stems collinearly if available

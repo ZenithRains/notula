@@ -1041,7 +1041,7 @@ function scanRepeatOverlap(
     const m = measures[i]!;
     if (m.openingBarline === '|:') hadClose = false;
     if (m.barline === ':|') {
-      if (hadClose) markNested('Overlapping repeats unsupported');
+      if (hadClose && !validEnd2.has(i)) markNested('Overlapping repeats unsupported');
       hadClose = true;
     } else if (m.barline === '|:') {
       hadClose = false;
@@ -1071,7 +1071,8 @@ function resolveScoreRepeats(
     warnD(diagnostics, code, msg, sp);
     return null;
   };
-  const isCloseBar = (b: BarlineKind) => b === '||' || b === '|.' || b === ':|:';
+  const isCloseBar = (b: BarlineKind, idx: number) =>
+    b === '||' || b === '|.' || b === ':|:' || (b === ':|' && refMeasures[idx + 1]?.openingBarline === '|:');
 
   let hasInvalidRepeats = staffInvalidRepeat;
   let nestedWarned = staffInvalidRepeat;
@@ -1105,7 +1106,8 @@ function resolveScoreRepeats(
       for (let k = rStart; k <= e2; k++) {
         const mk = refMeasures[k]!;
         if (k > rStart && mk.openingBarline === '|:') return warnV('IR_VOLTA_NESTED_IN_ENDING', 'Nested "|:" in volta', sp1);
-        if ((k < e2 && k !== e1 && isRepeatBarline(mk.barline)) || (k === e2 && (mk.barline === ':|' || mk.barline === '|:'))) {
+        if ((k < e2 && k !== e1 && isRepeatBarline(mk.barline)) ||
+            (k === e2 && isRepeatBarline(mk.barline) && !isCloseBar(mk.barline, k))) {
           return warnV('IR_VOLTA_NESTED_IN_ENDING', 'Unexpected repeat bar in volta', k < e1 ? sp1 : sp2);
         }
       }
@@ -1141,7 +1143,7 @@ function resolveScoreRepeats(
     };
 
     const findClose = (from: number, toEx: number): number => {
-      for (let i = from; i < Math.min(toEx, topLimit); i++) if (isCloseBar(refMeasures[i]!.barline)) return i;
+      for (let i = from; i < Math.min(toEx, topLimit); i++) if (isCloseBar(refMeasures[i]!.barline, i)) return i;
       return -1;
     };
     const close2 = (p: { s1: number; s2: number; sp1: Span; sp2: Span }, endIdx: number, closed: boolean): void => {
@@ -3311,7 +3313,7 @@ export function analyze(ast: AstDocument): ScoreIR {
       }
       return padded;
     });
-    for (let mIdx = 0; mIdx < maxMeasures; mIdx++) {
+    for (let mIdx = maxMeasures - 1; mIdx >= 0; mIdx--) {
       let chosenBar = { barline: '|' as BarlineKind, explicit: false };
       let anyBreak = false;
       let sharedOpening: '|:' | undefined;
@@ -3320,6 +3322,11 @@ export function analyze(ast: AstDocument): ScoreIR {
         chosenBar = pickStrongerBarline(chosenBar, { barline: m.barline, explicit: m.explicitBarline });
         if (m.breakAfter) anyBreak = true;
         if (m.openingBarline) sharedOpening = m.openingBarline;
+      }
+      // The synchronized next measure already carries the repeat opening at this boundary.
+      if (mIdx + 1 < maxMeasures && syncedMeasuresByStaff[0]![mIdx + 1]!.openingBarline === '|:') {
+        if (chosenBar.barline === '|:') chosenBar.barline = '|';
+        else if (chosenBar.barline === ':|:') chosenBar.barline = ':|';
       }
       for (let sIdx = 0; sIdx < syncedMeasuresByStaff.length; sIdx++) {
         const prev = syncedMeasuresByStaff[sIdx]![mIdx]!;
