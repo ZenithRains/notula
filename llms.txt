@@ -1,0 +1,133 @@
+# Notula
+
+> Notula renders short scores and standalone music symbols to SVG for the web and Markdown.
+
+Pass score source to `compile(source)` and require empty `result.diagnostics`. For inline staves pass `{ mode: 'compact', sizeUnit: 'em' }`. Use `String.raw` in JavaScript to preserve backslashes. `%` starts a line comment.
+
+## Pitch and duration
+
+- Write lowercase `c d e f g a b`. Spell every sharp `is` or flat `es` explicitly regardless of `\key`, as in `fis`, `ees`, `bes`. Double accidentals use `isis` and `eses`. Bare letters are naturals. Before the duration, append `!` to force an accidental (`fis'!4`) or `?` for a courtesy accidental.
+- Absolute `c'` is middle C (C4). Bass C is `c` (C3) or `c,` (C2). Each apostrophe raises an octave and each comma lowers one. Keep marks attached and use one kind per pitch.
+- `\relative c' { c4 e g c }` initializes the reference at C4. Each note chooses the diatonically nearest octave to the preceding pitch, then applies its octave marks as shifts. Chord tones resolve in input order. The first tone anchors the following event.
+- Durations are `1 2 4 8 16 32` with up to two dots. Notes, chords, rests (`r`) and spacers (`s`) inherit the preceding duration including dots in each voice. The score starts with quarter-note inheritance. Set the duration explicitly at voice entries and after tuplets when it changes.
+- Write distinct chord pitches with one duration after `>` (`<c' e' g'>4`). Tie `c'4~ c'4` or tie only C with `<c'~ e' g'>4 <c' f' a'>4`. Match pitch spelling and octave on the next event of that voice. Slur `c'8( d' e' f')` or beam `c'8[ d' e' f']`. Close both kinds of spans without nesting. Beam at least two eighths or shorter within a bar.
+
+## Meter and structure
+
+- At bar boundaries set `\clef` to `treble`, `bass`, `alto` or `tenor`. Treble and bass take optional `_8` or `^8` suffixes. Use `\key bes \major` or `\key g \minor` with no octave marks and at most seven sharps or flats. Defaults are treble, C major and 4/4.
+- Use `\time N/D` with numerator 1 through 64 and denominator `1 2 4 8 16 32 64`. `\time C` is 4/4 and `\time C|` is 2/2. Keep the cut-time bar attached to C. A pickup such as `\partial 8` goes after the opening meter and before music or polyphony. Use only one per staff, shorter than a full bar. Write `\measureRest` without a duration at the start of an empty full bar, outside a pickup, free meter or a tuplet.
+- Barlines are `|`, `||`, `|.`, `|:`, `:|` and `:|:`. Quoted `\bar "||"` also works. Fill measured bars exactly, using the pickup length when declared. `|:` can precede a repeat's first note. Between `\cadenzaOn` and `\cadenzaOff`, bars have free length. Close the free bar before turning measured time back on. `\break` starts a display system.
+- `\tuplet N/D { ... }` scales durations by D/N. Use a nonempty body, N from 2 to 1024 and D from 1 to 1024. Avoid nested tuplets or polyphony inside tuplets. `\tempo "Label" 4=96` uses an optional quoted label, a beat with at most one dot, and integer BPM 1 through 999. Place tempo on the top staff outside polyphony, tuplets and grace blocks.
+- In 4/4 write `|: c'1 | \volta 1 d'1 :| \volta 2 e'1 |.`. Start endings on the top staff outside polyphony and tuplets. Use bare integers, one or more common bars, and one or more full bars per ending. `\volta 0` can close ending 2 at the next bar start. Avoid nested repeats, signature changes in ending 1, and ties, slurs or hairpins crossing between endings.
+
+## Staves and voices
+
+Use `\grandStaff { \staff { ... } \staff { ... } }` with upper staff first. Put headers inside each staff before `<< { ... } \\ { ... } >>` (two backslashes). Each of the two voices must fill the bar independently. Align bar counts, meters and pickups across staves. Fill silent voice segments with timed `s` spacers. Only in a two-staff grand staff, `\staffUp` and `\staffDown` route subsequent notes or chords to the upper or lower staff until switched again. Rhythm stays in the source voice. Beams can cross the switch.
+
+## Markings
+
+- Prefix a note or chord tone with `\parenthesize`. Color a span with `\hl primary { ... }` or tag a note, chord or chord tone with `@primary`. Other roles include `leading`, `passing`, `secondary`, `pivot` and `muted`.
+- Use one postfix `\ch "Cmaj7/E"` or `^\ch "Cmaj7/E"` above a note or chord. Root and optional slash bass use uppercase A through G with optional accidentals like `#` or `b`. Use no internal spaces. `_"V^6_5/V"` gives a Roman numeral below and `^"Theme"` gives a label above.
+- `\deg "3"`, `^\deg "#4"` and `_\deg "b6"` label degrees 1 through 7 with optional `#`, `b` or `n`. Default placement is above. On a note or chord, start `\bracket "Label"` with optional `^` or `_`. Match it with exactly one bare `\bracketEnd` on a pitched event in the same voice, without prefix or argument. Keep one active bracket per voice. Labels must have 1 to 24 characters after trimming, with no control characters.
+- Add `\trill`, `\prall`, `\mordent` or `\turn` after a pitched event. `-.`, `->`, `--`, `-^` and `\fermata` give staccato, accent, tenuto, marcato and fermata. Fingering uses `^1` or `_1` (0 through 5). `\breathe` and `\caesura` follow a note, chord or visible rest.
+- Dynamics are `\ppp \pp \p \mp \mf \f \ff \fff \sfz \fp`. Start a crescendo with `\<` or a diminuendo with `\>`. End it on a later event with `\!` or a compatible steady dynamic on the same side, before any repeat boundary. Avoid overlapping hairpins or `\fp` inside one.
+- Put `\ottava 1` or `\ottava -1` before the affected notes and reset with `\ottava 0`. Keep these directives outside `<< >>` and grace blocks. Use a pitched-event postfix `\tremolo 8`, `16` or `32` with a subdivision finer than its written duration. Roll a chord of at least two pitches with `\arpeggio`, `\arpeggioUp` or `\arpeggioDown`.
+- Attach `\sustainOn` and `\sustainOff` to notes, chords, rests or spacers at different onsets. Use `\grace { d'16 } c'4` or `\acciaccatura { d'16[ e'] } c'4`. Grace groups use notes or chords, optional beams and separate duration inheritance. Follow with a pitched host. Count only the host toward the measure.
+
+## Markdown and Obsidian
+
+Use the Micro-Inline code span `notula:F#m7` or pass `F#m7` to `compileMicro`. Unknown expressions may render as text. Compact-Inline uses a score code span such as `notula-compact:\clef alto \time 2/4 c'4 d' |.`.
+
+Use a `notula` fence for display. In Obsidian the first nonblank line can start with `% notula:` and space-separated `key=value` options. Set `zoom` and `speed` from 0.5 to 2, `view=wrap` or `view=panorama`, `sound=builtin` or `sound=smplr`, `audio=on` or `audio=off`, and optionally `theme=inherit`. Built-in audio is offline. Sampled piano fetches samples on playback.
+
+## High-frequency LilyPond hallucination blacklist
+
+| Avoid | Notula syntax |
+| --- | --- |
+| `\version`, `\score`, `\header`, `\override` | Write the score body directly. Pass render options to the API. |
+| `\new Staff`, `\new PianoStaff`, `\new Voice` | `\staff { ... }`, `\grandStaff { ... }`, `<< { ... } \\ { ... } >>` |
+| `\change Staff = ...`, `\stemUp`, `\stemDown` | `\staffUp` / `\staffDown` for staff routing. `\voiceOne` / `\voiceTwo` / `\oneVoice` for stem direction. |
+| `\markup`, `\times`, `\ottava #1` | `^"Label"` / `_"Label"`, `\tuplet N/D { ... }`, `\ottava 1` |
+| `\ch "Dm(add9)"`, `_\ch "Dm9"` | Use `c'4\ch "Dmadd9"` above. Parenthesized alterations such as `"D7(b9)"` are valid. |
+| Chord symbols on `r` or `s`. Chord symbols or pedal on barlines or headers. | Attach `\ch` to a note or chord. Attach pedal to a timed event. A spacer may carry pedal, steady dynamics or hairpins. |
+| `\volta 1 { ... }`, an ordinary barline after headers, or a barline after an underfilled spacer | Use bare volta markers, reserve opening bars for repeats, and count spacers toward the bar. |
+
+## Golden templates
+
+### 1. Single-staff melody and Micro-Inline
+
+```notula
+\clef treble \key g \major \time 3/4 \tempo "Andante" 4=96
+\relative c'' { g4\p a8[( b c d]) | fis,4~ fis8[ g a b] | g2.\fermata |. }
+```
+
+`notula:F#` `notula:Bb` `notula:F#m7` `notula:Bbmaj7/D`
+`notula:\note 4.` `notula:\clef alto` `notula:\time 6/8`
+`notula:\rn "V^6_5/V"` `notula:\deg "#4"` `notula:\mf`
+`notula:\fermata` `notula:\trill` `notula:\breathe` `notula:\caesura`
+
+### 2. SATB suspension chorale
+
+The chord combines soprano and alto over alto spacers. Soprano C ties into the dominant and resolves to B.
+
+```notula
+\grandStaff {
+  \staff { \clef treble \key c \major \time 4/4
+    << { c''2 <g' c''~>2 | <g' c''>4 <g' b'>4 g'2 |. }
+    \\ { g'2 s2 | s2 e'2 |. } >>
+  }
+  \staff { \clef bass \key c \major \time 4/4
+    << { e2 e2 | d2 c2 |. }
+    \\ { c2_"I" c2 | g,2_"V" c2_"I" |. } >>
+  }
+}
+```
+
+### 3. Cross-staff piano with pedal
+
+```notula
+\grandStaff {
+  \staff { \clef treble \time 2/4 e''4 s4 |. }
+  \staff { \clef bass \time 2/4
+    c8\sustainOn[ g \staffUp c' \staffDown e]\sustainOff |.
+  }
+}
+```
+
+### 4. Jazz chords and scale degrees
+
+```notula
+\clef treble \key c \major \time 4/4
+e'4\ch "Cmaj7/E"^\deg "3" g'4
+fis'4^\ch "D7(b9)"^\deg "#4"_\bracket "Secondary dominant" a'4 |
+b'4\ch "G13"\deg "7" g'4\bracketEnd e'2\ch "Cmaj9" |.
+```
+
+### 5. Free-meter cadenza
+
+```notula
+\clef treble \key a \minor \cadenzaOn
+\acciaccatura { e'32[ f' gis'] } a'4\p\<
+\tuplet 5/4 { b'16[ c'' d'' e'' f''] } e''4\trill |
+\ottava 1 a'''8[ gis''' f''' e'''] d'''4\tremolo 32\f \ottava 0 |
+b'8[ gis'] <a c' e' a'>2\arpeggio\pp\sustainOn r4\sustainOff |.
+```
+
+### 6. Complete Obsidian Markdown
+
+````markdown
+The dominant is `notula:\rn "V^7"` and resolves to `notula:Cmaj7`.
+
+```notula
+% notula: zoom=1.25 view=panorama speed=0.75 sound=builtin audio=on theme=inherit
+\clef treble \key c \major \time 2/4
+g'4\ch "G7" b'4 | c''2\ch "Cmaj7" |.
+```
+
+Scale degrees in context: `notula-compact:\clef alto \time 2/4 c'4\deg "1" d'\deg "2" |.`.
+````
+
+## References
+
+- [Syntax](docs/SYNTAX.md)
+- [Integrations](docs/INTEGRATIONS.md)

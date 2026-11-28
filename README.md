@@ -12,7 +12,7 @@
 
 Notula renders short music examples to SVG for the web and Markdown.
 
-[Local Playground](#local-playground) · [Syntax](docs/SYNTAX.md) · [Integrations](docs/INTEGRATIONS.md) · [中文](README.zh-CN.md)
+[Local Playground](#local-playground) · [Syntax](docs/SYNTAX.md) · [Integrations](docs/INTEGRATIONS.md) · [llms.txt](llms.txt) · [中文](README.zh-CN.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">

@@ -12,7 +12,7 @@
 
 Notula 将短小的乐谱片段渲染为 SVG，可嵌入网页和 Markdown。
 
-[本地 Playground](#local-playground) · [语法](docs/SYNTAX.md) · [集成](docs/INTEGRATIONS.md) · [English](README.md)
+[本地 Playground](#local-playground) · [语法](docs/SYNTAX.md) · [集成](docs/INTEGRATIONS.md) · [llms.txt](llms.txt) · [English](README.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
