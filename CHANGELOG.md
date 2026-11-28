@@ -4,6 +4,17 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-28
+
+### Added
+
+- Obsidian plugin image export menu (`Copy PNG`, `Save PNG (2x)`, `Save SVG`) in the hover toolbar, exporting the active `Wrap`/`Pano` score with padding, zero chrome, print-light white/ink defaults (plus theme/transparent options), playback highlight stripping, ultra-wide canvas downscaling safeguards, and mobile Vault attachment fallback.
+
+### Fixed
+
+- Unbeamed tuplet brackets now probe real stem positions, reserve numeral half-height and hook-tip clearances, and avoid collisions with member stems, hooks, and neighbor accidentals across ascending, descending, and two-voice passages.
+- Mitigated Obsidian Live Preview edit-button overlap with Notula's `</>` toggle and hardened export cleanup on block unload.
+
 ## [0.6.0] - 2026-11-28
 
 ### Added
