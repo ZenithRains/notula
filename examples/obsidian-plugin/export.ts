@@ -74,10 +74,10 @@ function themeColors(stage: HTMLElement, theme: ExportTheme): ExportColors {
     if (!background && isVisibleColor(bg)) background = bg;
     if (foreground && background) break;
     const inkVar = style.getPropertyValue('--text-normal').trim();
-    if (!themeForeground && isVisibleColor(inkVar) && view?.CSS.supports('color', inkVar)) themeForeground = inkVar;
+    if (!themeForeground && isVisibleColor(inkVar) && view?.CSS?.supports?.('color', inkVar)) themeForeground = inkVar;
     for (const name of ['--background-primary-alt', '--background-primary']) {
       const paperVar = style.getPropertyValue(name).trim();
-      if (!themeBackground && isVisibleColor(paperVar) && view?.CSS.supports('color', paperVar)) themeBackground = paperVar;
+      if (!themeBackground && isVisibleColor(paperVar) && view?.CSS?.supports?.('color', paperVar)) themeBackground = paperVar;
     }
   }
   return { foreground: foreground ?? themeForeground ?? INK, background: background ?? themeBackground ?? WHITE };
@@ -274,7 +274,7 @@ export async function rasterizeSvgToPng(
     });
     if (signal?.aborted) return null;
     if (!blob?.size) throw new Error('Empty image');
-    if (plan.downsampled) notice('Wide score downsampled to ' + plan.scale + '× for PNG export');
+    if (plan.downsampled) notice('Wide score downsampled to ' + plan.scale + '× for PNG export.');
     return blob;
   } catch {
     if (!signal?.aborted) notice(PNG_FAILURE);
@@ -308,7 +308,7 @@ export async function copyPng(
   void data.catch(() => {});
   try {
     await clipboard.write([new ClipboardItemCtor({ 'image/png': ready ?? data })]);
-    if (await png && !signal?.aborted) notice('Copied PNG to clipboard');
+    if (await png && !signal?.aborted) notice('Copied PNG to clipboard.');
   } catch {
     if (await png && !signal?.aborted) notice(COPY_FAILURE);
   }
@@ -317,7 +317,6 @@ export async function copyPng(
 interface AttachmentApp {
   fileManager?: { getAvailablePathForAttachment?(filename: string, sourcePath?: string): Promise<string> };
   vault?: {
-    config?: { attachmentFolderPath?: string };
     getAbstractFileByPath?(path: string): unknown;
     createFolder?(path: string): Promise<unknown>;
     createBinary?(path: string, data: ArrayBuffer): Promise<unknown>;
@@ -341,16 +340,7 @@ function normalizeVaultFolder(path: string): string | undefined {
 
 function legacyAttachmentPath(vault: AttachmentVault, pending: Set<string>, filename: string, sourcePath: string): string {
   const noteFolder = normalizeVaultFolder(sourcePath.split(/[\\/]/).slice(0, -1).join('/')) ?? '';
-  const configured = vault.config?.attachmentFolderPath;
-  let folder = noteFolder;
-  if (configured && configured !== '.') {
-    const relative = /^\.[\\/]/.test(configured);
-    const normalized = normalizeVaultFolder(configured);
-    if (normalized !== undefined) {
-      folder = relative ? [noteFolder, normalized].filter(Boolean).join('/') : normalized;
-    }
-  }
-  const prefix = (folder ? folder + '/' : '') + filename.slice(0, -4);
+  const prefix = (noteFolder ? noteFolder + '/' : '') + filename.slice(0, -4);
   const extension = filename.slice(-4);
   let stamp: number | undefined;
   for (let n = 0; ; n++) {
@@ -376,11 +366,29 @@ async function ensureAttachmentFolder(vault: AttachmentVault, path: string, sign
   }
 }
 
-function downloadFile(doc: Document, blob: Blob, filename: string): boolean {
+type RegisterDownloadCleanup = (cleanup: () => void) => () => void;
+
+function downloadFile(doc: Document, blob: Blob, filename: string, registerCleanup?: RegisterDownloadCleanup): boolean {
   const link = doc.createElement('a');
   if (!doc.body || !('download' in link) || typeof link.click !== 'function') return false;
-  const urls = doc.defaultView?.URL ?? URL;
+  const view = doc.defaultView;
+  const urls = view?.URL ?? URL;
+  const setTimer = view?.setTimeout?.bind(view) ?? globalThis.setTimeout;
+  const clearTimer = view?.clearTimeout?.bind(view) ?? globalThis.clearTimeout;
   let url: string | undefined;
+  let timer: ReturnType<typeof setTimer> | undefined;
+  let unregister: (() => void) | undefined;
+  const cleanup = () => {
+    if (timer !== undefined) {
+      clearTimer(timer);
+      timer = undefined;
+    }
+    unregister?.();
+    if (url !== undefined) {
+      urls.revokeObjectURL(url);
+      url = undefined;
+    }
+  };
   try {
     url = urls.createObjectURL(blob);
     link.href = url;
@@ -388,11 +396,11 @@ function downloadFile(doc: Document, blob: Blob, filename: string): boolean {
     link.hidden = true;
     doc.body.appendChild(link);
     link.click();
-    const downloadUrl = url;
-    setTimeout(() => urls.revokeObjectURL(downloadUrl), 10_000);
+    timer = setTimer(cleanup, 10_000);
+    unregister = registerCleanup?.(cleanup);
     return true;
   } catch {
-    if (url) urls.revokeObjectURL(url);
+    cleanup();
     return false;
   } finally {
     link.remove();
@@ -402,6 +410,7 @@ function downloadFile(doc: Document, blob: Blob, filename: string): boolean {
 export async function saveExportFile(
   doc: Document, data: Blob | string, sourcePath: string | undefined,
   isMobile: boolean, app: AttachmentApp | undefined, notice: Notify, signal?: AbortSignal,
+  registerCleanup?: RegisterDownloadCleanup,
 ): Promise<void> {
   if (signal?.aborted) return;
   const format = typeof data === 'string' ? 'svg' : 'png';
@@ -412,9 +421,9 @@ export async function saveExportFile(
   try {
     if (!isMobile && downloadFile(doc,
       typeof data === 'string' ? new Blob([data], { type: 'image/svg+xml;charset=utf-8' }) : data,
-      filename,
+      filename, registerCleanup,
     )) {
-      if (!signal?.aborted) notice('Downloaded ' + filename);
+      if (!signal?.aborted) notice('Downloaded ' + filename + '.');
       return;
     }
     if (!vault || (typeof data === 'string' ? !vault.create : !vault.createBinary)) {
@@ -438,9 +447,9 @@ export async function saveExportFile(
     if (signal?.aborted) return;
     if (typeof content === 'string') await vault.create!(path, content);
     else await vault.createBinary!(path, content);
-    if (!signal?.aborted) notice('Saved ' + path);
+    if (!signal?.aborted) notice('Saved ' + path + '.');
   } catch {
-    if (!signal?.aborted) notice('Could not save ' + filename);
+    if (!signal?.aborted) notice('Could not save ' + filename + '.');
   } finally {
     releasePath?.();
   }
@@ -564,6 +573,12 @@ export function mountExportControl<T extends { app?: AttachmentApp }>(
   let closeMenu: (() => void) | undefined;
   let disposed = false;
   let activeAbort: AbortController | undefined;
+  const downloadCleanups = new Set<() => void>();
+  const registerDownloadCleanup: RegisterDownloadCleanup = cleanup => {
+    if (disposed) cleanup();
+    else downloadCleanups.add(cleanup);
+    return () => { downloadCleanups.delete(cleanup); };
+  };
   const onClose = () => {
     closeMenu = undefined;
     button.setAttribute('aria-expanded', 'false');
@@ -588,7 +603,7 @@ export function mountExportControl<T extends { app?: AttachmentApp }>(
         return;
       }
       const data = action === 'svg' ? prepared.svg : await makePng();
-      if (data) await saveExportFile(doc, data, sourcePath, isMobile, plugin.app, notify, signal);
+      if (data) await saveExportFile(doc, data, sourcePath, isMobile, plugin.app, notify, signal, registerDownloadCleanup);
     } catch {
       notify('Could not export the score image.');
     } finally {
@@ -623,6 +638,7 @@ export function mountExportControl<T extends { app?: AttachmentApp }>(
   registerCleanup(() => {
     disposed = true;
     activeAbort?.abort();
+    for (const cleanup of downloadCleanups) cleanup();
     closeMenu?.();
     button.removeEventListener('click', toggle);
     button.remove();

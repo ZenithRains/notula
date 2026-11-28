@@ -2,10 +2,10 @@ import { isSafeCssColor } from '../core/color.js';
 import { clampFinite } from '../core/number.js';
 import { pushMapArray } from '../shared.js';
 import { renderToHast, renderToString, renderToSvgTree, type RenderOptions } from '../render.js';
-import { sanitizeFinite, sanitizeXmlChars, type HastNode } from '../svg/emitter.js';
+import { sanitizeFinite, sanitizeXmlChars, type HastElementNode, type HastNode } from '../svg/emitter.js';
 import { mountSvgNode } from '../svg/dom.js';
 import { compileMicroHast, renderMicroToString } from '../micro/micro.js';
-import { isNotulaInlineCode, isRenderedNotula } from './markdown-dom.js';
+import { parseNotulaInline, isRenderedNotula } from './markdown-dom.js';
 import { observeResize } from './resize.js';
 
 export type { HastNode };
@@ -33,6 +33,14 @@ function renderBudget(options: MarkdownNotulaOptions) {
 
 function resolveEmbedColor(color?: string): string {
   return isSafeCssColor(color) ? color : 'currentColor';
+}
+
+function embedEmPerSp(options: NotulaPluginOptions): number {
+  return sanitizeFinite(options.emPerSp, 0.25, 0.05, 2);
+}
+
+function compactInlineOptions(emPerSp: number): RenderOptions {
+  return { mode: 'compact', sizeUnit: 'em', emPerSp };
 }
 
 interface ParsedFenceConfig {
@@ -75,7 +83,6 @@ function buildRenderOptions(
 ): RenderOptions {
   const defaultPxPerSp = sanitizeFinite(pluginOpts.defaultPxPerSp, 12, 4, 64);
   const defaultMaxWidth = clampFinite(pluginOpts.maxWidthSp, 12, 500);
-  const emPerSp = sanitizeFinite(pluginOpts.emPerSp, 0.25, 0.05, 2);
   return {
     mode: fenceCfg.mode ?? 'display',
     pxPerSp: sanitizeFinite(fenceCfg.pxPerSp, defaultPxPerSp, 4, 64),
@@ -85,7 +92,7 @@ function buildRenderOptions(
         : defaultMaxWidth,
     standalone: fenceCfg.standalone ?? pluginOpts.standalone ?? true,
     sizeUnit: fenceCfg.mode === 'compact' ? 'em' : 'px',
-    emPerSp,
+    emPerSp: embedEmPerSp(pluginOpts),
     palette: pluginOpts.palette,
     color: resolveEmbedColor(pluginOpts.color),
   };
@@ -149,7 +156,7 @@ export function notulaMarkdownItPlugin<
     }
   };
   const standalone = pluginOpts.standalone ?? true;
-  const emPerSp = sanitizeFinite(pluginOpts.emPerSp, 0.25, 0.05, 2);
+  const compact = compactInlineOptions(embedEmPerSp(pluginOpts));
   const color = resolveEmbedColor(pluginOpts.color);
 
   md.renderer.rules.fence = (tokens, idx, ...rest) => {
@@ -183,25 +190,18 @@ export function notulaMarkdownItPlugin<
     const tok = tokens[idx];
     const remaining = getBudget(tokens);
     if (tok && remaining.inline > 0) {
-      const raw = tok.content;
-      if (raw.startsWith('notula:')) {
+      const inline = parseNotulaInline(tok.content);
+      if (inline) {
         remaining.inline--;
-        const expr = raw.slice('notula:'.length).trim();
-        const svg = renderMicroToString(expr, { standalone, palette: pluginOpts.palette, color });
-        return `<span class="notula-inline notula-micro-wrap">${svg}</span>`;
-      }
-      if (raw.startsWith('notula-compact:')) {
-        remaining.inline--;
-        const dsl = raw.slice('notula-compact:'.length).trim();
-        const svg = renderToString(dsl, {
-          mode: 'compact',
-          sizeUnit: 'em',
-          emPerSp,
+        const { mode, source } = inline;
+        const svg = renderToString(source, {
+          ...compact,
+          mode,
           standalone,
           palette: pluginOpts.palette,
           color,
         });
-        return `<span class="notula-inline notula-compact-wrap">${svg}</span>`;
+        return `<span class="notula-inline notula-${mode}-wrap">${svg}</span>`;
       }
     }
     return defaultCodeInline
@@ -226,12 +226,17 @@ function getTextContent(root: HastNode): string {
   return parts.join('');
 }
 
+const wrapHast = (tagName: string, className: string[], svg: HastElementNode): HastNode => ({
+  type: 'element', tagName, properties: { className }, children: [svg],
+});
+
 function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): HastNode {
   if (!root.children) return root;
   const budget = renderBudget(pluginOpts);
   const standalone = pluginOpts.standalone ?? true;
-  const emPerSp = sanitizeFinite(pluginOpts.emPerSp, 0.25, 0.05, 2);
+  const compact = compactInlineOptions(embedEmPerSp(pluginOpts));
   const color = resolveEmbedColor(pluginOpts.color);
+  const wrapMicro = (svg: HastElementNode) => wrapHast('span', ['notula-inline', 'notula-micro-wrap'], svg);
 
   interface Frame {
     readonly source: HastNode;
@@ -277,21 +282,11 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
             palette: pluginOpts.palette,
             color,
           });
-          top.outChildren.push({
-            type: 'element',
-            tagName: 'span',
-            properties: { className: ['notula-inline', 'notula-micro-wrap'] },
-            children: [svgHast],
-          });
+          top.outChildren.push(wrapMicro(svgHast));
           continue;
         }
         const svgHast = renderToHast(text, buildRenderOptions(cfg, pluginOpts));
-        top.outChildren.push({
-          type: 'element',
-          tagName: 'div',
-          properties: { className: ['notula-block'] },
-          children: [svgHast],
-        });
+        top.outChildren.push(wrapHast('div', ['notula-block'], svgHast));
         continue;
       }
     }
@@ -301,38 +296,18 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
         top.outChildren.push(child);
         continue;
       }
-      const text = getTextContent(child);
-      if (text.startsWith('notula:')) {
+      const inline = parseNotulaInline(getTextContent(child));
+      if (inline) {
         budget.inline--;
-        const svgHast = compileMicroHast(text.slice('notula:'.length).trim(), {
+        const { mode, source } = inline;
+        const svgHast = renderToHast(source, {
+          ...compact,
+          mode,
           standalone,
           palette: pluginOpts.palette,
           color,
         });
-        top.outChildren.push({
-          type: 'element',
-          tagName: 'span',
-          properties: { className: ['notula-inline', 'notula-micro-wrap'] },
-          children: [svgHast],
-        });
-        continue;
-      }
-      if (text.startsWith('notula-compact:')) {
-        budget.inline--;
-        const svgHast = renderToHast(text.slice('notula-compact:'.length).trim(), {
-          mode: 'compact',
-          sizeUnit: 'em',
-          emPerSp,
-          standalone,
-          palette: pluginOpts.palette,
-          color,
-        });
-        top.outChildren.push({
-          type: 'element',
-          tagName: 'span',
-          properties: { className: ['notula-inline', 'notula-compact-wrap'] },
-          children: [svgHast],
-        });
+        top.outChildren.push(wrapHast('span', ['notula-inline', `notula-${mode}-wrap`], svgHast));
         continue;
       }
     }
@@ -374,7 +349,7 @@ export function renderNotulaInElement(
   const doc = root.ownerDocument ?? document;
   const pxPerSp = sanitizeFinite(options.defaultPxPerSp, 12, 4, 64);
   const maxWidthSp = clampFinite(options.maxWidthSp, 12, 500);
-  const emPerSp = sanitizeFinite(options.emPerSp, 0.25, 0.05, 2);
+  const compact = compactInlineOptions(embedEmPerSp(options));
   const ink = {
     standalone: options.standalone ?? true,
     palette: options.palette,
@@ -417,14 +392,12 @@ export function renderNotulaInElement(
   const inlineCodes = Array.from(root.querySelectorAll('code'));
   for (const codeEl of inlineCodes) {
     if (!(budget.inline > 0)) break;
-    const raw = codeEl.textContent ?? '';
-    if (!isNotulaInlineCode(codeEl, raw)) continue;
+    const inline = parseNotulaInline(codeEl.textContent ?? '', codeEl);
+    if (!inline) continue;
     budget.inline--;
     const span = doc.createElement('span');
     span.className = 'notula-inline';
-    const micro = raw.startsWith('notula:');
-    mount(span, raw.slice(micro ? 'notula:'.length : 'notula-compact:'.length).trim(),
-      micro ? { mode: 'micro' } : { mode: 'compact', sizeUnit: 'em', emPerSp });
+    mount(span, inline.source, { ...compact, mode: inline.mode });
     codeEl.replaceWith(span);
   }
 

@@ -61,12 +61,20 @@ Notula renders short music examples to SVG for the web and Markdown.
 
 ## Quick start
 
+Once Notula is published to npm, install it in your project.
+
+```sh
+npm install notula
+```
+
+For a checkout, see the [local tarball installation steps](docs/INTEGRATIONS.md).
+
 ```ts
 import { renderToString } from 'notula';
 import { playScore } from 'notula/audio';
 
 const source = String.raw`\clef treble \time 3/4 c'4 e' g' | c''2. |.`;
-const svg = renderToString(source, { standalone: true });
+const svg = renderToString(source);
 
 // Call from a click or other user gesture in the browser.
 playScore(source, { bpm: 96 });
@@ -84,11 +92,11 @@ npm ci && npm run dev
 
 The Playground defaults to **Grand Piano (smplr)**. Rendering and editing scores make zero sample requests. Pressing **Play** fetches public-domain Steinway samples from `smpldsnds.github.io` when needed. If loading fails or reaches the 2.5-second timeout, playback switches automatically to the built-in synth and shows **Offline fallback**. Select **Built-in Piano (Offline)** in the sound menu for immediate local playback.
 
-Before the npm release, run `npm run build:lib` followed by `npm pack` and install the resulting tarball in your app. With Node.js 22.18 or later, run `npm run docs:assets` after the library build to regenerate the logo and previews.
+With Node.js 22.18 or later, run `npm run docs:assets` after `npm run build:lib` to regenerate the logo and previews.
 
 ## Obsidian playback
 
-The Obsidian plugin also defaults to **Grand Piano (smplr)**, with the same Play-only sample downloads and 2.5-second loading timeout. Choose **Built-in Synth (Offline)** in **Default Sound**, select **Synth** in a block toolbar, or add `% notula: sound=builtin` to a block for local playback. The sampler ships with the Playground and the Obsidian plugin. [Plugin guide and network disclosure](examples/obsidian-plugin/README.md#playback-and-network-use)
+The Obsidian plugin defaults to **Grand piano (smplr)**. It fetches samples only on **Play** and falls back to the offline synth if loading fails or reaches the 2.5-second timeout. Choose **Built-in synth (offline)** under **Sound source**, select **Synth** in a block toolbar, or add `% notula: sound=builtin` to a block for local playback. The toolbar’s **Export image** menu offers **Copy PNG**, **Save PNG (2×)**, and **Save SVG**. [Plugin guide and network disclosure](examples/obsidian-plugin/README.md)
 
 ## Dense chords
 

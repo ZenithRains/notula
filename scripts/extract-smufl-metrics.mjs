@@ -211,13 +211,16 @@ function round6(n) {
 }
 
 function generateTsModule(output) {
-  const glyphRows = {};
-  for (const [name, g] of Object.entries(output.glyphs)) {
-    const row = [g.codepoint.slice(2), ...g.bBoxSW, ...g.bBoxNE, g.advanceWidth];
-    if (g.anchors !== null) {
-      row.push(g.anchors);
-    }
-    glyphRows[name] = row;
+  const glyphRows = [];
+  let previousCodepoint = 0;
+  for (const g of Object.values(output.glyphs)) {
+    const codepoint = Number.parseInt(g.codepoint.slice(2), 16);
+    const width = round6(g.bBoxNE[0] - g.bBoxSW[0]);
+    const row = [codepoint - previousCodepoint, ...g.bBoxSW, ...g.bBoxNE];
+    if (g.advanceWidth !== width || g.anchors !== null) row.push(g.advanceWidth === width ? null : g.advanceWidth);
+    if (g.anchors !== null) row.push(g.anchors);
+    glyphRows.push(row);
+    previousCodepoint = codepoint;
   }
   const meta = {
     fontName: output.fontName,
@@ -286,36 +289,41 @@ export interface SmuflMetrics {
 }
 
 type PackedGlyphTuple = readonly [
-  string,
-  number,
-  number,
-  number,
-  number,
-  number,
-  Readonly<Record<string, readonly [number, number]>>?,
+  codepointDelta: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  advanceWidth?: number | null,
+  anchors?: GlyphMetric['anchors'],
 ];
 
-const GLYPH_ROWS: Record<SmuflGlyphName, PackedGlyphTuple> = ${JSON.stringify(glyphRows)};
+const GLYPH_NAMES: readonly SmuflGlyphName[] = ${JSON.stringify(Object.keys(output.glyphs))};
+const GLYPH_ROWS: readonly PackedGlyphTuple[] = ${JSON.stringify(glyphRows)};
 
 const ROUND6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 
+function unpackGlyphs(): SmuflMetrics['glyphs'] {
+  let codepoint = 0;
+  return Object.fromEntries(GLYPH_ROWS.map(([delta, sx, sy, nx, ny, adv, anchors = null], index) => {
+    codepoint += delta;
+    const width = ROUND6(nx - sx);
+    return [GLYPH_NAMES[index]!, {
+      codepoint: 'U+' + codepoint.toString(16).toUpperCase(),
+      unicode: String.fromCodePoint(codepoint),
+      bBoxSW: [sx, sy],
+      bBoxNE: [nx, ny],
+      width,
+      height: ROUND6(ny - sy),
+      advanceWidth: adv ?? width,
+      anchors,
+    } satisfies GlyphMetric];
+  })) as unknown as SmuflMetrics['glyphs'];
+}
+
 export const BRAVURA_METRICS: SmuflMetrics = {
   ${JSON.stringify(meta).slice(1, -1)},
-  glyphs: Object.fromEntries(
-    Object.entries(GLYPH_ROWS).map(([name, [hex, sx, sy, nx, ny, adv, anchors = null]]) => [
-      name,
-      {
-        codepoint: 'U+' + hex,
-        unicode: String.fromCodePoint(Number.parseInt(hex, 16)),
-        bBoxSW: [sx, sy],
-        bBoxNE: [nx, ny],
-        width: ROUND6(nx - sx),
-        height: ROUND6(ny - sy),
-        advanceWidth: adv,
-        anchors,
-      },
-    ])
-  ) as unknown as Record<SmuflGlyphName, GlyphMetric>,
+  glyphs: unpackGlyphs(),
 };
 `;
 }

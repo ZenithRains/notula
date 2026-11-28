@@ -1,8 +1,10 @@
+import { clamp } from '../core/number.js';
 import type { BeamGroupIR, TupletIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { graceItemBBox } from './grace.js';
 import {
   makeGlyphBox,
+  makeLine,
   type BBox,
   type ColumnLayout,
   type GlyphBox,
@@ -222,14 +224,14 @@ export function layoutTuplets(
     const lastInfo = colInfos[colInfos.length - 1]!;
     const probeSpan = lastInfo.probeX - firstInfo.probeX;
     const rawSlope = Math.abs(probeSpan) > 1e-6 ? (lastInfo.outerY - firstInfo.outerY) / probeSpan : 0;
-    const slope = Math.max(-TUPLET_CONSTANTS.maxSlope, Math.min(TUPLET_CONSTANTS.maxSlope, rawSlope));
+    const slope = clamp(rawSlope, -TUPLET_CONSTANTS.maxSlope, TUPLET_CONSTANTS.maxSlope);
 
     const midX = (x0 + x1) / 2;
     const numGap = exactBeamMatch ? TUPLET_CONSTANTS.numToBeamGap : TUPLET_CONSTANTS.numToMemberGap;
     const clearance = exactBeamMatch ? numHalfH + numGap : TUPLET_CONSTANTS.clearance;
     let lineY0 = dir === 1 ? -Infinity : Infinity;
     const clampSample = (minX: number, maxX: number): number =>
-      Math.max(x0, Math.min(x1, dir * slope >= 0 ? minX : maxX));
+      clamp(dir * slope >= 0 ? minX : maxX, x0, x1);
     for (const box of memberBoxes) {
       const colX = (box.minX + box.maxX) / 2;
       // The numeral is flat, so an outward slope at the column cannot count toward its clearance.
@@ -317,49 +319,13 @@ export function layoutTuplets(
       const yAt = (x: number): number => lineY0 + slope * (x - x0);
       const hookDir = -dir * TUPLET_CONSTANTS.hookLength;
 
-      // Left hook & left bracket arm
-      lines.push({
-        kind: 'line',
-        x1: x0,
-        y1: yAt(x0) + hookDir,
-        x2: x0,
-        y2: yAt(x0),
-        thickness: bracketThickness,
-        role: 'tupletBracket',
-      });
-      if (leftGapX > x0 + 0.1) {
-        lines.push({
-          kind: 'line',
-          x1: x0,
-          y1: yAt(x0),
-          x2: leftGapX,
-          y2: yAt(leftGapX),
-          thickness: bracketThickness,
-          role: 'tupletBracket',
-        });
-      }
+      const bracketLine = (ax: number, ay: number, bx: number, by: number): LineShape =>
+        makeLine(ax, ay, bx, by, bracketThickness, 'tupletBracket');
 
-      // Right bracket arm & right hook
-      if (x1 > rightGapX + 0.1) {
-        lines.push({
-          kind: 'line',
-          x1: rightGapX,
-          y1: yAt(rightGapX),
-          x2: x1,
-          y2: yAt(x1),
-          thickness: bracketThickness,
-          role: 'tupletBracket',
-        });
-      }
-      lines.push({
-        kind: 'line',
-        x1: x1,
-        y1: yAt(x1),
-        x2: x1,
-        y2: yAt(x1) + hookDir,
-        thickness: bracketThickness,
-        role: 'tupletBracket',
-      });
+      lines.push(bracketLine(x0, yAt(x0) + hookDir, x0, yAt(x0)));
+      if (leftGapX > x0 + 0.1) lines.push(bracketLine(x0, yAt(x0), leftGapX, yAt(leftGapX)));
+      if (x1 > rightGapX + 0.1) lines.push(bracketLine(rightGapX, yAt(rightGapX), x1, yAt(x1)));
+      lines.push(bracketLine(x1, yAt(x1), x1, yAt(x1) + hookDir));
 
       boxes.push({
         minX: x0,

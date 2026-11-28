@@ -3,11 +3,11 @@ import {
   analyze,
   attachPlaybackHighlight,
   buildPlaybackTimeline,
-  MAX_PLAYBACK_OCCURRENCES,
   midiToFrequency,
   NotulaPlayer,
   parse,
 } from '../src/index.js';
+import { MAX_PLAYBACK_OCCURRENCES } from '../src/audio/timeline.js';
 import type { ScoreIR } from '../src/ir/types.js';
 
 describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
@@ -201,7 +201,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       return node;
     });
 
-    vi.stubGlobal('window', { AudioContext: FakeAudioContext });
+    vi.stubGlobal('AudioContext', FakeAudioContext);
     const player = new NotulaPlayer();
 
     capturedGain = -1;
@@ -482,7 +482,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       }
     }
 
-    vi.stubGlobal('window', { AudioContext: MockAudioCtx });
+    vi.stubGlobal('AudioContext', MockAudioCtx);
     const player = new NotulaPlayer();
     player.play("\\clef treble \\time 4/4 c'2\\fp d'4\\ppp e'32-. r8.. |.", {
       bpm: 120,
@@ -671,7 +671,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       }
     }
 
-    vi.stubGlobal('window', { AudioContext: EnvelopeMockCtx });
+    vi.stubGlobal('AudioContext', EnvelopeMockCtx);
     const player = new NotulaPlayer();
     player.play(fastGraceIr, { bpm: 600, waveform: 'triangle' });
 
@@ -736,7 +736,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       }
     }
 
-    vi.stubGlobal('window', { AudioContext: SuspendedAudioCtx });
+    vi.stubGlobal('AudioContext', SuspendedAudioCtx);
     const player = new NotulaPlayer();
 
     const activeCalls: Array<[readonly string[], number]> = [];
@@ -834,7 +834,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       }
     }
 
-    vi.stubGlobal('window', { AudioContext: ClockedAudioCtx });
+    vi.stubGlobal('AudioContext', ClockedAudioCtx);
     const player = new NotulaPlayer();
 
     const activeTransitions: Array<{ ids: readonly string[]; elapsed: number }> = [];
@@ -1060,7 +1060,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       }
     }
 
-    vi.stubGlobal('window', { AudioContext: EdgeAudioCtx });
+    vi.stubGlobal('AudioContext', EdgeAudioCtx);
     const player = new NotulaPlayer();
 
     let rejectActive: readonly string[] | null = null;
@@ -1110,7 +1110,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
         capturedAbortCtx = this;
       }
     }
-    vi.stubGlobal('window', { AudioContext: CaptureAbortCtx });
+    vi.stubGlobal('AudioContext', CaptureAbortCtx);
     const abortPlayer = new NotulaPlayer();
     abortPlayer.play("c'4", {
       bpm: 120,
@@ -1141,13 +1141,13 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(runningChildEndCalls).toBe(0);
     expect(abortPlayer.isPlaying()).toBe(true);
     abortPlayer.stop();
-    vi.stubGlobal('window', { AudioContext: EdgeAudioCtx });
+    vi.stubGlobal('AudioContext', EdgeAudioCtx);
 
     // 2. Reentrant play(E) triggered inside play(G)'s stop() stops E's oscillators and leaves only G active
     class RunningEdgeCtx extends EdgeAudioCtx {
       override state: AudioContextState = 'running';
     }
-    vi.stubGlobal('window', { AudioContext: RunningEdgeCtx });
+    vi.stubGlobal('AudioContext', RunningEdgeCtx);
     const reentrantPlayer = new NotulaPlayer();
     createdOscs.length = 0;
     let reentered = false;
@@ -1205,7 +1205,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
         };
       }
     }
-    vi.stubGlobal('window', { AudioContext: UltraCtx });
+    vi.stubGlobal('AudioContext', UltraCtx);
     const ultraPlayer = new NotulaPlayer();
     ultraPlayer.play(ultraFastIr, { bpm: 600, waveform: 'triangle' });
     // Each grace note emits 2 exponentialRamp calls (sustain drop + final release at index 2*i + 1)
@@ -1239,7 +1239,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
         };
       }
     }
-    vi.stubGlobal('window', { AudioContext: FpCtx });
+    vi.stubGlobal('AudioContext', FpCtx);
     const fpPlayer = new NotulaPlayer();
     fpPlayer.play("\\clef treble c'4\\fp", {
       bpm: 120,
@@ -1263,7 +1263,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
         repCtx = this;
       }
     }
-    vi.stubGlobal('window', { AudioContext: RepCtx });
+    vi.stubGlobal('AudioContext', RepCtx);
     const repPlayer = new NotulaPlayer();
     let initialActiveCount = 0;
     let initialEndCalls = 0;
@@ -1396,7 +1396,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
         return Promise.resolve();
       }
     }
-    vi.stubGlobal('window', { AudioContext: ContourMockCtx });
+    vi.stubGlobal('AudioContext', ContourMockCtx);
     const player = new NotulaPlayer();
     player.play(multiSegIr, { bpm: 120, waveform: 'triangle' });
     // 2 notes total: multiC (1 env + 1 contourGain) + d'4 (1 env), plus 1 masterGain = 4 gain nodes
@@ -1581,7 +1581,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
         return Promise.resolve();
       }
     }
-    vi.stubGlobal('window', { AudioContext: StepCtx });
+    vi.stubGlobal('AudioContext', StepCtx);
     const stepPlayer = new NotulaPlayer();
     stepPlayer.play(fpTiedIr, { bpm: 120 });
     expect(contourSetCalls).toHaveLength(2);

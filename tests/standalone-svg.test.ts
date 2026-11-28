@@ -3,11 +3,22 @@ import {
   BRAVURA_GLYPH_PATHS,
   BRAVURA_METRICS,
   compile,
+  compileMicro,
   renderMicroToString,
   renderToString,
 } from '../src/index.js';
 
 describe('Phase 4: Zero-Font Standalone SVG Path Emission', () => {
+  it('defaults both score and micro music glyphs to font-independent paths', () => {
+    const dsl = "\\clef treble c'4 |.";
+    const expr = 'F#';
+    for (const svg of [renderToString(dsl), compileMicro(expr).svg]) {
+      expect(svg).toContain('<path class="notula-glyph');
+      expect(svg).not.toContain('<text class="notula-glyph');
+      expect(svg).not.toContain('font-family="Bravura');
+    }
+  });
+
   it('contains valid extracted SVG paths and reconstructed metrics for all 130 Bravura SMuFL glyphs', async () => {
     const names = Object.keys(BRAVURA_METRICS.glyphs);
     expect(names).toHaveLength(130);

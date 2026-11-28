@@ -168,7 +168,7 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
   it('MICRO-02 renders lead-sheet/slash chords without breaking plain English words', () => {
     const chords = ['F#m7', 'Bbmaj7/D', 'Abm7b5', 'C#dim7', 'G7#11', 'Eb7/G', 'F#7/C#'];
     for (const expr of chords) {
-      const fontRes = compileMicro(expr);
+      const fontRes = compileMicro(expr, { standalone: false });
       const pathRes = compileMicro(expr, { standalone: true });
       expect(fontRes.heightEm).toBeGreaterThanOrEqual(1.2);
       expect(fontRes.heightEm).toBeLessThanOrEqual(1.45);
@@ -240,7 +240,7 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
     ];
 
     for (const [expr, glyphName, cssClass] of glyphChecks) {
-      const fontRes = compileMicro(expr);
+      const fontRes = compileMicro(expr, { standalone: false });
       const pathRes = compileMicro(expr, { standalone: true });
       expect(fontRes.heightEm).toBeGreaterThanOrEqual(1.2);
       expect(fontRes.heightEm).toBeLessThanOrEqual(1.45);
@@ -298,7 +298,7 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
 
   it('Micro-Inline renders scale degrees \\deg{3}, \\deg{#4}, \\deg{b6} with degreeCaret polygons within 1.2..1.45 em', () => {
     for (const expr of ['\\deg{3}', '\\deg{#4}', '\\deg{b6}', '\\deg "n7"']) {
-      const fontRes = compileMicro(expr);
+      const fontRes = compileMicro(expr, { standalone: false });
       const pathRes = compileMicro(expr, { standalone: true });
       expect(fontRes.heightEm).toBeGreaterThanOrEqual(1.2);
       expect(fontRes.heightEm).toBeLessThanOrEqual(1.45);

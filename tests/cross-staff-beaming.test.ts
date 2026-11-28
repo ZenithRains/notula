@@ -366,9 +366,10 @@ describe('BEAM-07 cross-staff kneed beams', () => {
 
   it('preserves event selectors and highlight tags across standalone and font SVG', () => {
     const score = grand('s4', String.raw`\hl leading { g8[ \staffUp e'8] }`);
-    const result = checked(score);
+    const result = checked(score, { standalone: false });
     const standalone = renderToString(score, { standalone: true });
     const ids = (svg: string) => [...svg.matchAll(/data-event-id="([^"]+)"/g)].map((m) => m[1]).sort();
+    expect(result.svg).toContain('<text class="notula-glyph');
     expect(standalone).toContain('<path class="notula-glyph');
     expect(standalone).toContain('data-hl="leading"');
     expect(ids(standalone)).toEqual(ids(result.svg));

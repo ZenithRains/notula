@@ -265,6 +265,27 @@ export interface ColumnLayout {
   readonly anchors: readonly { readonly x: number; readonly y: number; readonly label: string }[];
 }
 
+export function makeLine(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  thickness: number,
+  role: LineShape['role'],
+  dashArray?: readonly [number, number]
+): LineShape {
+  return {
+    kind: 'line',
+    x1,
+    y1,
+    x2,
+    y2,
+    thickness,
+    role,
+    ...(dashArray ? { dashArray } : {}),
+  };
+}
+
 export function makeGlyphBox(
   glyphName: SmuflGlyphName,
   x: number,
@@ -318,6 +339,17 @@ export function makeGlyphBox(
   };
 }
 
+export function makeLeftAlignedGlyphBox(
+  glyphName: SmuflGlyphName,
+  leftX: number,
+  y: number,
+  role: GlyphRole,
+  metrics: SmuflMetrics,
+  scale = 1
+): GlyphBox {
+  return makeGlyphBox(glyphName, leftX - metrics.glyphs[glyphName].bBoxSW[0] * scale, y, role, metrics, scale);
+}
+
 export function shiftItem<T extends LayoutItem>(item: T, axis: 'x' | 'y', delta: number): T {
   const move = (point: Point): Point => ({ ...point, [axis]: point[axis] + delta });
   const moveCurve = ([a, b, c, d]: readonly [Point, Point, Point, Point]) =>
@@ -343,7 +375,7 @@ export function shiftItem<T extends LayoutItem>(item: T, axis: 'x' | 'y', delta:
   }
 }
 
-// Keep the public axis-specific entry points for existing callers.
+// Axis-specific helpers for internal callers.
 export function shiftItemX<T extends LayoutItem>(item: T, dx: number): T {
   return shiftItem(item, 'x', dx);
 }

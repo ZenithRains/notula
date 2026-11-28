@@ -78,10 +78,7 @@ export function tryAdd(a: Rational, b: Rational): Rational | null {
 
   const aDen = BigInt(na.den);
   const bDen = BigInt(nb.den);
-  const g = gcdBig(aDen, bDen);
-  const aDenRed = aDen / g;
-  const bDenRed = bDen / g;
-  return tryFromBig(BigInt(na.num) * bDenRed + BigInt(nb.num) * aDenRed, aDenRed * bDen);
+  return tryFromBig(BigInt(na.num) * bDen + BigInt(nb.num) * aDen, aDen * bDen);
 }
 
 export function add(a: Rational, b: Rational): Rational {
@@ -103,15 +100,7 @@ export function tryMul(a: Rational, b: Rational): Rational | null {
   const na = tryRational(a.num, a.den);
   const nb = tryRational(b.num, b.den);
   if (!na || !nb) return null;
-  if (na.num === 0 || nb.num === 0) return { num: 0, den: 1 };
-
-  const aNum = BigInt(na.num);
-  const aDen = BigInt(na.den);
-  const bNum = BigInt(nb.num);
-  const bDen = BigInt(nb.den);
-  const g1 = gcdBig(aNum, bDen);
-  const g2 = gcdBig(bNum, aDen);
-  return tryFromBig((aNum / g1) * (bNum / g2), (aDen / g2) * (bDen / g1));
+  return tryFromBig(BigInt(na.num) * BigInt(nb.num), BigInt(na.den) * BigInt(nb.den));
 }
 
 export function mul(a: Rational, b: Rational): Rational {

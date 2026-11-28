@@ -1,3 +1,4 @@
+import { clamp } from '../core/number.js';
 import type { SlurLinkIR, TieLinkIR } from '../ir/types.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { getItemBBox, resolveHighlightColor } from './annotations.js';
@@ -120,7 +121,7 @@ function detourTie(
       const near = Math.min(lo, hi) - pad;
       const far = Math.max(lo, hi) + pad;
       const at = (t: number) => c + (d - c) * t + lift * bow(t);
-      const peak = Math.max(t0, Math.min(t1, lift ? 0.5 + (d - c) / (8 * lift) : d >= c ? t1 : t0));
+      const peak = clamp(lift ? 0.5 + (d - c) / (8 * lift) : d >= c ? t1 : t0, t0, t1);
       if (at(peak) <= near) continue;
       // Concavity puts the minimum over this beam's interval at one of its ends.
       for (const t of [t0, t1]) {
@@ -199,7 +200,7 @@ function buildTieCurve(
   detourX?: readonly [number, number]
 ): BezierCurveShape | null {
   const spanX = x3 - x0;
-  let archH = Math.max(0.55, Math.min(1.35, 0.45 + 0.08 * spanX));
+  let archH = clamp(0.45 + 0.08 * spanX, 0.55, 1.35);
   // TIE-03: midpoint staff-line avoidance
   const yPeak = (y0 + y3) / 2 + dir * archH;
   for (const L of [-2, -1, 0, 1, 2]) {
@@ -695,7 +696,7 @@ export function layoutSlurs(
     const p3Raw = resolveSlurEndpointAnchor(endEntry, dir, beamedStems, innerArticulationBoxes, endT);
     if (p3Raw.x - p0Raw.x <= 0.25) continue;
 
-    const archInit = Math.max(0.85, Math.min(2.8, 0.65 + 0.14 * Math.hypot(p3Raw.x - p0Raw.x, p3Raw.y - p0Raw.y)));
+    const archInit = clamp(0.65 + 0.14 * Math.hypot(p3Raw.x - p0Raw.x, p3Raw.y - p0Raw.y), 0.85, 2.8);
     const { p0, p1, p2, p3 } = liftSlurCurveOverObstacles(
       p0Raw,
       p3Raw,
@@ -877,7 +878,7 @@ export function layoutCrossSystemSlurHalf(
     }
   }
 
-  let archH = Math.max(0.8, Math.min(2.2, 0.55 + 0.14 * Math.hypot(p3.x - p0.x, p3.y - p0.y)));
+  let archH = clamp(0.55 + 0.14 * Math.hypot(p3.x - p0.x, p3.y - p0.y), 0.8, 2.2);
   const minLeft =
     kind === 'incoming'
       ? boundaryInkX + CROSS_SYSTEM_CONSTANTS.incomingEdgePad

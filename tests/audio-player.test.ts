@@ -54,7 +54,7 @@ const players: NotulaPlayer[] = [];
 
 function setup<C extends LegacyContext>(Context: new () => C) {
   vi.useFakeTimers();
-  vi.stubGlobal('window', { AudioContext: Context });
+  vi.stubGlobal('AudioContext', Context);
   vi.stubGlobal('requestAnimationFrame', undefined);
   const player = new NotulaPlayer();
   players.push(player);

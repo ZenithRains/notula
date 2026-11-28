@@ -1,3 +1,4 @@
+import { clamp } from '../core/number.js';
 import { tremoloStrokeCount } from '../ir/analyze.js';
 import type { BeamGroupIR, NoteOrChordEventIR } from '../ir/types.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
@@ -350,7 +351,7 @@ export function layoutBeamGroup(
     }
     const desired = forcedFlat
       ? 0
-      : Math.max(-maxDeltaY, Math.min(maxDeltaY, dy * BEAM_CONSTANTS.dampFactor));
+      : clamp(dy * BEAM_CONSTANTS.dampFactor, -maxDeltaY, maxDeltaY);
     const slopePenalty = Math.abs(deltaY - desired) * 0.5;
     return { score: stemPenalty + slopePenalty, valid: true };
   };

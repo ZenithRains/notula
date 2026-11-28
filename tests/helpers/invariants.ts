@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 import {
-  BRAVURA_GLYPH_PATHS, BRAVURA_METRICS, cmp, compile, compileMicro, emitSvg as renderToSvg, emitSvgHast,
+  BRAVURA_GLYPH_PATHS, BRAVURA_METRICS, compile, compileMicro, emitSvg as renderToSvg, emitSvgHast,
   renderMicroToString, renderToString,
   type BBox, type CompileResult, type GlyphBox, type LayoutItem, type LayoutTree, type LineShape,
   type GraceEventIR, type MeasureEventIR, type MicroRenderOptions, type Point,
   type PolygonShape, type RenderOptions, type SystemBounds,
 } from '../../src/index.js';
 import { buildPlaybackTimeline } from '../../src/audio/timeline.js';
+import { cmp } from '../../src/core/rational.js';
 import { buildAccidentalCutoutRects } from '../../src/layout/accidentals.js';
 import {
   buildTempoMarkLocalItems, CHORD_SYMBOL_CONSTANTS, collectObstacleBoxes, getItemBBox,

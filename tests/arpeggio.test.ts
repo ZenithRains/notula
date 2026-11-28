@@ -7,11 +7,8 @@ import {
   DEFAULT_PALETTE,
   emitSvg,
   emitSvgHast,
-  makeGlyphBox,
   parse,
   renderToString,
-  shiftItemX,
-  shiftItemY,
   type BBox,
   type GlyphBox,
   type HastNode,
@@ -19,6 +16,7 @@ import {
   type NoteOrChordEventIR,
 } from '../src/index.js';
 import { ARPEGGIO_CONSTANTS } from '../src/layout/stems-chords.js';
+import { makeGlyphBox, shiftItemX, shiftItemY } from '../src/layout/types.js';
 
 function bboxesOverlap(a: BBox, b: BBox, tol = 1e-4): boolean {
   return (

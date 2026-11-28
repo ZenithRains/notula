@@ -1,3 +1,4 @@
+import { clamp } from '../core/number.js';
 import type { ClefName } from '../dsl/ast.js';
 import type { GraceEventIR, PitchIR } from '../ir/types.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
@@ -344,7 +345,7 @@ export function layoutGracePrefix(
       const x1 = runStemXs[runStemXs.length - 1]!;
       const xSpan = Math.max(0.1, x1 - x0);
       const rawDy = run[run.length - 1]!.maxY - run[0]!.maxY;
-      const clampedDy = Math.max(-0.35 * xSpan, Math.min(0.35 * xSpan, rawDy * 0.5));
+      const clampedDy = clamp(rawDy * 0.5, -0.35 * xSpan, 0.35 * xSpan);
       const slope = clampedDy / xSpan;
 
       const minSpan = (2.5 + Math.max(0, maxBeams - 1) * 0.5) * sc;
@@ -500,7 +501,7 @@ export function layoutAcciaccaturaSlurs(
     const initSpan = Math.hypot(p3.x - p0.x, p3.y - p0.y);
     if (!Number.isFinite(initSpan) || initSpan <= 1e-4) continue;
 
-    let lift = (4 / 3) * Math.max(0.45, Math.min(1.15, 0.35 + 0.14 * initSpan));
+    let lift = (4 / 3) * clamp(0.35 + 0.14 * initSpan, 0.45, 1.15);
     const makeCtrls = (a: Point, b: Point, l: number): [Point, Point, number, number, number] => {
       const vx = b.x - a.x;
       const vy = b.y - a.y;

@@ -43,6 +43,26 @@ export type Token =
 
 export const MAX_INPUT_LENGTH = 65536;
 
+const SINGLE_TOKENS: Partial<Record<string, Token['type']>> = {
+  '<': 'langle',
+  '>': 'rangle',
+  '[': 'lbracket',
+  ']': 'rbracket',
+  '{': 'lbrace',
+  '}': 'rbrace',
+  '(': 'lparen',
+  ')': 'rparen',
+  '~': 'tilde',
+  '!': 'bang',
+  '?': 'question',
+  '@': 'at',
+  '^': 'caret',
+  '_': 'underscore',
+  '-': 'minus',
+  '/': 'slash',
+  '=': 'equals',
+};
+
 const PITCH_RE = /^([a-g])(isis|eses|is|es)?$/;
 
 function alterFromSuffix(suffix: string | undefined): Alteration {
@@ -185,39 +205,10 @@ export function tokenize(source: string): {
       continue;
     }
 
-    if (ch === '<' && input[offset + 1] === '<') {
-      advance(2);
-      tokens.push({ type: 'ldangle', span: { start, end: pos() } });
-      continue;
-    }
-    if (ch === '>' && input[offset + 1] === '>') {
-      advance(2);
-      tokens.push({ type: 'rdangle', span: { start, end: pos() } });
-      continue;
-    }
-
-    const singleMap: Record<string, Token['type']> = {
-      '<': 'langle',
-      '>': 'rangle',
-      '[': 'lbracket',
-      ']': 'rbracket',
-      '{': 'lbrace',
-      '}': 'rbrace',
-      '(': 'lparen',
-      ')': 'rparen',
-      '~': 'tilde',
-      '!': 'bang',
-      '?': 'question',
-      '@': 'at',
-      '^': 'caret',
-      '_': 'underscore',
-      '-': 'minus',
-      '/': 'slash',
-      '=': 'equals',
-    };
-    const singleType = singleMap[ch];
+    const anglePair = (ch === '<' || ch === '>') && input[offset + 1] === ch;
+    const singleType = anglePair ? (ch === '<' ? 'ldangle' : 'rdangle') : SINGLE_TOKENS[ch];
     if (singleType) {
-      advance();
+      advance(anglePair ? 2 : 1);
       tokens.push({ type: singleType, span: { start, end: pos() } } as Token);
       continue;
     }
@@ -259,12 +250,8 @@ export function tokenize(source: string): {
       }
       const word = input.slice(wordStart, offset);
 
-      if (word === 'r') {
-        tokens.push({ type: 'rest', span: { start, end: pos() } });
-        continue;
-      }
-      if (word === 's') {
-        tokens.push({ type: 'spacer', span: { start, end: pos() } });
+      if (word === 'r' || word === 's') {
+        tokens.push({ type: word === 'r' ? 'rest' : 'spacer', span: { start, end: pos() } });
         continue;
       }
 

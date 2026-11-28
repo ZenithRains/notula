@@ -2,8 +2,15 @@ name: CI
 
 on:
   push:
-    branches: ['*']
+    branches: ['**']
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
@@ -19,4 +26,7 @@ jobs:
       - run: npm run build
       - run: npm run build:lib
       - run: npm run build:obsidian
-      - run: npm test
+      - name: Run parallel tests
+        run: npx vitest run --exclude tests/security-robustness.test.ts --exclude tests/dist-smoke.test.ts --exclude tests/security-stress.test.ts
+      - name: Run timing suites serially
+        run: npx vitest run --no-file-parallelism tests/security-robustness.test.ts tests/dist-smoke.test.ts tests/security-stress.test.ts

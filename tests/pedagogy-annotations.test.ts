@@ -4,7 +4,6 @@ import {
   DEFAULT_PALETTE,
   compile,
   renderToString,
-  resolveHighlightColor,
   type BBox,
   type BezierCurveShape,
   type GlyphBox,
@@ -18,6 +17,7 @@ import {
   buildRomanNumeralItems,
   buildScaleDegreeLocalItems,
   getItemBBox,
+  resolveHighlightColor,
 } from '../src/layout/annotations.js';
 
 function bboxesOverlap(a: BBox, b: BBox, tol = 1e-4): boolean {

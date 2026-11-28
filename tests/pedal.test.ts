@@ -7,7 +7,6 @@ import {
   emitSvg,
   emitSvgHast,
   parse,
-  rational,
   renderToString,
   type BBox,
   type GlyphBox,
@@ -16,6 +15,7 @@ import {
   type PedalMarkIR,
   type TextBox,
 } from '../src/index.js';
+import { rational } from '../src/core/rational.js';
 import { getItemBBox } from '../src/layout/annotations.js';
 import { layoutSystemPedals, PEDAL_CONSTANTS } from '../src/layout/articulations.js';
 

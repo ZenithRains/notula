@@ -19,6 +19,7 @@ await build({
   root: ROOT_DIR,
   configFile: false,
   logLevel: 'warn',
+  esbuild: { pure: ['console.log', 'console.warn'] },
   build: {
     outDir: OUT_DIR,
     emptyOutDir: true,
