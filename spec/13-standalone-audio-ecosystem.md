@@ -331,22 +331,25 @@
 - **置信度**：`[STANDARD]`
 - **设计要求**：
   1. **严格零第三方运行期依赖与无环模块分层**：
-     - `src/render.ts` 独立承载 `CompileResult`、`RenderOptions`、`compile`、`renderToString`、`renderToHast` 与 `render`；`src/index.ts` 对外统一重导出。
-     - `src/integrations/markdown.ts` 仅从 `../render.js`、`../svg/emitter.js`、`../micro/micro.js` 导入，**严禁导入 `../index.js`**，消除 `index <-> integrations` 循环依赖并确保 `dist-lib/audio.js` 静态闭包绝不拉入排版、字形路径或 Markdown 集成代码。
+     - `src/render.ts` 承载 `CompileResult`、`RenderOptions`、`compile`、`renderToString`、`renderToHast`、`renderToSvgTree` 与 `render`，由 `src/index.ts` 对外重导出。
+     - `src/integrations/markdown.ts` 直接使用渲染、Micro、SVG 与共享工具模块，**严禁导入 `../index.js`**。`dist-lib/audio.js` 的静态闭包独立于排版、字形路径与 Markdown 集成代码。
      - **围栏代码块**：```` ```notula ````（支持 `compact` / `micro` / `maxWidth=64` 等行首参数）默认以 `standalone: true` 同步渲染，避免和 KaTeX `$...$` 数学语法冲突。
      - **行内代码**：`` `notula:<expr>` `` 路由至 `Micro-Inline`（1.2–1.6 em），`` `notula-compact:<dsl>` `` 路由至 `Compact-Inline`（`sizeUnit: 'em'`）。
      - **深色模式自适应配色（`currentColor` 嵌入默认）**：`NotulaPluginOptions` 提供可选 `color?: string`，在 `notulaMarkdownItPlugin`、`createRehypeNotulaPlugin`、`renderNotulaInElement` 及 `examples/obsidian-plugin` 嵌入适配器中默认透传 `'currentColor'`（自动继承宿主页面深/浅色前景文本颜色），同时保持底层 `emitSvg` / `compileMicro` 独立导出接口的默认颜色 `#18181b` 不变。
   2. **XSS 防护与集成参数校验**：
+     - DOM 渲染由 `emitSvgTree` 或 `compileMicroSvgTree` 生成结构化节点，使用 SVG 命名空间建立元素，并将标签写为文本节点。SVG、HAST 与 DOM 的文本和属性值均去除孤立代理码元、非法控制字符和双向格式控制字符。
+     - 颜色仅接受 3 至 20 个 ASCII 字母、3/4/6/8 位十六进制值、仅含数字及 `., %/` 的 `rgb(a)` 或 `hsl(a)`、以及形如 `var(--ink)` 的单一 CSS 变量引用。非法颜色回退到默认墨色或默认调色板。
      - 在 `notulaMarkdownItPlugin` 的 **`fence` 与 `code_inline` 两条异常/降级回退分支**中，必须通过 `escapeHtml` 转义 `&`、`<`、`>`、`"`、`'`，禁止将未转义的用户源码直接拼接进 `<pre><code>...</code></pre>` 或 `<code>...</code>`；
      - 在调用 `renderToString` / `renderToHast` 或换算行宽前，强制校验集成数值选项：`defaultPxPerSp` 夹紧 `[4, 64]`（默认 `12`）、`maxWidthSp` 夹紧 `[12, 500]`（非有限或非法时为 `undefined`）、`emPerSp` 夹紧 `[0.05, 2]`（默认 `0.25`）。
   3. 提供三大直接可用接口：
      - `notulaMarkdownItPlugin`（兼容 `markdown-it`）
      - `createRehypeNotulaPlugin`（零依赖 HAST 树转换器，兼容 `unified` / `rehype`）：在 Display、Compact 与 Micro（Font 与 Standalone）全模式下**一律**输出标准 HAST 元素 `{ type: 'element', tagName: 'div' | 'span', properties: { className: [...] }, children: [svgHastNode] }`（绝不产出 `type: 'raw'`），并解析可选 `code.data?.meta` 围栏参数（`parseFenceParams('notula ' + meta)`）。
      - `renderNotulaInElement`（类似 KaTeX `renderMathInElement`）：当 `autoResize: true` 且 `options.maxWidthSp === undefined` 时，创建单个 `ResizeObserver` 维护 `Map<Element, Set<BlockRecord>>`（支持多个代码块共享同一宿主容器），仅重绘 `entry.target` 对应的代码块；将有效宽度按 `0.5 sp` 量化（`Math.floor(Math.max(24, rawW / pxPerSp - 2) * 2) / 2`），跳过 `rawW <= 0`（隐藏元素不污染已缓存宽度）与量化宽度未变化的回调；`destroy()` 断开观察器并清空映射表。
-  4. 于 `examples/obsidian-plugin/` 提供零依赖结构化接口参考适配器实现（`onload(plugin = this)` 不直接导入 `obsidian` 包，使用最小 `ObsidianPluginLike` 与生命周期对象协议；真实可安装 Obsidian 社区插件须在外层由 `extends Plugin` 宿主封装真实 `MarkdownRenderChild` 子类并打包为 `main.js`，纳入 `ROADMAP.md` 后续发行项）：当 `ctx.addChild(...)` 触发卸载或 `onunload()` 调用时销毁全部观察器与停止播放；容器尺寸变化时仅更新 `stage.innerHTML`，保证工具栏 `Play`/`Stop` 按钮状态与事件监听持续有效。
+  4. `src/integrations/obsidian.ts` 使用 `ObsidianPluginLike` 与生命周期协议，模块与类型声明均不导入 `obsidian`。实际社区插件由 `examples/obsidian-plugin/` 提供宿主入口。源码视图以 `textContent` 呈现原始 DSL，`Copy` 写入同一份字符串。切换时保留播放状态与高亮，返回谱面后按可见宽度检查是否需要重排。块卸载或插件卸载时释放监听、观察器与复制反馈计时器，并停止对应播放。
      - `notulaMarkdownItPlugin` 须使用泛型宿主接口（`MarkdownItLike<TFenceToken, TInlineToken, TFenceRest, TInlineRest>`），在不引入第三方类型依赖前提下严格通过上游 `markdown-it` `md.use(...)` 与多参数 `RenderRule` 类型检查。
 - **可测不变量（Invariants）**：
   - 包含 `<script>` / `"` / `'` 的恶意输入在 ```` ```notula ```` 围栏或 `` `notula:<expr>` `` 行内代码触发解析/渲染回退时，HTML 输出中绝不出现未转义 `<script>` 或裸引号。
+  - DOM 挂载的 SVG 元素均属于 SVG 命名空间。尺寸稳定时，源码视图往返切换保留同一个 SVG 节点与高亮索引。
   - `defaultPxPerSp: NaN`、`maxWidthSp: Infinity`、`emPerSp: -5` 均被夹紧或安全回退，不产生 `NaN` 宽度或 `Infinity` 样式属性。
   - `createRehypeNotulaPlugin` 所替换生成的所有 Notula 子树节点中零 `type: 'raw'` 节点（上游传入的非 Notula 既有 `raw` 节点保持原样透传）；`dist-lib/audio.js` 的静态导入闭包与 sourcemap 不包含 `layout/`、`bravura-glyph-paths` 或 `integrations/`。
 - **黄金测试乐句（Golden Test Snippets）**：

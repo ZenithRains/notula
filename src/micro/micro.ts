@@ -1,4 +1,5 @@
 import { hasOwn, parseLeadSheetChordText, type BaseDurationDen, type ClefName } from '../dsl/ast.js';
+import { isSafeCssColor } from '../core/color.js';
 import type { ScaleDegreeIR } from '../ir/types.js';
 import {
   ACC_GLYPH_MAP,
@@ -133,7 +134,7 @@ const REST_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
 const mapLookup = <T extends string>(map: Readonly<Record<string, T>>, k: string): T | null =>
   hasOwn(map, k) ? map[k]! : null;
 
-function compileMicroCore(
+export function compileMicroCore(
   expr: string,
   options: MicroRenderOptions = {}
 ): {
@@ -149,7 +150,7 @@ function compileMicroCore(
     rawHeightEm !== undefined && Number.isFinite(rawHeightEm) && rawHeightEm > 0
       ? Math.max(1.2, Math.min(1.6, rawHeightEm))
       : 1.45;
-  const color = options.color ?? '#18181b';
+  const color = isSafeCssColor(options.color) ? options.color : '#18181b';
 
   const tokens = tokenizeMicro(expr);
   const items: LayoutItem[] = [];
@@ -492,9 +493,13 @@ export function compileMicro(expr: string, options: MicroRenderOptions = {}): Mi
 }
 
 export function compileMicroHast(expr: string, options: MicroRenderOptions = {}): HastElementNode {
-  return svgNodeToHast(compileMicroCore(expr, options).svgNode);
+  return svgNodeToHast(compileMicroSvgTree(expr, options));
+}
+
+export function compileMicroSvgTree(expr: string, options: MicroRenderOptions = {}): SvgElementNode {
+  return compileMicroCore(expr, options).svgNode;
 }
 
 export function renderMicroToString(expr: string, options: MicroRenderOptions = {}): string {
-  return compileMicro(expr, options).svg;
+  return serializeSvgNode(compileMicroSvgTree(expr, options));
 }

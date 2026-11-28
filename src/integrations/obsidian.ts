@@ -1,7 +1,11 @@
-import { compile, type RenderOptions } from '../render.js';
+import type { RenderOptions } from '../render.js';
+import { isSafeCssColor } from '../core/color.js';
+import { parse } from '../dsl/parser.js';
+import { analyze } from '../ir/analyze.js';
 import type { ScoreIR } from '../ir/types.js';
 import { layoutScore } from '../layout/layout.js';
-import { emitSvg } from '../svg/emitter.js';
+import { emitSvgTree } from '../svg/emitter.js';
+import { clearElementSafe, mountSvgNode } from '../svg/dom.js';
 import { NotulaPlayer } from '../audio/player.js';
 import type { PlaybackTimeline } from '../audio/timeline.js';
 import { attachPlaybackHighlight, type PlaybackHighlightController } from '../audio/highlight.js';
@@ -147,12 +151,6 @@ function hasNotulaCode(el: HTMLElement): boolean {
   return false;
 }
 
-function clearElement(el: HTMLElement): void {
-  const maybeEmpty = (el as HTMLElement & { empty?: () => void }).empty;
-  if (typeof maybeEmpty === 'function') maybeEmpty.call(el);
-  else el.innerHTML = '';
-}
-
 function withoutBreaks(ir: ScoreIR): ScoreIR {
   const clearBreaks = (measures: ScoreIR['measures']): ScoreIR['measures'] =>
     measures.map(measure => measure.breakAfter ? { ...measure, breakAfter: undefined } : measure);
@@ -218,11 +216,11 @@ function mountBlock(
 
   let lastOptions = renderOptions();
   let lastView = getView();
-  const { ir, svg } = compile(source, lastOptions);
+  const ir = analyze(parse(source));
   let panoramaIr: ScoreIR | undefined;
-  const makeSvg = (options: BlockRenderOptions): string => {
+  const mountScore = (options: BlockRenderOptions): void => {
     const renderIr = getView() === 'panorama' ? (panoramaIr ??= withoutBreaks(ir)) : ir;
-    return emitSvg(layoutScore(renderIr, options), options);
+    mountSvgNode(doc, stage, emitSvgTree(layoutScore(renderIr, options), options));
   };
 
   const wrap = doc.createElement('div');
@@ -240,7 +238,7 @@ function mountBlock(
     stage.setAttribute?.('aria-label', 'Music score');
   };
   applyView();
-  stage.innerHTML = lastView === 'panorama' ? makeSvg(lastOptions) : svg;
+  mountScore(lastOptions);
 
   const removeListeners: Array<() => void> = [];
   const listen = <K extends keyof HTMLElementEventMap>(
@@ -271,7 +269,7 @@ function mountBlock(
   let playBtn: HTMLButtonElement | undefined;
 
   const isActive = () => host.getActiveBlock() === stopBlockPlayback;
-  const canPan = () => getView() === 'panorama' && stage.scrollWidth > stage.clientWidth;
+  const canPan = () => !stage.hidden && getView() === 'panorama' && stage.scrollWidth > stage.clientWidth;
   const scroll = createPanoramaScroll(stage);
 
   const followNote = (): void => {
@@ -392,7 +390,7 @@ function mountBlock(
   const updateSpeed = (): void => {
     const speed = getSpeed();
     if (speedSelect.value === String(speed)) return;
-    clearElement(speedSelect);
+    clearElementSafe(speedSelect);
     for (const [value, label] of numericChoices(SPEEDS, speed, speedLabel)) {
       const option = doc.createElement('option');
       option.value = value;
@@ -425,9 +423,56 @@ function mountBlock(
   resume.className = 'notula-obsidian-resume';
   resume.hidden = true;
   toolbar.appendChild(secondary);
+
+  const sourceEl = doc.createElement('div');
+  sourceEl.className = 'notula-obsidian-source';
+  sourceEl.hidden = true;
+  const sourceBar = doc.createElement('div');
+  sourceBar.className = 'notula-obsidian-source-bar';
+  const pre = doc.createElement('pre');
+  const code = doc.createElement('code');
+  code.textContent = source;
+  pre.appendChild(code);
+  sourceEl.appendChild(sourceBar);
+  sourceEl.appendChild(pre);
+
+  let disposed = false;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  const copyBtn = button(sourceBar, 'Copy', 'Copy DSL source', async () => {
+    try {
+      const clipboard = (doc.defaultView?.navigator ?? globalThis.navigator)?.clipboard;
+      if (!clipboard) return;
+      await clipboard.writeText(source);
+      if (disposed) return;
+      copyBtn.textContent = 'Copied';
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+    } catch {
+      // Clipboard access can be denied by the host.
+    }
+  });
+  copyBtn.className = 'notula-obsidian-copy-btn';
+
+  const codeBtn = button(toolbar, '</>', 'Show DSL source', () => {
+    const showSource = sourceEl.hidden;
+    stage.hidden = showSource;
+    sourceEl.hidden = !showSource;
+    if (showSource) wrap.classList?.add('is-source-view');
+    else wrap.classList?.remove('is-source-view');
+    codeBtn.setAttribute('aria-pressed', String(showSource));
+    codeBtn.setAttribute('aria-label', showSource ? 'Show engraved score' : 'Show DSL source');
+    if (!showSource) {
+      resize(stage.clientWidth);
+      followNote();
+    }
+  });
+  codeBtn.className = 'notula-obsidian-code-btn';
+  codeBtn.setAttribute('aria-pressed', 'false');
+
   wrap.appendChild(toolbar);
   wrap.appendChild(stage);
-  clearElement(el);
+  wrap.appendChild(sourceEl);
+  clearElementSafe(el);
   el.appendChild(wrap);
   if (stage.clientWidth > 0 && stage.clientWidth < rawWidth) rawWidth = stage.clientWidth;
 
@@ -513,7 +558,7 @@ function mountBlock(
       }
       scroll.cancel();
       highlighter?.dispose();
-      stage.innerHTML = makeSvg(options);
+      mountScore(options);
       scroll.movedManually(); // Reflow can clamp the current scroll offset.
       if (highlighter) highlighter = attachPlaybackHighlight(stage);
       highlighter?.update(activeIds);
@@ -529,20 +574,25 @@ function mountBlock(
   }
   update();
 
-  const Observer = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
-  let observer = Observer ? new Observer(entries => {
-    if (!observer) return;
-    const width = entries[0]?.contentRect.width ?? stage.clientWidth;
-    if (!Number.isFinite(width) || width <= 0 || width === rawWidth) return;
+  function resize(width: number): void {
+    if (stage.hidden || !Number.isFinite(width) || width <= 0 || width === rawWidth) return;
     rawWidth = width;
     update();
-    if (getView() === 'panorama') followNote();
+  }
+
+  const Observer = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
+  let observer = Observer ? new Observer(entries => {
+    if (!observer || stage.hidden) return;
+    resize(entries[0]?.contentRect.width ?? stage.clientWidth);
+    followNote();
   }) : null;
   observer?.observe(stage);
 
   return {
     update,
     dispose() {
+      disposed = true;
+      clearTimeout(copyTimer);
       if (isActive()) stopBlockPlayback();
       highlighter?.dispose();
       finishDrag();
@@ -561,7 +611,7 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
   const maxWidth = sanitizeOptionalFinite(opts.maxWidthSp, 12, 500);
   const emPerSp = sanitizeOptionalFinite(opts.emPerSp, 0.05, 2) ?? 0.25;
   const standalone = opts.standalone ?? true;
-  const color = opts.color?.trim() ? opts.color : 'currentColor';
+  const color = isSafeCssColor(opts.color) ? opts.color : 'currentColor';
   const palette = opts.palette;
   const { PluginSettingTab, Setting, MarkdownRenderChild } = opts;
 
@@ -600,7 +650,7 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
       const SettingClass = Setting;
       class NotulaSettingsTab extends PluginSettingTab {
         override display(): void {
-          clearElement(this.containerEl);
+          clearElementSafe(this.containerEl);
           const addDropdown = (
             name: string, choices: Array<[string, string]>, value: string,
             onChange: (selected: string) => void | Promise<void>

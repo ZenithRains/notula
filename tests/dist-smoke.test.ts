@@ -1,3 +1,4 @@
+import { MockElement, mockDocument, SVG_NS } from './helpers/dom.js';
 import { describe, expect, it } from 'vitest';
 import { createNotulaObsidianPluginClass, type ObsidianChildLike } from '../src/integrations/obsidian.js';
 import {
@@ -194,49 +195,12 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     const origDocument = (globalThis as { document?: unknown }).document;
     const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
     const origWindow = (globalThis as { window?: unknown }).window;
-    interface MockEl {
-      className: string;
-      textContent: string;
-      type: string;
-      innerHTML: string;
-      clientWidth: number;
-      style: { cssText: string };
-      children: MockEl[];
-      listeners: Record<string, () => void>;
-      appendChild: (c: MockEl) => MockEl;
-      addEventListener: (ev: string, fn: () => void) => void;
-      empty: () => void;
-    }
-    const makeMockEl = (clientWidth = 600): MockEl => {
-      const el: MockEl = {
-        className: '',
-        textContent: '',
-        type: '',
-        innerHTML: '',
-        clientWidth,
-        style: { cssText: '' },
-        children: [],
-        listeners: {},
-        appendChild(c: MockEl) {
-          el.children.push(c);
-          return c;
-        },
-        addEventListener(ev: string, fn: () => void) {
-          el.listeners[ev] = fn;
-        },
-        empty() {
-          el.children = [];
-        },
-      };
-      return el;
-    };
+    const makeMockEl = (width = 600) => new MockElement('div', '', '', width);
     const obsRecords: Array<{
       cb: (entries: Array<{ contentRect: { width: number } }>) => void;
       disconnected: boolean;
     }> = [];
-    (globalThis as { document: unknown }).document = {
-      createElement: () => makeMockEl(),
-    };
+    (globalThis as { document: unknown }).document = mockDocument();
     (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
       private rec: (typeof obsRecords)[number];
       constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
@@ -277,17 +241,17 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       const toolbar = wrap.children[0]!;
       const playBtn = toolbar.children[0]!;
       const stage = wrap.children[1]!;
-      const initialSvg = stage.innerHTML;
-      expect(initialSvg).toContain('<svg');
+      const initialSvg = stage.children[0];
+      expect(initialSvg).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
       playBtn.textContent = '■';
       obsRecords[0]!.cb([{ contentRect: { width: 360 } }]);
-      expect(stage.innerHTML).not.toBe(initialSvg);
+      expect(stage.children[0]).not.toBe(initialSvg);
       expect(playBtn.textContent).toBe('■');
       childrenAdded[0]!.unload();
       expect(obsRecords[0]!.disconnected).toBe(true);
-      const resizedSvg = stage.innerHTML;
+      const resizedSvg = stage.children[0];
       obsRecords[0]!.cb([{ contentRect: { width: 960 } }]);
-      expect(stage.innerHTML).toBe(resizedSvg);
+      expect(stage.children[0]).toBe(resizedSvg);
       expect(disposals).toBe(1);
 
       const earlyEl = makeMockEl();
@@ -301,7 +265,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       for (let i = 0; i < 2; i += 1) {
         const activeEl = makeMockEl();
         registeredHandler!("c'4", activeEl as unknown as HTMLElement, mockMarkdownContext(activeEl, childrenAdded));
-        if (i === 1) activeEl.children[0]!.children[0]!.children[0]!.listeners['click']!();
+        if (i === 1) activeEl.children[0]!.children[0]!.children[0]!.fire('click');
       }
       const cleanupError = new Error('example child cleanup failed');
       childrenAdded[1]!.register!(() => { throw cleanupError; });
@@ -367,10 +331,13 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       version: string;
     };
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+    const sourceManifest = JSON.parse(fs.readFileSync(path.resolve(ROOT_DIR, 'examples/obsidian-plugin/manifest.json'), 'utf8'));
+    expect(manifest).toEqual({ ...sourceManifest, version: pkg.version });
     expect(manifest.id).toBe('notula-scores');
     expect(manifest.name).toBe('Notula Music Scores');
     expect(manifest.version).toBe(pkg.version);
     expect(manifest.minAppVersion).toBe('1.4.0');
+    expect(manifest.authorUrl).toBe('https://github.com/ZenithRains/notula');
     expect(manifest.isDesktopOnly).toBe(false);
 
     const css = fs.readFileSync(stylesPath, 'utf8');
@@ -378,6 +345,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     expect(css).toContain('.notula-obsidian-block');
     expect(css).toContain('.notula-obsidian-toolbar');
     expect(css).toContain('.notula-obsidian-play-btn');
+    expect(css).toContain('.notula-obsidian-code-btn');
     expect(css).toContain('.notula-playing.notula-notehead');
     expect(css).toContain('.notula-playing.notula-graceSlash');
 
@@ -412,71 +380,11 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     expect(typeof cjsMod.exports).toBe('function');
     const ExportedCtor = cjsMod.exports as new () => MockPlugin;
 
-    interface SmokeEl {
-      tagName: string;
-      className: string;
-      textContent: string;
-      type: string;
-      innerHTML: string;
-      clientWidth: number;
-      attrs: Record<string, string>;
-      parentElement: SmokeEl | null;
-      children: SmokeEl[];
-      setAttribute: (k: string, v: string) => void;
-      getAttribute: (k: string) => string | null;
-      appendChild: (c: SmokeEl) => SmokeEl;
-      addEventListener: () => void;
-      replaceWith: (next: SmokeEl) => void;
-      empty: () => void;
-      querySelectorAll: (sel: string) => SmokeEl[];
-    }
-    const makeEl = (tag = 'div', className = '', text = '', clientWidth = 600): SmokeEl => {
-      const el: SmokeEl = {
-        tagName: tag,
-        className,
-        textContent: text,
-        type: '',
-        innerHTML: '',
-        clientWidth,
-        attrs: {},
-        parentElement: null,
-        children: [],
-        setAttribute(k, v) {
-          el.attrs[k] = v;
-        },
-        getAttribute(k) {
-          return el.attrs[k] ?? null;
-        },
-        appendChild(c) {
-          c.parentElement = el;
-          el.children.push(c);
-          return c;
-        },
-        addEventListener() {},
-        replaceWith(next) {
-          const p = el.parentElement;
-          if (!p) return;
-          const idx = p.children.indexOf(el);
-          if (idx >= 0) p.children[idx] = next;
-          next.parentElement = p;
-          el.parentElement = null;
-        },
-        empty() {
-          el.children = [];
-          el.innerHTML = '';
-        },
-        querySelectorAll(sel) {
-          if (sel === 'code') return el.children.filter((c) => c.tagName === 'code');
-          return [];
-        },
-      };
-      return el;
-    };
+    const makeEl = (tag = 'div', className = '', text = '', width = 600) =>
+      new MockElement(tag, className, text, width);
 
     const origDoc = (globalThis as { document?: unknown }).document;
-    (globalThis as { document: unknown }).document = {
-      createElement: (tag: string) => makeEl(tag),
-    };
+    (globalThis as { document: unknown }).document = mockDocument();
     try {
       const plugin = new ExportedCtor();
       await plugin.onload();
@@ -504,13 +412,14 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       expect(playBtn.textContent).toBe('▶');
       expect(playBtn.getAttribute('aria-label')).toBe('Play music snippet');
       const stage = wrap.children[1]!;
-      expect(stage.innerHTML).toContain('<path class="notula-glyph');
-      expect(stage.innerHTML).not.toContain('font-family="Bravura');
+      expect(stage.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
+      expect(stage.querySelectorAll('.notula-notehead')[0]).toMatchObject({ tagName: 'path', namespaceURI: SVG_NS });
+      expect(stage.querySelectorAll('text').every(node => !node.getAttribute('font-family')?.startsWith('Bravura'))).toBe(true);
 
       const inlineEl = makeEl('p');
       inlineEl.appendChild(makeEl('code', '', 'notula:F#m7'));
       plugin.postProcessors[0]!(inlineEl as unknown as HTMLElement, mockMarkdownContext(inlineEl, addedChildren));
-      expect(inlineEl.children[0]!.innerHTML).toContain('<path class="notula-glyph');
+      expect(inlineEl.querySelectorAll('.notula-glyph')[0]).toMatchObject({ tagName: 'path', namespaceURI: SVG_NS });
 
       expect(addedChildren).toHaveLength(2);
       for (const child of addedChildren) expect(child).toBeInstanceOf(MockMarkdownRenderChild);

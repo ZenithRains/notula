@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { hasOwn } from '../src/dsl/ast.js';
+import { MockElement, mockDocument, SVG_NS } from './helpers/dom.js';
 import { createNotulaObsidianPluginClass } from '../src/integrations/obsidian.js';
 import { MockObsidianPlugin, mockObsidianModule } from './helpers/obsidian.js';
 import {
@@ -151,103 +151,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
     const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
     const origCaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
 
-    interface FakeClassList {
-      add: (...tokens: string[]) => void;
-      remove: (...tokens: string[]) => void;
-      contains: (token: string) => boolean;
-    }
-
-    interface FakeEl {
-      tagName: string;
-      id: string;
-      className: string;
-      textContent: string;
-      type: string;
-      innerHTML: string;
-      clientWidth: number;
-      ownerDocument?: unknown;
-      style: { cssText: string };
-      children: FakeEl[];
-      parentNode: FakeEl | null;
-      listeners: Record<string, () => void>;
-      attrs: Record<string, string>;
-      classList: FakeClassList;
-      appendChild: (c: FakeEl) => FakeEl;
-      removeChild: (c: FakeEl) => FakeEl;
-      remove: () => void;
-      addEventListener: (ev: string, fn: () => void) => void;
-      getAttribute: (name: string) => string | null;
-      querySelectorAll: (selector: string) => FakeEl[];
-      empty: () => void;
-    }
-
-    const makeFakeEl = (tagName = 'div', clientWidth = 600): FakeEl => {
-      const classes = new Set<string>();
-      const queryMatchCache = new Map<string, FakeEl>();
-      const el: FakeEl = {
-        tagName,
-        id: '',
-        className: '',
-        textContent: '',
-        type: '',
-        innerHTML: '',
-        clientWidth,
-        style: { cssText: '' },
-        children: [],
-        parentNode: null,
-        listeners: {},
-        attrs: {},
-        classList: {
-          add: (...tokens) => tokens.forEach((t) => classes.add(t)),
-          remove: (...tokens) => tokens.forEach((t) => classes.delete(t)),
-          contains: (token) => classes.has(token),
-        },
-        appendChild(c: FakeEl) {
-          c.parentNode = el;
-          el.children.push(c);
-          return c;
-        },
-        removeChild(c: FakeEl) {
-          const idx = el.children.indexOf(c);
-          if (idx >= 0) el.children.splice(idx, 1);
-          c.parentNode = null;
-          return c;
-        },
-        remove() {
-          el.parentNode?.removeChild(el);
-        },
-        addEventListener(ev: string, fn: () => void) {
-          el.listeners[ev] = fn;
-        },
-        getAttribute(name: string) {
-          return hasOwn(el.attrs, name) ? el.attrs[name]! : null;
-        },
-        querySelectorAll(selector: string) {
-          if (selector !== '[data-event-id]' || !el.innerHTML) return [];
-          const matched: FakeEl[] = [];
-          const re = /data-event-id="([^"]+)"/g;
-          let idx = 0;
-          for (const m of el.innerHTML.matchAll(re)) {
-            const key = `${idx}:${m[1]}`;
-            idx += 1;
-            let node = queryMatchCache.get(key);
-            if (!node) {
-              node = makeFakeEl('path', 0);
-              node.attrs['data-event-id'] = m[1]!;
-              queryMatchCache.set(key, node);
-            }
-            matched.push(node);
-          }
-          return matched;
-        },
-        empty() {
-          el.children = [];
-        },
-      };
-      return el;
-    };
-
-    const headEl = makeFakeEl('head', 0);
+    const makeFakeEl = (tag = 'div', width = 600) => new MockElement(tag, '', '', width);
     const resizeCallbacks: Array<(entries: Array<{ contentRect: { width: number } }>) => void> = [];
     class FakeResizeObserver {
       constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
@@ -304,12 +208,8 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
       }
     }
 
-    (globalThis as { document: unknown }).document = {
-      head: headEl,
-      getElementById: (id: string) =>
-        headEl.children.find((c) => (c as unknown as { id?: string }).id === id) ?? null,
-      createElement: (tag: string) => makeFakeEl(tag),
-    };
+    const head = makeFakeEl('head', 0);
+    (globalThis as { document: unknown }).document = { ...mockDocument(), head };
     (globalThis as { window: unknown }).window = {
       AudioContext: TrackedAudioContext,
     };
@@ -322,7 +222,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
       await plugin.onload();
       const handler = plugin.codeProcessors.get('notula');
       expect(handler).toBeDefined();
-      expect(headEl.children).toHaveLength(0);
+      expect(head.children).toHaveLength(0);
 
       const blockAEl = makeFakeEl('div', 600);
       const blockBEl = makeFakeEl('div', 600);
@@ -342,7 +242,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
       expect(playBtnA.textContent).toBe('▶');
       expect(playBtnB.textContent).toBe('▶');
 
-      playBtnA.listeners.click!();
+      playBtnA.fire('click');
       expect(playBtnA.textContent).toBe('■');
       expect(playBtnB.textContent).toBe('▶');
 
@@ -359,33 +259,35 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
       expect(ev1AfterResize.length).toBeGreaterThanOrEqual(1);
       expect(ev1AfterResize.every((n) => n.classList.contains('notula-playing'))).toBe(true);
 
-      playBtnB.listeners.click!();
+      playBtnB.fire('click');
       expect(playBtnA.textContent).toBe('▶');
       expect(playBtnB.textContent).toBe('■');
 
-      playBtnB.listeners.click!();
+      playBtnB.fire('click');
       expect(playBtnB.textContent).toBe('▶');
 
       const blockPopoutEl = makeFakeEl('div', 600);
+      const popout = mockDocument();
       const popoutHead = makeFakeEl('head', 0);
       const popoutDoc = {
+        ...popout,
         head: popoutHead,
-        getElementById: (id: string) => popoutHead.children.find((c) => c.id === id) ?? null,
-        createElement: vi.fn((tag: string) => makeFakeEl(tag)),
+        createElement: vi.fn(popout.createElement),
+        createElementNS: vi.fn(popout.createElementNS),
       };
       blockPopoutEl.ownerDocument = popoutDoc;
       handler!("\\clef treble g'4 a'4 |.", blockPopoutEl as unknown as HTMLElement, {
         addChild: (c) => childrenB.push(c),
       });
-      expect(popoutHead.children).toHaveLength(0);
       expect(popoutDoc.createElement).toHaveBeenCalledWith('button');
-      expect(blockPopoutEl.children[0]!.children[1]!.innerHTML).toContain('notula-notehead');
+      expect(popoutDoc.createElementNS).toHaveBeenCalledWith(SVG_NS, 'svg');
+      expect(blockPopoutEl.querySelectorAll('.notula-notehead')[0]?.namespaceURI).toBe(SVG_NS);
+      expect(popoutHead.children).toHaveLength(0);
 
       childrenA[0]?.onunload();
       childrenB[0]?.onunload();
       plugin.onunload();
-      expect(headEl.children).toHaveLength(0);
-      expect(popoutHead.children).toHaveLength(0);
+      expect(head.children).toHaveLength(0);
     } finally {
       vi.useRealTimers();
       (globalThis as { document?: unknown }).document = origDocument;

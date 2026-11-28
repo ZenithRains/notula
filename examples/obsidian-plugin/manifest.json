@@ -1,9 +1,10 @@
 {
-  "id": "notula-obsidian",
-  "name": "Notula Music Snippets",
+  "id": "notula-scores",
+  "name": "Notula Music Scores",
   "version": "0.5.0",
-  "minAppVersion": "1.5.0",
-  "description": "KaTeX-like lightweight, zero-font SMuFL music snippet engraving and Web Audio playback for Markdown notes.",
+  "minAppVersion": "1.4.0",
+  "description": "Engrave and play music snippets in Markdown notes, with a toggle between score and source.",
   "author": "Notula Contributors",
+  "authorUrl": "https://github.com/ZenithRains/notula",
   "isDesktopOnly": false
 }

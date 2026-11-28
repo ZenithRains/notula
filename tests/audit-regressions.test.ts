@@ -14,6 +14,7 @@ import { ACCIDENTAL_CONSTANTS } from '../src/layout/accidentals.js';
 import { TUPLET_CONSTANTS } from '../src/layout/tuplets.js';
 import type { GlyphBox, GlyphRole, PolygonShape } from '../src/layout/types.js';
 import { checkScoreInvariants } from './helpers/invariants.js';
+import { mockDocument, SVG_NS } from './helpers/dom.js';
 import { MockMarkdownRenderChild, mockMarkdownContext } from './helpers/obsidian.js';
 
 const raw = String.raw;
@@ -203,7 +204,7 @@ it.each(['DOM', 'Obsidian'])('preserves literal fences in %s rendering', async i
   const root = {
     querySelectorAll: (selector: string) => selector === 'code' ? [...literal, inline] : [],
   } as unknown as HTMLElement;
-  vi.stubGlobal('document', { createElement: (tagName: string) => ({ tagName, innerHTML: '' }) });
+  vi.stubGlobal('document', mockDocument());
   try {
     if (integration === 'DOM') {
       renderNotulaInElement(root).destroy();
@@ -230,7 +231,10 @@ it.each(['DOM', 'Obsidian'])('preserves literal fences in %s rendering', async i
     }
     for (const code of literal) expect(code.replaceWith).not.toHaveBeenCalled();
     expect(inline.replaceWith).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ tagName: 'span', innerHTML: expect.stringContaining('<svg') }),
+      expect.objectContaining({
+        tagName: 'span',
+        children: [expect.objectContaining({ tagName: 'svg', namespaceURI: SVG_NS })],
+      }),
     );
   } finally {
     vi.unstubAllGlobals();

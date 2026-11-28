@@ -1,5 +1,7 @@
-import { renderToHast, renderToString, type RenderOptions } from '../render.js';
-import type { HastNode } from '../svg/emitter.js';
+import { isSafeCssColor } from '../core/color.js';
+import { renderToHast, renderToString, renderToSvgTree, type RenderOptions } from '../render.js';
+import { sanitizeXmlChars, type HastNode } from '../svg/emitter.js';
+import { mountSvgNode } from '../svg/dom.js';
 import { compileMicroHast, renderMicroToString } from '../micro/micro.js';
 import { isNotulaInlineCode, isRenderedNotula } from './markdown-dom.js';
 
@@ -15,7 +17,7 @@ export interface NotulaPluginOptions {
 }
 
 function resolveEmbedColor(color?: string): string {
-  return typeof color === 'string' && color.trim().length > 0 ? color : 'currentColor';
+  return isSafeCssColor(color) ? color : 'currentColor';
 }
 
 interface ParsedFenceConfig {
@@ -35,7 +37,7 @@ function sanitizeFinite(val: number | undefined, fallback: number, min: number, 
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 function escapeHtml(str: string): string {
-  return str.replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]!);
+  return sanitizeXmlChars(str).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]!);
 }
 
 export function parseFenceParams(info: string): ParsedFenceConfig {
@@ -329,8 +331,14 @@ export function renderNotulaInElement(
   const pxPerSp = sanitizeFinite(options.defaultPxPerSp, 12, 4, 64);
   const maxWidthSp = sanitizeOptionalFinite(options.maxWidthSp, 12, 500);
   const emPerSp = sanitizeFinite(options.emPerSp, 0.25, 0.05, 2);
-  const standalone = options.standalone ?? true;
-  const color = resolveEmbedColor(options.color);
+  const ink = {
+    standalone: options.standalone ?? true,
+    palette: options.palette,
+    color: resolveEmbedColor(options.color),
+  };
+  const mount = (target: Element, dsl: string, settings: RenderOptions): void => {
+    mountSvgNode(doc, target, renderToSvgTree(dsl, { ...ink, ...settings }));
+  };
 
   const hostMap = new Map<Element, Set<BlockRecord>>();
 
@@ -364,13 +372,7 @@ export function renderNotulaInElement(
     }
     records.add(record);
 
-    wrapper.innerHTML = renderToString(dsl, {
-      pxPerSp,
-      maxWidth: initialMaxW,
-      standalone,
-      palette: options.palette,
-      color,
-    });
+    mount(wrapper, dsl, { pxPerSp, maxWidth: initialMaxW });
   }
 
   // Inline elements: <code>notula:...</code> / <code>notula-compact:...</code>
@@ -378,28 +380,12 @@ export function renderNotulaInElement(
   for (const codeEl of inlineCodes) {
     const raw = codeEl.textContent ?? '';
     if (!isNotulaInlineCode(codeEl, raw)) continue;
-    if (raw.startsWith('notula:')) {
-      const span = doc.createElement('span');
-      span.className = 'notula-inline';
-      span.innerHTML = renderMicroToString(raw.slice('notula:'.length).trim(), {
-        standalone,
-        palette: options.palette,
-        color,
-      });
-      codeEl.replaceWith(span);
-    } else {
-      const span = doc.createElement('span');
-      span.className = 'notula-inline';
-      span.innerHTML = renderToString(raw.slice('notula-compact:'.length).trim(), {
-        mode: 'compact',
-        sizeUnit: 'em',
-        emPerSp,
-        standalone,
-        palette: options.palette,
-        color,
-      });
-      codeEl.replaceWith(span);
-    }
+    const span = doc.createElement('span');
+    span.className = 'notula-inline';
+    const micro = raw.startsWith('notula:');
+    mount(span, raw.slice(micro ? 'notula:'.length : 'notula-compact:'.length).trim(),
+      micro ? { mode: 'micro' } : { mode: 'compact', sizeUnit: 'em', emPerSp });
+    codeEl.replaceWith(span);
   }
 
   let observer: ResizeObserver | null = null;
@@ -425,13 +411,7 @@ export function renderNotulaInElement(
         for (const rec of records) {
           if (rec.lastMaxWidthSp === nextMaxW) continue;
           rec.lastMaxWidthSp = nextMaxW;
-          rec.target.innerHTML = renderToString(rec.dsl, {
-            pxPerSp,
-            maxWidth: nextMaxW,
-            standalone,
-            palette: options.palette,
-            color,
-          });
+          mount(rec.target, rec.dsl, { pxPerSp, maxWidth: nextMaxW });
         }
       }
     });

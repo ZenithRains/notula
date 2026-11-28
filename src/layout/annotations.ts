@@ -1,4 +1,5 @@
 import { hasOwn, type BaseDurationDen, type ParsedLeadSheetChord } from '../dsl/ast.js';
+import { isSafeCssColor } from '../core/color.js';
 import type { AnalysisBracketIR, ScaleDegreeIR, TempoMarkIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { cubicPoint } from './ties-slurs.js';
@@ -65,10 +66,10 @@ export function resolveHighlightColor(
   for (const pal of [customPalette, DEFAULT_PALETTE]) {
     if (pal && hasOwn(pal, tagOrHex)) {
       const val = pal[tagOrHex];
-      if (typeof val === 'string' && val.trim().length > 0) return val;
+      if (isSafeCssColor(val)) return val;
     }
   }
-  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(tagOrHex)) {
+  if (tagOrHex.startsWith('#') && isSafeCssColor(tagOrHex)) {
     return tagOrHex;
   }
   return DEFAULT_PALETTE.primary;

@@ -9,6 +9,7 @@ const EXAMPLE_DIR = resolve(ROOT_DIR, 'examples/obsidian-plugin');
 const OUT_DIR = resolve(ROOT_DIR, 'dist-obsidian');
 
 const pkg = JSON.parse(readFileSync(resolve(ROOT_DIR, 'package.json'), 'utf8'));
+const manifest = JSON.parse(readFileSync(resolve(EXAMPLE_DIR, 'manifest.json'), 'utf8'));
 
 await build({
   root: ROOT_DIR,
@@ -35,20 +36,9 @@ await build({
 
 mkdirSync(OUT_DIR, { recursive: true });
 
-const manifest = {
-  id: 'notula-scores',
-  name: 'Notula Music Scores',
-  version: pkg.version,
-  minAppVersion: '1.4.0',
-  description:
-    'Clean-room, KaTeX-like pure TypeScript music snippet engraving and Web Audio playback for Obsidian notes.',
-  author: 'Notula Contributors',
-  isDesktopOnly: false,
-};
-
 writeFileSync(
   resolve(OUT_DIR, 'manifest.json'),
-  JSON.stringify(manifest, null, 2) + '\n',
+  JSON.stringify({ ...manifest, version: pkg.version }, null, 2) + '\n',
   'utf8'
 );
 copyFileSync(resolve(EXAMPLE_DIR, 'styles.css'), resolve(OUT_DIR, 'styles.css'));

@@ -224,7 +224,7 @@ export interface TextBox {
 - **出处**：[smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`accidentalFlat` `U+E260`、`accidentalNatural` `U+E261`、`accidentalSharp` `U+E262`、`accidentalDoubleSharp` `U+E263`、`accidentalDoubleFlat` `U+E264`）、Gould *Behind Bars* p. 360–368 与 `EMB-04`（`MICRO-02`）共享文法。
 - **DSL 文法与 AST / 诊断码**：
   - `NoteEvent` 与 `ChordEvent` 支持等价的上方和弦标记后缀 `\ch "<chord>"` 与 `^\ch "<chord>"`，解析为 `LeadSheetChordAst { readonly text: string; readonly span: Span }`。
-  - **共享和弦文法（`parseLeadSheetChordText`，与 `EMB-04` / `MICRO-02` 共用，零代码重复）**：去除首尾空白后不得包含任何内部空白，按 `/` 至多切分 2 段：
+  - **共享和弦文法（`parseLeadSheetChordText`，与 `EMB-04` / `MICRO-02` 共用，零代码重复）**：去除首尾空白后最多 64 个 UTF-16 码元，不得包含内部空白，按 `/` 至多切分 2 段：
     - 主干须匹配 `^[A-G](##|x|#|bb|b|n)?(.*)$`（根音字母 + 可选根音变音 + 可选和弦性质/变化延伸音串，如 `maj7`、`m7`、`dim7`、`7#11`、`7b9`、`6`）；
     - 若存在 `/Bass` 斜线低音段，低音段须匹配 `^[A-G](##|x|#|bb|b|n)?$`。
   - **严格报错与恢复**：

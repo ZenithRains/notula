@@ -15,15 +15,18 @@ export {
 export {
   emitSvg,
   emitSvgHast,
+  emitSvgTree,
   type HastElementNode,
   type HastNode,
   type HastPropertyValue,
   type HastTextNode,
   type SvgEmitOptions,
+  type SvgElementNode,
 } from './svg/emitter.js';
 export {
   compileMicro,
   compileMicroHast,
+  compileMicroSvgTree,
   renderMicroToString,
   type MicroLayoutResult,
   type MicroRenderOptions,
@@ -40,6 +43,7 @@ export {
   render,
   renderToHast,
   renderToString,
+  renderToSvgTree,
   type CompileResult,
   type RenderOptions,
 } from './render.js';
