@@ -19,11 +19,11 @@ The following third-party standards, assets, and software are used in accordance
 - **Specification**: Standard Music Font Layout (SMuFL)
 - **Usage**: Canonical glyph names and Unicode Private Use Area (PUA) codepoint mappings extracted from `metadata/glyphnames.json`.
 
-## 3. smplr & SplendidGrandPiano (Playground Optional Sound Engine)
+## 3. smplr & SplendidGrandPiano (Playground and Obsidian Sound Engine)
 
 - `smplr` 1.2.1 declares the MIT License. The notice below uses the package author, danigb, and the bundled release's 2026 date. [Tagged README](https://github.com/danigb/smplr/blob/v1.2.1/README.md#license) · [Tagged package metadata](https://github.com/danigb/smplr/blob/v1.2.1/package.json) · [Release](https://github.com/danigb/smplr/releases/tag/v1.2.1)
 - `SplendidGrandPiano` uses Steinway samples with four velocity layers. AKAI released the samples into the public domain in early 2000. The upstream collection credits kinwie with fixing the samples, converting them to FLAC, and mapping them to SFZ with ARIA extensions. `smplr` fetches the Ogg or M4A versions from the `smpldsnds` mirror. [smplr piano documentation](https://github.com/danigb/smplr#splendidgrandpiano), [upstream sample credits](https://github.com/sfzinstruments/SplendidGrandPiano), [sample mirror](https://github.com/smpldsnds/sfzinstruments-splendid-grand-piano)
-- The optional engine is a Playground development dependency, excluded from `dist-lib`. The Playground fetches samples only after the user opts in to Grand Piano.
+- The sampler is bundled with the Playground and Obsidian plugin as **Grand Piano (smplr)**, the default in both interfaces. Sample requests to `smpldsnds.github.io` start only on Play when samples are needed. Both interfaces fall back to the built-in synth if loading fails or reaches the 2.5-second timeout. The published `notula/audio` entry defaults to its built-in offline synth and ships without the sampler.
 
 ```text
 MIT License

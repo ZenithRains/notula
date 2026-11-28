@@ -16,8 +16,11 @@ import {
   type PlaybackTimeline,
   type RenderOptions,
 } from '../src/index.js';
+import { loadSampledPiano } from '../examples/shared/smplr-piano.js';
 import { createPanoramaScroll } from '../src/integrations/panorama-scroll.js';
-import { cadenzaShowcase, furElise, moonlight, prelude20, raindrop } from './classical-presets.js';
+import {
+  cadenzaShowcase, furElise, liebestraumCadenza, moonlight, pathetiqueGrave, prelude20, rachmaninoffPrelude, raindrop,
+} from './classical-presets.js';
 
 interface Preset {
   readonly label: string;
@@ -524,6 +527,9 @@ bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
   { label: '35. Beethoven — Moonlight Sonata I (mm. 3–6)', code: moonlight },
   { label: '36. Chopin — Raindrop Prelude Op. 28 No. 15 (mm. 5–8)', code: raindrop },
   { label: '37. Expressive Cadenza Showcase', code: cadenzaShowcase },
+  { label: '38. Beethoven, Pathétique (Grave, mm. 1 to 4)', code: pathetiqueGrave, wrapWidth: 140 },
+  { label: '39. Liszt, Liebestraum No. 3 (First Cadenza)', code: liebestraumCadenza, wrapWidth: 140 },
+  { label: '40. Rachmaninoff, Prelude Op. 3 No. 2 (Tempo primo)', code: rachmaninoffPrelude, wrapWidth: 90 },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
@@ -560,14 +566,11 @@ metricsBadge.textContent = `${BRAVURA_METRICS.fontName} ${BRAVURA_METRICS.fontVe
 
 let activePresetIndex = 0;
 let lastStaffDsl = PRESETS[0]!.code;
-const builtInPlayer = new NotulaPlayer();
-let player = builtInPlayer;
-let grandPlayer: NotulaPlayer | undefined;
-let grandContext: AudioContext | undefined;
-let grandBackend: Promise<AudioVoiceBackend | undefined> | undefined;
-let grandLoadFailed = false;
-let playbackRequest = 0;
-let pendingPlayback = false;
+let player = new NotulaPlayer();
+let audioContext: AudioContext | undefined;
+let grandBackend: AudioVoiceBackend | undefined;
+let grandLoad: AbortController | undefined;
+let offlineFallback = false;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const panoramaPaddingX = 1.2;
 let followActive = true;
@@ -585,9 +588,12 @@ function isPanorama(): boolean {
 }
 
 function stopPlaybackUi(): void {
-  playbackRequest++;
-  pendingPlayback = false;
+  const load = grandLoad;
+  grandLoad = undefined;
+  load?.abort();
   player.stop();
+  offlineFallback = false;
+  soundStatus.textContent = '';
   activeHighlight?.clear();
   panoramaScroll.cancel();
   followActive = true;
@@ -978,179 +984,125 @@ standaloneToggle.addEventListener('change', () => {
 
 bpmInput.addEventListener('input', updateBpmUi);
 
-async function loadGrandBackend(ctx: AudioContext): Promise<AudioVoiceBackend> {
-  const { SampleLoader, Scheduler, SplendidGrandPiano } = await import('smplr');
-  const output = ctx.createGain();
-  const requests = new AbortController();
-  const loader = SampleLoader(ctx, {
-    storage: {
-      async fetch(url) {
-        const response = await fetch(url, { signal: requests.signal });
-        if (!response.ok) throw new Error(`Piano sample request failed (${response.status})`);
-        return response;
-      },
-    },
-  });
-  const scheduler = Scheduler(ctx);
-  let decodedBuffers = 0;
-  let failed = false;
-  const fail = () => {
-    if (failed) return;
-    failed = true;
-    const request = playbackRequest;
-    // Let the scheduler finish dispatching before disposing it.
-    queueMicrotask(() => {
-      const replay = request === playbackRequest && player === grandPlayer && player.isPlaying();
-      markGrandLoadFailed();
-      grandPlayer?.dispose();
-      if (replay) void playFromStart();
-    });
-  };
-  const piano = SplendidGrandPiano(ctx, {
-    destination: output,
-    loader: {
-      async load(preset, options) {
-        const buffers = await loader.load(preset, typeof options === 'function' ? { onProgress: options } : options);
-        decodedBuffers = buffers.size;
-        return buffers;
-      },
-    },
-    scheduler: {
-      schedule(event, dispatch) {
-        return scheduler.schedule(event, scheduled => {
-          if (failed || typeof scheduled !== 'object') return;
-          let started = false;
-          try {
-            // start() returns a stop function even if dispatch creates no voice.
-            dispatch({ ...scheduled, onStart: () => { started = true; } });
-            if (!started) fail();
-          } catch {
-            fail();
-          }
-        });
-      },
-      stop: () => scheduler.stop(),
-    },
-  });
-  try {
-    await piano.ready;
-    if (decodedBuffers === 0) throw new Error('No piano samples decoded');
-  } catch (error) {
-    requests.abort();
-    piano.dispose();
-    throw error;
-  }
-
-  let destination: AudioNode | undefined;
-  return {
-    sharedOutput: true,
-    noteOn(_ctx, dest, note) {
-      if (failed) return;
-      try {
-        if (destination !== dest) {
-          output.connect(dest);
-          destination = dest;
-        }
-        piano.start({
-          note: note.midi,
-          time: note.startTime,
-          duration: note.durationSec,
-          velocity: Math.round(note.velocity * 127),
-        });
-      } catch {
-        fail();
-      }
-    },
-    stopAll() {
-      piano.stop();
-      scheduler.stop();
-      output.disconnect();
-      destination = undefined;
-    },
-    dispose() {
-      scheduler.stop();
-      piano.dispose();
-    },
-  };
-}
-
-function markGrandLoadFailed(): void {
-  grandBackend = undefined;
-  grandLoadFailed = true;
-  if (soundSelect.value === 'smplr') soundStatus.textContent = 'Offline fallback';
-}
-
-async function prepareGrandPiano(): Promise<AudioVoiceBackend | undefined> {
-  if (!grandLoadFailed) soundStatus.textContent = 'Loading piano…';
-  try {
-    if (!grandContext) {
-      const AudioCtx = window.AudioContext ??
-        (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        grandContext = new AudioCtx();
-        grandPlayer = new NotulaPlayer(grandContext);
-      }
-    }
-    if (grandContext && grandContext.state !== 'running') {
-      // Safari may require a resume request in the original user gesture.
-      void grandContext.resume().catch(() => {});
-    }
-    if (grandLoadFailed) return undefined;
-    if (grandContext) {
-      grandBackend ??= loadGrandBackend(grandContext).catch(() => undefined);
-      const backend = await grandBackend;
-      if (backend) {
-        if (soundSelect.value === 'smplr') soundStatus.textContent = '';
-        return backend;
-      }
-    }
-  } catch {
-    // Context creation can also fail on browsers with audio disabled.
-  }
-  markGrandLoadFailed();
-  return undefined;
-}
-
-async function playFromStart(): Promise<void> {
-  stopPlaybackUi();
-  const request = playbackRequest;
-  const sampled = soundSelect.value === 'smplr';
-  pendingPlayback = true;
+function showStopButton(): void {
   playBtn.textContent = '■ Stop';
   playBtn.classList.add('playing');
-  const backend = sampled ? await prepareGrandPiano() : undefined;
-  if (request !== playbackRequest) return;
-  pendingPlayback = false;
-  player = sampled ? grandPlayer ?? builtInPlayer : builtInPlayer;
+}
+
+function playFromStart(backend?: AudioVoiceBackend, fallback = false): void {
+  stopPlaybackUi();
+  offlineFallback = fallback;
+  if (fallback) soundStatus.textContent = 'Offline fallback';
+  showStopButton();
   const rawBpm = bpmInput.value.trim();
   const parsedBpm = rawBpm === '' ? undefined : Number(rawBpm);
   const bpm = parsedBpm !== undefined && Number.isFinite(parsedBpm) ? parsedBpm : undefined;
-  const timeline = player.play(lastCompiledRes.ir, {
-    backend,
-    bpm,
-    playbackRate: Number(speedSelect.value) || 1,
-    onActiveEvents,
-    onEnd: stopPlaybackUi,
-  });
-  if (player.isPlaying()) playbackTimeline = timeline;
+  try {
+    const timeline = player.play(lastCompiledRes.ir, {
+      backend,
+      bpm,
+      playbackRate: Number(speedSelect.value) || 1,
+      onActiveEvents,
+      onEnd: stopPlaybackUi,
+    });
+    if (player.isPlaying()) playbackTimeline = timeline;
+  } catch {
+    stopPlaybackUi();
+  }
+}
+
+async function playSelectedSound(): Promise<void> {
+  const sampled = soundSelect.value === 'smplr';
+  try {
+    if (!audioContext) {
+      const AudioCtx = window.AudioContext ??
+        (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        audioContext = new AudioCtx();
+        player = new NotulaPlayer(audioContext);
+      }
+    }
+    const ctx = audioContext;
+    if (!sampled || !ctx) {
+      playFromStart();
+      return;
+    }
+    // Request resume while the Play gesture is still active, before loading samples.
+    if (typeof ctx.resume === 'function' && (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted')) {
+      void ctx.resume().catch(() => {});
+    }
+    if (grandBackend) {
+      playFromStart(grandBackend);
+      return;
+    }
+
+    const load = grandLoad = new AbortController();
+    soundStatus.textContent = 'Loading piano…';
+    showStopButton();
+    let backend: AudioVoiceBackend;
+    try {
+      backend = await loadSampledPiano(ctx, {
+        signal: load.signal,
+        onRuntimeError() {
+          // Let the scheduler finish dispatching before disposing it.
+          queueMicrotask(() => {
+            if (!backend || grandBackend !== backend) return;
+            const replay = player.isPlaying();
+            grandBackend = undefined;
+            player.dispose();
+            if (replay) playFromStart(undefined, true);
+          });
+        },
+      });
+    } catch {
+      if (grandLoad !== load) return;
+      grandLoad = undefined;
+      load.abort();
+      playFromStart(undefined, true);
+      return;
+    }
+    if (grandLoad !== load) {
+      try {
+        backend.dispose?.();
+      } catch {
+        // Cleanup of a superseded instrument is independent of the current playback.
+      }
+      return;
+    }
+    grandLoad = undefined;
+    grandBackend = backend;
+    playFromStart(backend);
+  } catch {
+    stopPlaybackUi();
+  }
 }
 
 playBtn.addEventListener('click', () => {
-  if (pendingPlayback || player.isPlaying()) stopPlaybackUi();
-  else void playFromStart();
+  if (grandLoad || player.isPlaying()) stopPlaybackUi();
+  else void playSelectedSound();
 });
 
 speedSelect.addEventListener('change', () => {
-  if (player.isPlaying()) void playFromStart();
+  if (player.isPlaying()) playFromStart(grandBackend, offlineFallback);
 });
 
 soundSelect.addEventListener('change', () => {
   stopPlaybackUi();
-  if (soundSelect.value === 'smplr') {
-    grandLoadFailed = false;
-    void prepareGrandPiano();
-  } else {
-    soundStatus.textContent = '';
+  if (grandBackend) {
+    grandBackend = undefined;
+    player.dispose();
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  const ctx = audioContext;
+  stopPlaybackUi();
+  grandBackend = undefined;
+  audioContext = undefined;
+  try {
+    player.dispose();
+  } finally {
+    if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
   }
 });
 

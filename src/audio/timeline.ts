@@ -1,9 +1,9 @@
-import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, pushMapArray } from '../shared.js';
+import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, STEADY_DYNAMIC_VELOCITIES, isSforzando, pushMapArray } from '../shared.js';
 import { cmp, toNumber, tryAdd, ZERO, type Rational } from '../core/rational.js';
+import { clampFinite } from '../core/number.js';
 import type { PitchLetter } from '../dsl/ast.js';
 import type {
   ArticulationIR,
-  DynamicKind,
   HairpinIR,
   MeasureEventIR,
   MeasureIR,
@@ -60,29 +60,19 @@ export interface TimelineOptions {
 export const MAX_PLAYBACK_OCCURRENCES = 512;
 export const MIN_NOTE_DURATION_SEC = 0.004;
 export const MAX_TREMOLO_SLICES = 64;
+const MAX_TIMELINE_EVENTS = 4096;
 
-const DEFAULT_VELOCITY = 0.72; // mf
-
-const STEADY_DYNAMIC_VELOCITIES: Readonly<Record<Exclude<DynamicKind, 'sfz' | 'fp'>, number>> = {
-  ppp: 0.24,
-  pp: 0.34,
-  p: 0.46,
-  mp: 0.59,
-  mf: DEFAULT_VELOCITY,
-  f: 0.84,
-  ff: 0.94,
-  fff: 1.0,
-};
+const DEFAULT_VELOCITY = STEADY_DYNAMIC_VELOCITIES.mf;
 
 interface PlaybackMeasureStep {
   readonly mIdx: number;
-  readonly saveOnEntry: boolean;
-  readonly restoreOnEntry: boolean;
-  readonly voltaReentry?: boolean;
+  saveOnEntry?: true;
+  restoreOnEntry?: true;
+  voltaReentry?: true;
 }
 
 export function midiToFrequency(midi: number): number {
-  const safeMidi = Number.isFinite(midi) ? Math.max(0, Math.min(127, midi)) : 69;
+  const safeMidi = clampFinite(midi, 0, 127) ?? 69;
   return 440 * Math.pow(2, (safeMidi - 69) / 12);
 }
 
@@ -94,11 +84,7 @@ function buildMeasureOrder(
 ): PlaybackMeasureStep[] {
   if (!expandRepeats || hasInvalidRepeats) {
     const count = Math.min(measures.length, MAX_PLAYBACK_OCCURRENCES);
-    return Array.from({ length: count }, (_, i) => ({
-      mIdx: i,
-      saveOnEntry: false,
-      restoreOnEntry: false,
-    }));
+    return Array.from({ length: count }, (_, mIdx) => ({ mIdx }));
   }
   const steps: PlaybackMeasureStep[] = [];
   let repeatStart = 0;
@@ -134,20 +120,18 @@ function buildMeasureOrder(
       savedForRepeatStart = null;
     }
 
-    let saveOnEntry = false;
-    let restoreOnEntry = false;
-    let voltaReentry = false;
+    const step: PlaybackMeasureStep = { mIdx: i };
     if (justJumpedBack) {
-      restoreOnEntry = true;
-      voltaReentry = justJumpedFromVolta;
+      step.restoreOnEntry = true;
+      if (justJumpedFromVolta) step.voltaReentry = true;
       justJumpedBack = false;
       justJumpedFromVolta = false;
     } else if (i === repeatStart && savedForRepeatStart !== repeatStart) {
-      saveOnEntry = true;
+      step.saveOnEntry = true;
       savedForRepeatStart = repeatStart;
     }
 
-    steps.push({ mIdx: i, saveOnEntry, restoreOnEntry, ...(voltaReentry ? { voltaReentry: true } : {}) });
+    steps.push(step);
 
     if (activeVoltaPass2 !== null) {
       if (i === activeVoltaPass2.ending1Start - 1) {
@@ -162,10 +146,6 @@ function buildMeasureOrder(
       }
     }
 
-    if (m.barline === '|:') {
-      repeatStart = i + 1;
-      savedForRepeatStart = null;
-    }
     if ((m.barline === ':|' || m.barline === ':|:') && !repeated.has(i)) {
       repeated.add(i);
       justJumpedBack = true;
@@ -177,7 +157,7 @@ function buildMeasureOrder(
       i = (v ? v.repeatStartMeasure : repeatStart) - 1;
       continue;
     }
-    if (m.barline === ':|:' && repeated.has(i)) {
+    if (m.barline === '|:' || m.barline === ':|:') {
       repeatStart = i + 1;
       savedForRepeatStart = null;
     }
@@ -190,37 +170,21 @@ function tiePitchKey(eventId: string, diatonicPitch: number, alter: number): str
   return `${eventId}:${diatonicPitch}:${alter}`;
 }
 
+function hasArticulation(articulations: readonly ArticulationIR[] | undefined, kind: ArticulationIR['kind']): boolean {
+  return articulations?.some(art => art.kind === kind) ?? false;
+}
 
 function getAttackBoost(articulations: readonly ArticulationIR[] | undefined): number {
-  if (!articulations || articulations.length === 0) return 1.0;
-  let hasAccent = false;
-  let hasMarcato = false;
-  for (const art of articulations) {
-    if (art.kind === 'marcato') hasMarcato = true;
-    else if (art.kind === 'accent') hasAccent = true;
-  }
-  if (hasMarcato) return 1.3;
-  if (hasAccent) return 1.2;
-  return 1.0;
+  if (hasArticulation(articulations, 'marcato')) return 1.3;
+  return hasArticulation(articulations, 'accent') ? 1.2 : 1;
 }
 
 function getGateMultiplier(articulations: readonly ArticulationIR[] | undefined): number {
-  if (!articulations || articulations.length === 0) return 1.0;
-  let hasFermata = false;
-  let hasStaccato = false;
-  let hasTenuto = false;
-  let hasMarcato = false;
-  for (const art of articulations) {
-    if (art.kind === 'fermata') hasFermata = true;
-    else if (art.kind === 'staccato') hasStaccato = true;
-    else if (art.kind === 'tenuto') hasTenuto = true;
-    else if (art.kind === 'marcato') hasMarcato = true;
+  if (hasArticulation(articulations, 'fermata')) return 1;
+  if (hasArticulation(articulations, 'staccato')) {
+    return hasArticulation(articulations, 'tenuto') ? 0.75 : 0.5;
   }
-  if (hasFermata) return 1.0;
-  if (hasStaccato && hasTenuto) return 0.75;
-  if (hasStaccato) return 0.5;
-  if (hasMarcato) return 0.7;
-  return 1.0;
+  return hasArticulation(articulations, 'marcato') ? 0.7 : 1;
 }
 
 interface FermataHold {
@@ -285,17 +249,18 @@ interface ActiveContourHp {
   readonly v1: number;
 }
 
+function interpolate(v0: number, v1: number, fraction: number): number {
+  return v0 + (v1 - v0) * Math.max(0, Math.min(1, fraction));
+}
+
 function evalActiveHp(act: ActiveContourHp, t: number): number {
   const span = act.occ.t1 - act.occ.t0;
-  if (span <= 1e-12) return act.v1;
-  const frac = Math.max(0, Math.min(1, (t - act.occ.t0) / span));
-  return act.v0 + (act.v1 - act.v0) * frac;
+  return span <= 1e-12 ? act.v1 : interpolate(act.v0, act.v1, (t - act.occ.t0) / span);
 }
 
 function evalSegmentAt(seg: ContourSegment, t: number): number {
   if (!Number.isFinite(seg.t1) || seg.t1 <= seg.t0 + 1e-12) return seg.v0;
-  const frac = Math.max(0, Math.min(1, (t - seg.t0) / (seg.t1 - seg.t0)));
-  return seg.v0 + (seg.v1 - seg.v0) * frac;
+  return interpolate(seg.v0, seg.v1, (t - seg.t0) / (seg.t1 - seg.t0));
 }
 
 function findContourSegmentAt(
@@ -351,36 +316,24 @@ function buildGainContour(
 
   const points: GainContourPoint[] = [{ offsetSec: 0, multiplier: 1 }];
   const totalDur = evEnd - evStart;
+  const addPoint = (seg: ContourSegment, time: number, stepOnly: boolean): void => {
+    const offsetSec = Math.min(totalDur, Math.max(0, time - evStart));
+    const multiplier = Math.max(0.01, evalSegmentAt(seg, time) / steadyAtAttack);
+    if (!Number.isFinite(offsetSec) || !Number.isFinite(multiplier)) return;
+    const prev = points[points.length - 1]!;
+    const sameOffset = Math.abs(offsetSec - prev.offsetSec) <= 1e-9;
+    if (sameOffset ? Math.abs(multiplier - prev.multiplier) > 1e-9 : !stepOnly) {
+      points.push({ offsetSec, multiplier });
+    }
+  };
 
   for (const seg of overlapping) {
     const segStart = Math.max(evStart, seg.t0);
     const segEnd = Math.min(evEnd, seg.t1);
     if (segEnd <= evStart + 1e-9) continue;
 
-    const startVal = evalSegmentAt(seg, segStart);
-    const startOffset = Math.min(totalDur, Math.max(0, segStart - evStart));
-    const startMult = Math.max(0.01, startVal / steadyAtAttack);
-    if (Number.isFinite(startOffset) && Number.isFinite(startMult)) {
-      const prev = points[points.length - 1]!;
-      if (
-        Math.abs(startOffset - prev.offsetSec) <= 1e-9 &&
-        Math.abs(startMult - prev.multiplier) > 1e-9
-      ) {
-        points.push({ offsetSec: startOffset, multiplier: startMult });
-      }
-    }
-
-    const endVal = evalSegmentAt(seg, segEnd);
-    const offsetSec = Math.min(totalDur, Math.max(0, segEnd - evStart));
-    const multiplier = Math.max(0.01, endVal / steadyAtAttack);
-    if (!Number.isFinite(offsetSec) || !Number.isFinite(multiplier)) continue;
-    const prev = points[points.length - 1]!;
-    if (
-      Math.abs(offsetSec - prev.offsetSec) > 1e-9 ||
-      Math.abs(multiplier - prev.multiplier) > 1e-9
-    ) {
-      points.push({ offsetSec, multiplier });
-    }
+    addPoint(seg, segStart, true);
+    addPoint(seg, segEnd, false);
   }
 
   return points.length > 1 ? points : undefined;
@@ -389,13 +342,9 @@ function buildGainContour(
 const LETTERS: readonly PitchLetter[] = ['c', 'd', 'e', 'f', 'g', 'a', 'b'];
 
 function keyAlterForLetter(letter: PitchLetter, fifths: number): number {
-  const n = Math.min(7, Math.abs(Math.trunc(fifths)));
-  if (fifths > 0) {
-    for (let i = 0; i < n; i++) if (SHARP_ORDER[i] === letter) return 1;
-  } else if (fifths < 0) {
-    for (let i = 0; i < n; i++) if (FLAT_ORDER[i] === letter) return -1;
-  }
-  return 0;
+  const sharp = fifths > 0;
+  const index = (sharp ? SHARP_ORDER : FLAT_ORDER).indexOf(letter);
+  return index >= 0 && index < Math.abs(Math.trunc(fifths)) ? (sharp ? 1 : -1) : 0;
 }
 
 function diatonicNeighborMidi(pitch: PitchIR, fifths: number, step: 1 | -1): number {
@@ -460,7 +409,7 @@ function buildOrnamentSlices(
     const stepSec = Math.min(0.085, Math.max(0.055, beatSec / 8));
     durs = [];
     let rem = dur;
-    while (rem > 1e-9) {
+    while (rem > 1e-9 && durs.length < 256) {
       if (rem <= stepSec + 1e-9) {
         if (durs.length >= 2 && rem < stepSec * 0.5) {
           durs[durs.length - 1]! += rem;
@@ -469,8 +418,10 @@ function buildOrnamentSlices(
         }
         break;
       }
+      const next = rem - stepSec;
+      if (next >= rem) return fallback;
       durs.push(stepSec);
-      rem -= stepSec;
+      rem = next;
     }
     midis = durs.map((_, i) => (i % 2 === 0 ? main : upper));
   } else if (kind === 'prall' || kind === 'mordent') {
@@ -506,10 +457,7 @@ export function buildPlaybackTimeline(
   ir: ScoreIR,
   options: TimelineOptions = {}
 ): PlaybackTimeline {
-  const overrideBpm =
-    options.bpm !== undefined && Number.isFinite(options.bpm)
-      ? clampBpm(options.bpm)
-      : undefined;
+  const overrideBpm = clampFinite(options.bpm, 10, 600);
   const expandRepeats = options.expandRepeats ?? true;
 
   const primaryMeasures = ir.staves[0]?.measures ?? ir.measures;
@@ -588,6 +536,10 @@ export function buildPlaybackTimeline(
     const mDur = measureDurationsWhole[step.mIdx]!;
     const segs: TempoSegment[] = [];
     let curB = 0;
+    const appendTempoSegment = (endBeat: number) => {
+      segs.push({ b0: curB, b1: endBeat, secPerWhole: (60 / activeQuarterBpm) * 4 });
+      curB = endBeat;
+    };
 
     if (overrideBpm === undefined) {
       const mTempos = temposByMeasure.get(step.mIdx);
@@ -595,11 +547,9 @@ export function buildPlaybackTimeline(
         for (const tm of mTempos) {
           const tb = Math.max(0, toNumber(tm.beatStart));
           if (tb > curB + 1e-12 && tb < mDur - 1e-12) {
-            segs.push({ b0: curB, b1: tb, secPerWhole: (60 / activeQuarterBpm) * 4 });
-            curB = tb;
+            appendTempoSegment(tb);
           } else if (tb >= mDur - 1e-12 && curB < mDur - 1e-12) {
-            segs.push({ b0: curB, b1: mDur, secPerWhole: (60 / activeQuarterBpm) * 4 });
-            curB = mDur;
+            appendTempoSegment(mDur);
           }
           activeQuarterBpm = clampBpm(tm.quarterBpm!);
           if (occIdx === 0 && tb <= 1e-12) {
@@ -610,12 +560,7 @@ export function buildPlaybackTimeline(
     }
 
     if (curB < mDur - 1e-12 || segs.length === 0) {
-      const rate = overrideBpm ?? activeQuarterBpm;
-      segs.push({
-        b0: curB,
-        b1: Math.max(curB, mDur),
-        secPerWhole: (60 / rate) * 4,
-      });
+      appendTempoSegment(Math.max(curB, mDur));
     }
     occTempoSegments.push(segs);
   }
@@ -638,7 +583,7 @@ export function buildPlaybackTimeline(
       for (const v of m.voices) {
         for (const ev of v.events) {
           if (ev.kind !== 'notes' && ev.kind !== 'rest') continue;
-          if (!ev.articulations?.some((a) => a.kind === 'fermata')) continue;
+          if (!hasArticulation(ev.articulations, 'fermata')) continue;
 
           const evStart = toNumber(ev.beatStart);
           const evEnd = evStart + toNumber(ev.duration);
@@ -693,8 +638,19 @@ export function buildPlaybackTimeline(
   const rawAudioEvents: AudioNoteEvent[] = [];
   const rawVisualSpans: PlaybackVisualSpan[] = [];
   const pedalIntervalsByStaff = new Map<string, PedalInterval[]>();
+  const collectionLimit = MAX_TIMELINE_EVENTS * 4;
+  let truncated = false;
 
   for (const staff of ir.staves) {
+    if (rawAudioEvents.length >= collectionLimit) break;
+    const staffLimit = Math.min(rawAudioEvents.length + MAX_TIMELINE_EVENTS, collectionLimit);
+    let staffTruncated = false;
+    const hasRoom = () => !staffTruncated;
+    // Check on emission so an exact fit can still retain any trailing rests.
+    const addEvent = (event: AudioNoteEvent): void => {
+      if (rawAudioEvents.length < staffLimit) rawAudioEvents.push(event);
+      else staffTruncated = truncated = true;
+    };
     // Index forward ties within staff
     const forwardTie = new Map<string, string>();
     for (const tie of staff.ties) {
@@ -712,7 +668,7 @@ export function buildPlaybackTimeline(
       readonly startSec: number;
       readonly durSec: number;
       readonly occStartSec: number;
-      readonly restoreOnEntry: boolean;
+      readonly restoreOnEntry?: true;
       readonly voltaReentry: boolean;
       readonly voiceId: string;
       readonly ev: NoteOrChordEventIR;
@@ -784,30 +740,21 @@ export function buildPlaybackTimeline(
     const flushContourUpTo = (targetT: number): void => {
       if (!(targetT > prevT + 1e-12)) return;
       if (activeHp !== null) {
-        if (targetT > activeHp.occ.t1 + 1e-12) {
-          if (activeHp.occ.t1 > prevT + 1e-12) {
-            pushContourSegment({
-              t0: prevT,
-              t1: activeHp.occ.t1,
-              v0: evalActiveHp(activeHp, prevT),
-              v1: activeHp.v1,
-              isHairpin: true,
-            });
-            prevT = activeHp.occ.t1;
-          }
-          steadyVel = activeHp.v1;
-          activeHp = null;
-        } else {
+        const closes = targetT > activeHp.occ.t1 + 1e-12;
+        const end = closes ? activeHp.occ.t1 : targetT;
+        if (end > prevT + 1e-12) {
           pushContourSegment({
             t0: prevT,
-            t1: targetT,
+            t1: end,
             v0: evalActiveHp(activeHp, prevT),
-            v1: evalActiveHp(activeHp, targetT),
+            v1: closes ? activeHp.v1 : evalActiveHp(activeHp, end),
             isHairpin: true,
           });
-          prevT = targetT;
-          return;
+          prevT = end;
         }
+        if (!closes) return;
+        steadyVel = activeHp.v1;
+        activeHp = null;
       }
       if (targetT > prevT + 1e-12) {
         pushContourSegment({
@@ -890,12 +837,12 @@ export function buildPlaybackTimeline(
           }
         }
         if (sliceDynamic) {
-          if (!hasStaffHairpins && sliceDynamic.kind !== 'sfz') {
+          if (!hasStaffHairpins && !isSforzando(sliceDynamic.kind)) {
             flushContourUpTo(mapTimeSec(occIdx, sliceBeat, toNumber(sliceBeat)));
           }
           if (sliceDynamic.kind === 'fp') {
             steadyVel = 0.46;
-          } else if (sliceDynamic.kind !== 'sfz') {
+          } else if (!isSforzando(sliceDynamic.kind)) {
             steadyVel = STEADY_DYNAMIC_VELOCITIES[sliceDynamic.kind];
           }
         }
@@ -909,7 +856,7 @@ export function buildPlaybackTimeline(
               const v1: number =
                 hpOcc.hp.endReason === 'dynamic' &&
                 endDyn &&
-                endDyn !== 'sfz' &&
+                !isSforzando(endDyn) &&
                 endDyn !== 'fp'
                   ? STEADY_DYNAMIC_VELOCITIES[endDyn]
                   : Math.max(
@@ -926,7 +873,7 @@ export function buildPlaybackTimeline(
         let beatAttackVel = contourAtBeat;
         let beatSustainVel: number | undefined = undefined;
         if (sliceDynamic) {
-          if (sliceDynamic.kind === 'sfz') {
+          if (isSforzando(sliceDynamic.kind)) {
             beatAttackVel = Math.min(1.0, Math.max(0.92, contourAtBeat + 0.22));
             beatSustainVel = activeHp !== null ? contourAtBeat : undefined;
           } else if (sliceDynamic.kind === 'fp') {
@@ -999,21 +946,19 @@ export function buildPlaybackTimeline(
       if (!nextEntry || (nextEntry.occIdx !== curEntry.occIdx && nextEntry.restoreOnEntry)) {
         return null;
       }
-      const isContiguous =
-        nextEntry.occIdx === curEntry.occIdx
-          ? curEntry.beatEnd !== null
-            ? cmp(curEntry.beatEnd, nextEntry.beatStart) === 0
-            : Math.abs(curEntry.startSec + curEntry.durSec - nextEntry.startSec) <= 1e-6
-          : nextEntry.occIdx === curEntry.occIdx + 1 &&
-              curEntry.beatEnd !== null &&
-              curEntry.measureEnd !== null
-            ? cmp(curEntry.beatEnd, curEntry.measureEnd) === 0 &&
-              cmp(nextEntry.beatStart, ZERO) === 0
-            : Math.abs(curEntry.startSec + curEntry.durSec - nextEntry.startSec) <= 1e-6;
+      let isContiguous: boolean;
+      if (curEntry.beatEnd && nextEntry.occIdx === curEntry.occIdx) {
+        isContiguous = cmp(curEntry.beatEnd, nextEntry.beatStart) === 0;
+      } else if (curEntry.beatEnd && curEntry.measureEnd && nextEntry.occIdx === curEntry.occIdx + 1) {
+        isContiguous = cmp(curEntry.beatEnd, curEntry.measureEnd) === 0 && cmp(nextEntry.beatStart, ZERO) === 0;
+      } else {
+        isContiguous = Math.abs(curEntry.startSec + curEntry.durSec - nextEntry.startSec) <= 1e-6;
+      }
       return isContiguous ? { nextEvId, nextEntry } : null;
     };
 
     for (const entry of orderedNotes) {
+      if (!hasRoom()) break;
       const { occIdx, startSec: hostStartSec, durSec: hostDurSec, voiceId, ev } = entry;
 
       // Schedule grace notes just before host onset (allowing raw negative pre-roll)
@@ -1024,6 +969,7 @@ export function buildPlaybackTimeline(
         const totalGrace = graceDur * graceCount;
         let gStart = hostStartSec - totalGrace;
         for (const ge of ev.gracePrefix) {
+          if (!hasRoom()) break;
           let graceBaseVel = entry.steadyVel;
           if (hasStaffHairpins && !(entry.voltaReentry && gStart < entry.occStartSec - 1e-9)) {
             const segAtGrace = findContourSegmentAt(contourSegments, gStart);
@@ -1036,7 +982,8 @@ export function buildPlaybackTimeline(
           }
           const graceVel = Math.max(0.1, graceBaseVel * 0.76);
           for (const gp of ge.notes) {
-            rawAudioEvents.push({
+            if (!hasRoom()) break;
+            addEvent({
               eventId: ge.id,
               staffId: staff.id,
               voiceId,
@@ -1089,7 +1036,7 @@ export function buildPlaybackTimeline(
             : 0;
       }
 
-      for (let pIdx = 0; pIdx < ev.notes.length; pIdx++) {
+      for (let pIdx = 0; pIdx < ev.notes.length && hasRoom(); pIdx++) {
         const pitch = ev.notes[pIdx]!;
         const forward = findContiguousNextEntry(entry, pitch.diatonicPitch, pitch.alter);
         const segStart = hostStartSec;
@@ -1169,7 +1116,7 @@ export function buildPlaybackTimeline(
           const subContour = hasStaffHairpins
             ? buildGainContour(contourSegments, startSec, startSec + durationSec)
             : undefined;
-          rawAudioEvents.push({
+          addEvent({
             eventId: ev.id,
             staffId: staff.id,
             voiceId,
@@ -1197,7 +1144,7 @@ export function buildPlaybackTimeline(
             entry.beatSec
           );
           const ornNonFirstVel = delayed ? velocity : entry.sustainVel ?? velocity;
-          for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+          for (let sIdx = 0; sIdx < slices.length && hasRoom(); sIdx++) {
             const sl = slices[sIdx]!;
             emitSubdividedSlice(
               sl.midi,
@@ -1221,7 +1168,7 @@ export function buildPlaybackTimeline(
           const stepSec = pitchDurSec / sliceCount;
           const sliceDur = Math.max(MIN_NOTE_DURATION_SEC, stepSec * 0.88);
           const freqHz = midiToFrequency(pitch.midi);
-          for (let k = 0; k < sliceCount; k++) {
+          for (let k = 0; k < sliceCount && hasRoom(); k++) {
             emitSubdividedSlice(
               pitch.midi,
               freqHz,
@@ -1369,13 +1316,17 @@ export function buildPlaybackTimeline(
       : rawVisualSpans;
 
   audioEvents.sort((a, b) => a.startSec - b.startSec || a.midi - b.midi);
+  if (audioEvents.length > MAX_TIMELINE_EVENTS) {
+    audioEvents.length = MAX_TIMELINE_EVENTS;
+    truncated = true;
+  }
   visualSpans.sort(
     (a, b) =>
       a.startSec - b.startSec ||
       a.endSec - b.endSec ||
       (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0)
   );
-  let totalDurationSec = tCursor + shiftSec;
+  let totalDurationSec = truncated ? 0 : tCursor + shiftSec;
   for (const ev of audioEvents) {
     totalDurationSec = Math.max(totalDurationSec, ev.startSec + ev.durationSec);
   }

@@ -1,5 +1,7 @@
 import { hasOwn } from '../dsl/ast.js';
 import { isSafeCssColor } from '../core/color.js';
+import { clampFinite } from '../core/number.js';
+import { sanitizeXmlChars } from '../core/text.js';
 import {
   BRAVURA_GLYPH_PATHS,
   type GlyphPathMap,
@@ -75,14 +77,10 @@ function fmtSvgScale(n: number): string {
 }
 
 export function sanitizeFinite(val: number | undefined, fallback: number, min: number, max: number): number {
-  if (val === undefined || !Number.isFinite(val)) return fallback;
-  return Math.max(min, Math.min(max, val));
+  return clampFinite(val, min, max) ?? fallback;
 }
 
-export function sanitizeXmlChars(str: string): string {
-  // Unicode mode preserves valid surrogate pairs while removing lone surrogates.
-  return str.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff\ufffe\uffff]/gu, '');
-}
+export { sanitizeXmlChars };
 
 export function escapeXml(str: string): string {
   return sanitizeXmlChars(str)
@@ -184,6 +182,18 @@ export function buildSvgGlyphNode(
   pathMap: GlyphPathMap,
   includeEventId = false
 ): SvgElementNode {
+  if (item.forteSuffixX !== undefined) {
+    const { forteSuffixX, ...lead } = item;
+    const trailing: GlyphBox = { ...lead, glyphName: 'dynamicFFF' };
+    return {
+      tagName: 'g',
+      attrs: { 'aria-label': 'sffff' },
+      children: [
+        buildSvgGlyphNode(lead, gx, gy, pxPerSp, standalone, metrics, pathMap, includeEventId),
+        buildSvgGlyphNode(trailing, gx + forteSuffixX * pxPerSp, gy, pxPerSp, standalone, metrics, pathMap, includeEventId),
+      ],
+    };
+  }
   const roleClass = item.role === 'breathMark' ? 'notula-breath-mark' : `notula-${item.role}`;
   const attrs: Record<string, string> = {
     class: `notula-glyph ${roleClass}`,

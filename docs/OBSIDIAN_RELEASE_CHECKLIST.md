@@ -16,7 +16,13 @@ Plugin ID `notula-scores` · First release target `0.5.0`
 - [ ] In Reading view and Live Preview on each platform, open a `notula` fence. Confirm score rendering, `</>` source toggle and return, theme contrast, settings, directive overrides, and clean re-rendering after editing.
 - [ ] Resize or rotate the device in Wrap mode. In Panorama, verify scrolling, playback following, and resuming follow after a manual scroll.
 - [ ] Play, stop, and replay after changing speed. Verify that changing notes, closing the view, or disabling the plugin cleans up playback and controls.
-- [ ] Review the sources and built `main.js` for zero `innerHTML` and zero `eval`. With the vault offline, verify scores and synthesized playback still work. Check the network log for zero plugin-initiated requests with default settings.
+- [ ] Review the sources and built `main.js` for zero `innerHTML` and zero `eval`. With the vault offline, verify scores render. Check the network log for zero sample requests when opening, editing, and rendering scores or changing the sound selection.
+
+- [ ] Confirm **Grand Piano (smplr)** is selected by default in Obsidian and the Playground. Verify only Play can trigger downloads from `smpldsnds.github.io`. On iOS, test the first Play after opening the app or page with a suspended audio context.
+- [ ] Select **Built-in Synth (Offline)** in Obsidian or **Built-in Piano (Offline)** in the Playground and verify Play makes zero sample requests. In Obsidian, also test `% notula: sound=builtin` and the block toolbar. Check Stop, sound switching, playing another block, and closing a note or disabling the plugin during loading. Confirm that the source toggle preserves loading, playback, and highlighting.
+- [ ] Stall the sample host and verify **Offline fallback** plays the built-in synth after about 2.5 seconds. Repeat with an HTTP 200 `text/html` response and verify immediate fallback. Check the settings disclosure and root plugin README for the sample host, reason for access, and offline toggle. [Obsidian developer policies](https://docs.obsidian.md/community-directory/developer-policies#disclosures)
+- [ ] Verify `notula/audio` defaults to the offline synth with zero runtime dependencies. Check `dist-lib` and the `npm pack` tarball for the absence of sampler code.
+- [ ] Confirm the MIT notice for `smplr` is present in bundled `main.js` and the release README and notices credit the public-domain SplendidGrandPiano Steinway samples.
 
 ## Publish and submit
 

@@ -1,6 +1,6 @@
-import { copyFileSync, realpathSync } from 'node:fs';
+import { copyFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { searchForWorkspaceRoot } from 'vite';
 import { defineConfig } from 'vitest/config';
 
@@ -9,6 +9,7 @@ export default defineConfig(({ mode }) => ({
     name: 'playground-license-notices',
     apply: 'build',
     closeBundle() {
+      mkdirSync(resolve('dist'), { recursive: true });
       for (const filename of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
         copyFileSync(resolve(filename), resolve('dist', filename));
       }
@@ -19,7 +20,10 @@ export default defineConfig(({ mode }) => ({
     // Vitest imports compiled documentation fixtures from the system temp directory.
     fs: mode === 'test' ? { allow: [searchForWorkspaceRoot(process.cwd()), realpathSync(tmpdir())] } : undefined,
   },
-  build: { target: 'safari14' },
+  build: {
+    target: 'safari14',
+    assetsInlineLimit: filePath => basename(filePath) === 'logo-light.svg' ? false : undefined,
+  },
   test: {
     include: ['tests/**/*.test.ts'],
   },

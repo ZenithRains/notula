@@ -1,19 +1,34 @@
 import { isSafeCssColor } from '../core/color.js';
+import { clampFinite } from '../core/number.js';
+import { pushMapArray } from '../shared.js';
 import { renderToHast, renderToString, renderToSvgTree, type RenderOptions } from '../render.js';
-import { sanitizeXmlChars, type HastNode } from '../svg/emitter.js';
+import { sanitizeFinite, sanitizeXmlChars, type HastNode } from '../svg/emitter.js';
 import { mountSvgNode } from '../svg/dom.js';
 import { compileMicroHast, renderMicroToString } from '../micro/micro.js';
 import { isNotulaInlineCode, isRenderedNotula } from './markdown-dom.js';
+import { observeResize } from './resize.js';
 
 export type { HastNode };
 
-export interface NotulaPluginOptions {
+export interface MarkdownNotulaOptions {
   readonly standalone?: boolean; // default true
   readonly defaultPxPerSp?: number; // default 12
   readonly maxWidthSp?: number;
   readonly emPerSp?: number;
   readonly palette?: Readonly<Record<string, string>>;
   readonly color?: string; // default 'currentColor'
+  readonly maxBlocks?: number; // default 128, Infinity disables the limit
+  readonly maxInline?: number; // default 512, Infinity disables the limit
+}
+
+export type NotulaPluginOptions = MarkdownNotulaOptions;
+
+export function normalizeBlockBudget(maxBlocks?: number): number {
+  return Math.max(0, Math.floor(maxBlocks ?? 128) || 0);
+}
+
+function renderBudget(options: MarkdownNotulaOptions) {
+  return { blocks: normalizeBlockBudget(options.maxBlocks), inline: Math.floor(options.maxInline ?? 512) };
 }
 
 function resolveEmbedColor(color?: string): string {
@@ -25,14 +40,6 @@ interface ParsedFenceConfig {
   readonly maxWidth?: number;
   readonly pxPerSp?: number;
   readonly standalone?: boolean;
-}
-
-function sanitizeOptionalFinite(val: number | undefined, min: number, max: number): number | undefined {
-  return val === undefined || !Number.isFinite(val) ? undefined : Math.max(min, Math.min(max, val));
-}
-
-function sanitizeFinite(val: number | undefined, fallback: number, min: number, max: number): number {
-  return sanitizeOptionalFinite(val, min, max) ?? fallback;
 }
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -51,10 +58,10 @@ export function parseFenceParams(info: string): ParsedFenceConfig {
     if (tok === 'compact' || tok === 'micro' || tok === 'display') mode = tok;
     else if (tok.startsWith('maxWidth=')) {
       const n = Number(tok.slice(9));
-      if (Number.isFinite(n) && n > 0) maxWidth = sanitizeOptionalFinite(n, 12, 500);
+      if (Number.isFinite(n) && n > 0) maxWidth = clampFinite(n, 12, 500);
     } else if (tok.startsWith('pxPerSp=')) {
       const n = Number(tok.slice(8));
-      if (Number.isFinite(n) && n > 0) pxPerSp = sanitizeOptionalFinite(n, 4, 64);
+      if (Number.isFinite(n) && n > 0) pxPerSp = clampFinite(n, 4, 64);
     } else if (tok === 'standalone=false') standalone = false;
     else if (tok === 'standalone=true') standalone = true;
   }
@@ -67,14 +74,14 @@ function buildRenderOptions(
   pluginOpts: NotulaPluginOptions
 ): RenderOptions {
   const defaultPxPerSp = sanitizeFinite(pluginOpts.defaultPxPerSp, 12, 4, 64);
-  const defaultMaxWidth = sanitizeOptionalFinite(pluginOpts.maxWidthSp, 12, 500);
+  const defaultMaxWidth = clampFinite(pluginOpts.maxWidthSp, 12, 500);
   const emPerSp = sanitizeFinite(pluginOpts.emPerSp, 0.25, 0.05, 2);
   return {
     mode: fenceCfg.mode ?? 'display',
     pxPerSp: sanitizeFinite(fenceCfg.pxPerSp, defaultPxPerSp, 4, 64),
     maxWidth:
       fenceCfg.maxWidth !== undefined
-        ? sanitizeOptionalFinite(fenceCfg.maxWidth, 12, 500)
+        ? clampFinite(fenceCfg.maxWidth, 12, 500)
         : defaultMaxWidth,
     standalone: fenceCfg.standalone ?? pluginOpts.standalone ?? true,
     sizeUnit: fenceCfg.mode === 'compact' ? 'em' : 'px',
@@ -104,6 +111,7 @@ export interface MarkdownItLike<
   TInlineRest extends readonly unknown[] = readonly any[],
 > {
   renderer: {
+    render?(tokens: any[], ...rest: any[]): string;
     rules: {
       fence?: MarkdownItRenderRule<TFenceToken, TFenceRest>;
       code_inline?: MarkdownItRenderRule<TInlineToken, TInlineRest>;
@@ -122,16 +130,37 @@ export function notulaMarkdownItPlugin<
 ): void {
   const defaultFence = md.renderer.rules.fence;
   const defaultCodeInline = md.renderer.rules.code_inline;
+  const render = md.renderer.render;
+  let budget: ReturnType<typeof renderBudget> | undefined;
+  const ruleBudgets = new WeakMap<object, ReturnType<typeof renderBudget>>();
+  const getBudget = (tokens: object) => {
+    if (budget) return budget;
+    let current = ruleBudgets.get(tokens);
+    if (!current) ruleBudgets.set(tokens, current = renderBudget(pluginOpts));
+    return current;
+  };
+  if (render) md.renderer.render = function (tokens, ...rest) {
+    const previous = budget;
+    budget = renderBudget(pluginOpts);
+    try {
+      return render.call(this, tokens, ...rest);
+    } finally {
+      budget = previous;
+    }
+  };
   const standalone = pluginOpts.standalone ?? true;
   const emPerSp = sanitizeFinite(pluginOpts.emPerSp, 0.25, 0.05, 2);
   const color = resolveEmbedColor(pluginOpts.color);
 
   md.renderer.rules.fence = (tokens, idx, ...rest) => {
     const tok = tokens[idx];
+    let isNotula = false;
     if (tok) {
       const info = tok.info.trim();
-      const lang = info.split(/\s+/)[0] ?? '';
-      if (lang === 'notula') {
+      isNotula = /^notula(?:\s|$)/.test(info);
+      const remaining = getBudget(tokens);
+      if (isNotula && remaining.blocks > 0) {
+        remaining.blocks--;
         const cfg = parseFenceParams(info);
         if (cfg.mode === 'micro') {
           const svg = renderMicroToString(tok.content.trim(), {
@@ -147,19 +176,22 @@ export function notulaMarkdownItPlugin<
     }
     return defaultFence
       ? defaultFence(tokens, idx, ...rest)
-      : `<pre><code>${escapeHtml(tok?.content ?? '')}</code></pre>\n`;
+      : `<pre><code${isNotula ? ' class="language-notula"' : ''}>${escapeHtml(tok?.content ?? '')}</code></pre>\n`;
   };
 
   md.renderer.rules.code_inline = (tokens, idx, ...rest) => {
     const tok = tokens[idx];
-    if (tok) {
+    const remaining = getBudget(tokens);
+    if (tok && remaining.inline > 0) {
       const raw = tok.content;
       if (raw.startsWith('notula:')) {
+        remaining.inline--;
         const expr = raw.slice('notula:'.length).trim();
         const svg = renderMicroToString(expr, { standalone, palette: pluginOpts.palette, color });
         return `<span class="notula-inline notula-micro-wrap">${svg}</span>`;
       }
       if (raw.startsWith('notula-compact:')) {
+        remaining.inline--;
         const dsl = raw.slice('notula-compact:'.length).trim();
         const svg = renderToString(dsl, {
           mode: 'compact',
@@ -196,6 +228,7 @@ function getTextContent(root: HastNode): string {
 
 function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): HastNode {
   if (!root.children) return root;
+  const budget = renderBudget(pluginOpts);
   const standalone = pluginOpts.standalone ?? true;
   const emPerSp = sanitizeFinite(pluginOpts.emPerSp, 0.25, 0.05, 2);
   const color = resolveEmbedColor(pluginOpts.color);
@@ -230,6 +263,11 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
         ? (code.properties!.className as string[])
         : [];
       if (code.type === 'element' && code.tagName === 'code' && classes.includes('language-notula')) {
+        if (!(budget.blocks > 0)) {
+          top.outChildren.push(child);
+          continue;
+        }
+        budget.blocks--;
         const text = getTextContent(code);
         const meta = typeof code.data?.meta === 'string' ? code.data.meta : '';
         const cfg = meta.trim().length > 0 ? parseFenceParams(`notula ${meta}`) : {};
@@ -259,8 +297,13 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
     }
 
     if (child.type === 'element' && child.tagName === 'code' && !top.inPre) {
+      if (!(budget.inline > 0)) {
+        top.outChildren.push(child);
+        continue;
+      }
       const text = getTextContent(child);
       if (text.startsWith('notula:')) {
+        budget.inline--;
         const svgHast = compileMicroHast(text.slice('notula:'.length).trim(), {
           standalone,
           palette: pluginOpts.palette,
@@ -275,6 +318,7 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
         continue;
       }
       if (text.startsWith('notula-compact:')) {
+        budget.inline--;
         const svgHast = renderToHast(text.slice('notula-compact:'.length).trim(), {
           mode: 'compact',
           sizeUnit: 'em',
@@ -329,7 +373,7 @@ export function renderNotulaInElement(
 ): { destroy(): void } {
   const doc = root.ownerDocument ?? document;
   const pxPerSp = sanitizeFinite(options.defaultPxPerSp, 12, 4, 64);
-  const maxWidthSp = sanitizeOptionalFinite(options.maxWidthSp, 12, 500);
+  const maxWidthSp = clampFinite(options.maxWidthSp, 12, 500);
   const emPerSp = sanitizeFinite(options.emPerSp, 0.25, 0.05, 2);
   const ink = {
     standalone: options.standalone ?? true,
@@ -340,37 +384,31 @@ export function renderNotulaInElement(
     mountSvgNode(doc, target, renderToSvgTree(dsl, { ...ink, ...settings }));
   };
 
-  const hostMap = new Map<Element, Set<BlockRecord>>();
+  const budget = renderBudget(options);
+  const hostMap = new Map<HTMLElement, BlockRecord[]>();
 
   // Block elements: <pre><code class="language-notula">
   const blockCodes = Array.from(root.querySelectorAll('pre > code.language-notula'));
   for (const codeEl of blockCodes) {
+    if (!(budget.blocks > 0)) break;
     const pre = codeEl.parentElement;
     if (!pre || isRenderedNotula(codeEl)) continue;
+    budget.blocks--;
     const dsl = codeEl.textContent ?? '';
     const wrapper = doc.createElement('div');
     wrapper.className = 'notula-block';
     wrapper.setAttribute?.('data-notula-rendered', '1');
     pre.replaceWith(wrapper);
 
-    const host: Element = wrapper.parentElement ?? root;
-    const rawW = (host as { clientWidth?: number }).clientWidth ?? 0;
+    const host = wrapper.parentElement ?? root;
+    const rawW = host.clientWidth;
     const initialMaxW =
       maxWidthSp ??
       (Number.isFinite(rawW) && rawW > 0 ? quantizeBlockWidthSp(rawW, pxPerSp) : undefined);
 
-    const record: BlockRecord = {
-      target: wrapper,
-      dsl,
-      lastMaxWidthSp: initialMaxW,
-    };
-
-    let records = hostMap.get(host);
-    if (!records) {
-      records = new Set();
-      hostMap.set(host, records);
+    if (options.autoResize && options.maxWidthSp === undefined) {
+      pushMapArray(hostMap, host, { target: wrapper, dsl, lastMaxWidthSp: initialMaxW });
     }
-    records.add(record);
 
     mount(wrapper, dsl, { pxPerSp, maxWidth: initialMaxW });
   }
@@ -378,8 +416,10 @@ export function renderNotulaInElement(
   // Inline elements: <code>notula:...</code> / <code>notula-compact:...</code>
   const inlineCodes = Array.from(root.querySelectorAll('code'));
   for (const codeEl of inlineCodes) {
+    if (!(budget.inline > 0)) break;
     const raw = codeEl.textContent ?? '';
     if (!isNotulaInlineCode(codeEl, raw)) continue;
+    budget.inline--;
     const span = doc.createElement('span');
     span.className = 'notula-inline';
     const micro = raw.startsWith('notula:');
@@ -388,44 +428,21 @@ export function renderNotulaInElement(
     codeEl.replaceWith(span);
   }
 
-  let observer: ResizeObserver | null = null;
-  const Observer = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
-  if (
-    options.autoResize &&
-    options.maxWidthSp === undefined &&
-    hostMap.size > 0 &&
-    Observer
-  ) {
-    observer = new Observer((entries) => {
-      if (!observer) return;
-      for (const entry of entries) {
-        const records = hostMap.get(entry.target);
-        if (!records) continue;
-        const rawW =
-          entry.contentRect && Number.isFinite(entry.contentRect.width)
-            ? entry.contentRect.width
-            : ((entry.target as { clientWidth?: number }).clientWidth ?? 0);
-        if (!Number.isFinite(rawW) || rawW <= 0) continue;
-
-        const nextMaxW = quantizeBlockWidthSp(rawW, pxPerSp);
-        for (const rec of records) {
-          if (rec.lastMaxWidthSp === nextMaxW) continue;
-          rec.lastMaxWidthSp = nextMaxW;
-          mount(rec.target, rec.dsl, { pxPerSp, maxWidth: nextMaxW });
-        }
+  const cleanups: Array<() => void> = [];
+  for (const [host, records] of hostMap) {
+    cleanups.push(observeResize(host, width => {
+      const nextMaxW = quantizeBlockWidthSp(width, pxPerSp);
+      for (const rec of records) {
+        if (rec.lastMaxWidthSp === nextMaxW) continue;
+        rec.lastMaxWidthSp = nextMaxW;
+        mount(rec.target, rec.dsl, { pxPerSp, maxWidth: nextMaxW });
       }
-    });
-    for (const host of hostMap.keys()) {
-      observer.observe(host);
-    }
+    }, doc.defaultView?.ResizeObserver));
   }
 
   return {
     destroy(): void {
-      const currentObserver = observer;
-      observer = null;
-      hostMap.clear();
-      currentObserver?.disconnect();
+      for (const cleanup of cleanups.splice(0)) cleanup();
     },
   };
 }

@@ -1,25 +1,63 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-    <img src="docs/assets/logo-light.svg" alt="" width="48" height="40">
-  </picture>
-  <h1>Notula</h1>
-  <a href="https://github.com/ZenithRains/notula/actions/workflows/ci.yml"><img src="https://github.com/ZenithRains/notula/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-78716c?style=flat-square" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/runtime_deps-0-78716c?style=flat-square" alt="0 runtime deps">
-  <img src="https://img.shields.io/badge/index-107%20kB%20gz-78716c?style=flat-square" alt="Index: about 107 kB gzip">
+  <p>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+      <img src="docs/assets/wordmark-light.svg" alt="Notula" width="220">
+    </picture>
+  </p>
+  <p>
+    <a href="https://github.com/ZenithRains/notula/actions/workflows/ci.yml"><img src="https://github.com/ZenithRains/notula/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-78716c?style=flat-square" alt="License: MIT"></a>
+    <img src="https://img.shields.io/badge/runtime_deps-0-78716c?style=flat-square" alt="0 runtime deps">
+    <img src="https://img.shields.io/badge/index-107%20kB%20gz-78716c?style=flat-square" alt="Index: about 107 kB gzip">
+  </p>
 </div>
 
 Notula 将短小的乐谱片段渲染为 SVG，可嵌入网页和 Markdown。
 
-[本地 Playground](#local-playground) · [语法](docs/SYNTAX.md) · [集成](docs/INTEGRATIONS.md) · [English](README.md)
+[本地 Playground](#local-playground) · [语法](docs/SYNTAX.md) · [集成](docs/INTEGRATIONS.md) · [llms.txt](llms.txt) · [English](README.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
-  <img src="docs/assets/hero-light.svg" alt="《致爱丽丝》开头的钢琴大谱表，含跨谱表符杠" width="840">
+  <img src="docs/assets/hero-light.svg" alt="《悲怆》奏鸣曲开头四小节，含附点节奏和九连音" width="840">
 </picture>
 
-*贝多芬《致爱丽丝》，WoO 59，弱起及第 1 至 4 小节（Poco moto）。跨谱表重新排版，以纯 SVG 路径绘制。* [诺尔版，1867 年](https://www.lvbeethoven.org/wp-content/uploads/2018/12/Nohl_02.jpg)
+*贝多芬《C 小调第八钢琴奏鸣曲〈悲怆〉》，Op. 13，第一乐章 Grave，第 1 至 4 小节。* [布赖特科普夫与黑特尔，莱比锡，1862 年，第 121 页](https://imslp.org/wiki/Special:ReverseLookup/243128)
+
+<details>
+<summary>Notula DSL source</summary>
+
+```text
+\grandStaff {
+  \staff {
+    \clef treble \key c \minor \time C
+    <ees g c'>4\fp~ <ees g c'>16.[ <g c' g'>32 <g b d'>16. <g c' ees'>32]
+    <a! c' ees'>4( <b d'>8) r8 |
+    <b! d' f'>4\fp~ <b d' f'>16.[ <b d' f'>32 <b d' g'>16. <b d' aes'>32]
+    <b d' aes'>4( <c' ees' g'>8) r8 | \break
+    <fis' a'! c''>4\fp~ <fis' a' c''>16.[ <fis' a' c''>32
+    <fis' a' d''>16. <fis' a' ees''>32]
+    <fis' a' ees''>4\sf( <d' g' d''>16-.) r32
+    <fis' a' c''>32[ <fis' a' d''>16. <fis' a' ees''>32] |
+    <fis' a'! ees''>4\sf\>( <d' g' d''>8\p\<[-. <g' c'' e''!>8]
+    <aes' c'' f''!>8[)-. aes''8\sf]\!~
+    aes''32[ g''64( aes'' bes'' aes'' g'' f'']
+    ees''!64[ d'' c'' bes']
+    \tuplet 9/8 { aes'128[ g' f' ees' d' f' aes' f' d']) } |
+  }
+  \staff {
+    \clef bass \key c \minor \time C
+    <c, ees, g, c>4~ <c, ees, g, c>16.[ ees32 d16. c32]
+    fis4( g8) r16. aes,!32 |
+    aes4~ aes16.[ aes32 g16. f!32] ees4~ ees8 r16. ees32 | \break
+    ees'4~ ees'16.[ ees'32 d'16. c'32]
+    c'4( b16-.) r32 ees'32[ d'16. c'32] |
+    c'4( b8[ <bes c' e'!>8] <aes! c' f'!>8)-. r8 <bes,, bes,>4\sf |
+  }
+}
+```
+
+</details>
 
 ## 快速开始
 
@@ -34,7 +72,7 @@ const svg = renderToString(source, { standalone: true });
 playScore(source, { bpm: 96 });
 ```
 
-从浏览器点击事件调用播放函数。默认音色由 Web Audio 在本地合成。采样钢琴可通过 `AudioVoiceBackend` 接入，示例见[集成指南](docs/INTEGRATIONS.md#optional-sampled-piano)。
+从浏览器点击事件调用播放函数。npm 入口 `notula/audio` 默认使用 Web Audio 本地合成，可离线播放，运行时依赖为零。其他应用可通过 `AudioVoiceBackend` 接入采样钢琴。[集成指南](docs/INTEGRATIONS.md#optional-sampled-piano)
 
 <a name="local-playground"></a>
 ### 本地 Playground
@@ -45,35 +83,114 @@ playScore(source, { bpm: 96 });
 npm ci && npm run dev
 ```
 
+Playground 默认使用 **Grand Piano (smplr)**。渲染和编辑乐谱时不会请求音频采样。点击 **Play** 后，才会按需从 `smpldsnds.github.io` 下载属于公有领域的施坦威钢琴采样。加载失败或达到 2.5 秒超时后，播放器自动使用内置音源并显示 **Offline fallback**。可在音源菜单中一键切换至 **Built-in Piano (Offline)**。
+
 发布到 npm 前，可运行 `npm run build:lib` 后用 `npm pack` 打包，并将生成的压缩包安装到应用中。使用 Node.js 22.18 或更新版本时，可在构建后运行 `npm run docs:assets` 重新生成下方预览和页首图标。
 
-## 和声分析
+## Obsidian 播放
+
+Obsidian 插件也默认使用 **Grand Piano (smplr)**，仅在点击播放时按需下载采样，加载失败或超时后自动使用离线音源。可在 **Default Sound** 中一键切换至 **Built-in Synth (Offline)**，也可在单个谱例的工具栏选择 **Synth**，或在代码块首行添加 `% notula: sound=builtin`。采样器随 Playground 和 Obsidian 插件提供。[插件指南与联网说明](examples/obsidian-plugin/README.md#playback-and-network-use)
+
+## 密集和弦
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/pedagogy-dark.svg">
-  <img src="docs/assets/pedagogy-light.svg" alt="肖邦 C 小调前奏曲，低音谱表下方标有罗马数字" width="840">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chords-dark.svg">
+  <img src="docs/assets/chords-light.svg" alt="拉赫玛尼诺夫 Tempo primo 段，含密集和弦、重升记号与低音八度" width="840">
 </picture>
 
-*肖邦《C 小调前奏曲》，Op. 28 No. 20，第 1 至 4 小节（Largo）。低音谱表下方附有编者添加的罗马数字和声分析。* [布赖特科普夫与黑特尔版，1839 年](https://s9.imslp.org/files/imglnks/usimg/9/95/IMSLP85374-PMLP02344-Chopin_Op_28_Breitkopf_6088_first.pdf#page=32)
-
-## 华彩段
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cadenza-dark.svg">
-  <img src="docs/assets/cadenza-light.svg" alt="A 小调钢琴华彩段，包含倚音、五连音、颤音、八度线与踏板" width="840">
-</picture>
-
-*原创 A 小调钢琴华彩段。自由拍旋律从倚音和五连音展开，经高八度震音后回到带踏板的琶音和弦。*
+*拉赫玛尼诺夫《升 C 小调前奏曲》，Op. 3 No. 2，Tempo primo 开头四小节。原版为四谱表，此处为双谱表钢琴缩编谱，踏板标记由编者添加。* [古特海尔，莫斯科，1893 年版后印本，第 4 至 5 页](https://sibleydigitalscores.lib.rochester.edu/files/original/413984/39087018824120piano.pdf#page=4)
 
 <details>
 <summary>Notula DSL source</summary>
 
 ```text
-\clef treble \key a \minor \cadenzaOn
-\acciaccatura { e'32[ f' gis'] } a'4\p\<
-\tuplet 5/4 { b'16[ c'' d'' e'' f''] } e''4\trill |
-\ottava 1 a'''8[ gis''' f''' e'''] d'''4\tremolo 32\f \ottava 0 |
-b'8[ gis'] <a c' e' a'>2\arpeggio\pp\sustainOn r4\sustainOff |.
+\grandStaff {
+  \staff {
+    \clef treble \key cis \minor \time C
+    << {
+      r8 <cis'' e'' gis'' cis'''>8\fff[-> <e'' gis'' b'' e'''>->
+      <dis'' fisis'' ais'' dis'''>]-> r8 <d'' fis'' bis'' d'''>8-> r8 <bis' dis'' fis'' bis''!>8-> |
+      r8 <cis'' e'' gis'' cis'''>8\sffff[-> <e'' gis'' b'' e'''>->
+      <dis'' fisis'' ais'' dis'''>]-> r8 <d'' fis'' bis'' d'''>8-> r8 <bis' dis'' fis'' bis''!>8-> | \break
+      r8 <cis'' e'' gis'' cis'''>8[-> <gis'' cis''' gis'''>-> <fis'' cis''' fis'''>]->
+      r8 <e'' fis'' a'' e'''>8-> r8 <dis'' fis'' a'' dis'''>8-> |
+      r8 <e'' gis'' b'' e'''>8[-> <b'' e''' b'''>-> <a'' e''' a'''>]->
+      r8 <gis'' ais'' cis''' gis'''>8-> r8 <fisis'' ais'' cis''' fisis'''>8-> |
+    } \\ {
+      <cis e gis cis'>2-> <a! a'!>4-> <gis gis'>4-> |
+      <cis e gis cis'>2-> <a! a'!>4-> <gis gis'>4-> |
+      <cis e gis cis'>2-> <c' c''>4-> <b b'>4-> |
+      <e gis b e'>2-> <e' e''>4-> <dis' dis''>4-> |
+    } >>
+  }
+  \staff {
+    \clef bass \key cis \minor \time C
+    << {
+      r8 <e gis cis' e'>8[-> <gis b e' gis'>-> <fisis ais dis' fisis'>]->\sustainOff
+      r8 <fis bis d' fis'>8-> r8 <dis fis bis! dis'>8-> |
+      r8 <e gis cis' e'>8[-> <gis b e' gis'>-> <fisis ais dis' fisis'>]->\sustainOff
+      r8 <fis bis d' fis'>8-> r8 <dis fis bis! dis'>8-> | \break
+      r8 <e gis cis' e'>8[-> <b cis' gis' b'>-> <a cis' fis' a'>]->\sustainOff
+      r8 <fis a e' fis'>8-> r8 <fis a dis' fis'>8-> |
+      r8 <gis b e' gis'>8[-> <dis'! e' b' dis''!>-> <cis' e' a' cis''>]->\sustainOff
+      r8 <ais cis' gis' ais'>8-> r8 <ais cis' fisis' ais'>8-> |
+    } \\ {
+      <cis,, e,, gis,, cis,>2->\sustainOn <a,,! a,!>4-> <gis,, gis,>4-> |
+      <cis,, e,, gis,, cis,>2->\sustainOn <a,,! a,!>4-> <gis,, gis,>4-> |
+      <cis,, e,, gis,, cis,>2->\sustainOn <c, c>4-> <b,, b,>4-> |
+      <e,, gis,, b,, e,>2->\sustainOn <e, e>4-> <dis, dis>4-> |
+    } >>
+  }
+}
+```
+
+</details>
+
+## 华彩段
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cadenza-dark.svg">
+  <img src="docs/assets/cadenza-light.svg" alt="《爱之梦》第三首的第一段华彩，含跨谱表符杠、八度线及编者添加的踏板标记" width="840">
+</picture>
+
+*李斯特《降 A 大调爱之梦》第三首，S. 541，第一段华彩。采用跨谱表排版，踏板标记由编者添加。* [基斯特纳，莱比锡，1850 年，第 18 页](https://s9.imslp.org/files/imglnks/usimg/6/63/IMSLP13549-Liszt_-_S541_Liebestraume_%28kistner_1st_ed%29.pdf#page=17)
+
+<details>
+<summary>Notula DSL source</summary>
+
+```text
+\grandStaff {
+  \staff {
+    \clef treble \key aes \major \cadenzaOn
+    s2. | r16 s8.
+    <fes' aes'>8[ <ees' g'> <aes' des''> <g' bes'>
+    <des'' fes''>\< <bes' ees''> <fes'' aes''> <ees'' g''> <aes'' des'''> <g'' bes''>
+    \ottava 1 <des''' fes'''> <bes'' ees'''> <fes''' aes'''> <ees''' g'''>\!
+    <aes''' des''''> <g''' bes'''>
+    <des'''' fes''''>( <bes''' ees''''> <des'''' fes''''> <bes''' ees''''> <aes''' des''''> <g''' bes'''>)
+    <fes''' aes'''>( <ees''' g'''> <fes''' aes'''> <ees''' g'''> <des''' fes'''> <bes'' ees'''>)] \ottava 0
+    | \break
+    <aes'' des'''>8[( <g'' bes''> <aes'' des'''> <g'' bes''> <fes''! aes''> <ees'' g''>)
+    <des'' fes''>( <bes' ees''> <des'' fes''> <bes' ees''> <aes' des''> <g' bes'>)]
+    <aes' des''>8\<[ <g' bes'> <aes' des''> <g' bes'> <aes' des''> <g' bes'>
+    <aes' des''> <g' bes'> <aes' des''> <g' bes'> <aes' des''> <g' bes'>]\!
+    <aes' des''>8\>[ <g' bes'> <aes' des''> <g' bes'> <aes' des''> <g' bes'>
+    <aes' des''> <g' bes'> <aes' des''> <g' bes'> <aes' des''> <g' bes'>]\!
+    r16 r16\fermata d''!4 ||
+  }
+  \staff {
+    \clef bass \key aes \major \cadenzaOn
+    ees,8\p[( bes, des g \staffUp bes des'] \staffDown |
+    \clef treble fes'8[ ees')] r16 s8.
+    fes'8[ ees' aes' g' des'' bes' fes'' ees'' aes'' g'' des''' bes'' fes''' ees'''
+    \ottava 1 aes'''( g''' aes''' g''' fes''' ees''') des'''( bes'' des''' bes'' aes'' g'')] \ottava 0
+    | \break
+    fes''!8[( ees'' fes'' ees'' des'' bes') aes'( g' aes' g' fes' ees')]
+    fes'8\sustainOn[ ees' fes' ees' fes' ees' fes' ees' fes' ees' fes' ees'8\sustainOff]
+    fes'8\sustainOn[ ees' fes' ees' fes' ees' fes' ees' fes' ees' fes' ees']
+    r2.\sustainOff ||
+  }
+}
 ```
 
 </details>

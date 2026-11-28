@@ -38,6 +38,26 @@ import { MockElement, mockDocument, readSvgTree, SVG_NS } from './helpers/dom.js
 import type { LayoutTree } from '../src/layout/types.js';
 
 describe('Security & Robustness Guards', () => {
+  it('rejects inherited prototype names as commands and sustain marks', () => {
+    for (const score of [String.raw`c4-\constructor d4`, String.raw`c4\toString d4`, String.raw`c4-\valueOf d4`]) {
+      const ast = parse(score);
+      expect(ast.diagnostics).toContainEqual(expect.objectContaining({ code: 'PARSE_UNKNOWN_COMMAND' }));
+      expect(ast.statements.map(stmt => stmt.kind)).toEqual(['note', 'note']);
+      expect(ast.statements[0]).toMatchObject({ pedals: undefined });
+    }
+  });
+
+  it('bounds Obsidian header scanning with 32,000 spaces and a Unicode line separator', () => {
+    const source = '% notula:' + ' '.repeat(32_000) + 'audio=off\u2028zoom=1.25';
+    const start = performance.now();
+    const header = parseNotulaBlockHeader(source);
+    expect(performance.now() - start).toBeLessThan(5);
+    expect(header).toEqual({});
+    const atLimit = '% notula:' + ' '.repeat(1006) + 'audio=off';
+    expect(parseNotulaBlockHeader(atLimit + 'site')).toEqual({});
+    expect(parseNotulaBlockHeader(atLimit + '\nc4')).toEqual({ audio: 'off' });
+  });
+
   describe('Rational overflow-safe primitives', () => {
     it('tryRational returns null for invalid/unsafe inputs and reduces valid inputs', () => {
       expect(tryRational(NaN, 1)).toBeNull();
@@ -625,7 +645,7 @@ describe('Stage 1 rendering boundaries', () => {
     expect(micro.tagName).toBe('svg');
     expect(score.diagnostics.filter(item => item.code === 'PARSE_ANNOTATION_LIMIT')).toHaveLength(1);
     expect(score.layout.items.filter(item => item.role === 'analysisAbove')).toHaveLength(64);
-    expect(header).toEqual({ zoom: 1.25 });
+    expect(header).toEqual({});
     expect(fence.mode).toBe('compact');
   });
 });

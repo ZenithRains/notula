@@ -36,7 +36,7 @@ export function chooseGroupStemDirection(
 }
 
 export interface BeamSegment {
-  readonly level: number; // 0 = primary, 1 = 16th, 2 = 32nd
+  readonly level: number; // 0 = primary, 4 = 128th
   readonly startIndex: number;
   readonly endIndex: number;
   readonly xStart: number;

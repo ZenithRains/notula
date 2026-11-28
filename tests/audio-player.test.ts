@@ -69,6 +69,31 @@ afterEach(() => {
 });
 
 describe('NotulaPlayer context lifecycle', () => {
+  it('ends playback once and clears polling when a caller-owned context closes', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    const ctx = new LegacyContext();
+    const player = new NotulaPlayer(ctx as unknown as AudioContext);
+    players.push(player);
+    const onActiveEvents = vi.fn();
+    const onEnd = vi.fn();
+    const stopAll = vi.fn();
+    player.play("c'1", { backend: { noteOn: vi.fn(), stopAll }, onActiveEvents, onEnd });
+    ctx.currentTime += 0.25;
+    vi.advanceTimersByTime(40);
+    expect(player.isPlaying()).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await ctx.close();
+    vi.advanceTimersByTime(200);
+    expect(player.isPlaying()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(stopAll).toHaveBeenCalledOnce();
+    expect(onActiveEvents.mock.lastCall?.[0]).toEqual([]);
+    expect(onActiveEvents.mock.lastCall?.[1]).toBeCloseTo(0.2);
+    expect(onEnd).toHaveBeenCalledOnce();
+  });
+
   it('resumes an interrupted context before scheduling playback', async () => {
     class InterruptedContext extends LegacyContext {
       override state = 'interrupted';

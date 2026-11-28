@@ -41,28 +41,52 @@ function packCoordinates(path) {
   });
 }
 
+function packPath(path) {
+  // Bézier controls are usually closer to the previous control than to the
+  // segment origin. Store successive deltas on each axis for c and q.
+  const curves = path.replace(/([cq])([^A-Za-z]+)/g, (_, command, body) => {
+    const stride = command === 'c' ? 6 : 4;
+    const coordinates = body.match(/-?\d+/g).map(Number);
+    const deltas = coordinates.map((value, index) =>
+      index % stride < 2 ? value : value - coordinates[index - 2]);
+    return command + deltas.join(' ');
+  });
+  return packCoordinates(curves);
+}
+
 function unpackCoordinates(path) {
   let result = '';
   let followsNumber = false;
+  let curveStride = 0;
+  let curveIndex = 0;
+  const previous = [0, 0];
   for (let i = 0; i < path.length; i++) {
     const token = path.charAt(i);
     let code = digits.indexOf(token);
     let number;
     if (token === largeCoordinate) {
       const end = path.indexOf(token, i + 1);
-      number = path.slice(i + 1, end);
+      number = Number(path.slice(i + 1, end));
       i = end;
     } else if (code >= 0) {
       if (code >= singleCodeCount) {
         code = singleCodeCount + (code - singleCodeCount) * digits.length + digits.indexOf(path.charAt(++i));
       }
-      number = String(code % 2 === 0 ? code / 2 : -(code + 1) / 2);
+      number = code % 2 === 0 ? code / 2 : -(code + 1) / 2;
     } else {
       result += token;
       followsNumber = false;
+      curveStride = token === 'c' ? 6 : token === 'q' ? 4 : 0;
+      curveIndex = 0;
       continue;
     }
-    if (followsNumber && !number.startsWith('-')) result += ' ';
+    if (curveStride) {
+      const axis = curveIndex % 2;
+      if (curveIndex >= 2) number += previous[axis] ?? 0;
+      previous[axis] = number;
+      curveIndex = (curveIndex + 1) % curveStride;
+    }
+    if (followsNumber && number >= 0) result += ' ';
     result += number;
     followsNumber = true;
   }
@@ -78,7 +102,7 @@ function generatePathsModule(payload) {
   const { paths, ...metadata } = payload;
   const fragments = PATH_FRAGMENTS.map(packCoordinates);
   const encoded = Object.entries(paths).map(([name, path]) => {
-    const coordinates = packCoordinates(path);
+    const coordinates = packPath(path);
     if (coordinates.search(PATH_TOKEN_PATTERN) >= 0) throw new Error(`Path token in ${name}`);
     const packed = fragments.reduce((value, fragment, i) =>
       value.replaceAll(fragment, PATH_TOKENS[i]), coordinates);

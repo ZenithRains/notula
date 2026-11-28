@@ -49,8 +49,12 @@ body {
 
 .brand {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
+}
+
+.brand-logo {
+  flex: none;
 }
 
 .brand-title {

@@ -99,12 +99,12 @@
 ### `DYN-01` DSL 力度指令、SMuFL `opticalCenter` 锚点与多声部归一 `[VERIFIED-SMUFL]`
 - **出处**：[spec/smufl-mvp-metrics.json](file:///Users/catoarcus/Scores/spec/smufl-mvp-metrics.json)（`Bravura 1.482`）与 W3C SMuFL `opticalCenter` 规范。
 - **定义**：
-  1. **支持指令（10 种 `DynamicKind`）**：
+  1. **支持指令（12 种 `DynamicKind`）**：
      - 稳态力度（8 种）：`\ppp`、`\pp`、`\p`、`\mp`、`\mf`、`\f`、`\ff`、`\fff`；
-     - 瞬态力度（2 种）：`\sfz`、`\fp`。
+     - 瞬态力度（4 种）：`\sf`、`\sfz`、`\sffff`、`\fp`。
      - 默认自动置下（`placement: 'auto'` 排版解析为 `'below'`），支持显式 `^\<dyn>`（`'above'`）与 `_\<dyn>`（`'below'`）。
   2. **宿主约束与 IR 归一**：
-     - 音符与和弦支持全部 10 种力度；休止符（`r<dur>`）与空白占位符（`s<dur>`）仅支持 8 种稳态力度，附着 `\sfz` / `\fp` 报 `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX`；
+     - 音符与和弦支持全部 12 种力度；休止符（`r<dur>`）与空白占位符（`s<dur>`）仅支持 8 种稳态力度，附着任一瞬态力度时报 `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX`；
      - 倚音内力度报警告 `IR_UNSUPPORTED_GRACE_MARK` 并忽略；孤立力度报 `PARSE_ORPHAN_POSTFIX`；
      - 同事件多力度冲突报警告 `IR_CONFLICTING_DYNAMIC`（保留首个种类或首个显式方向）；复调 `<< v1 \\ v2 >>` 内同谱表同拍位出现多个力度时，归并至 `v1`（若种类或显式方向冲突则报警告 `IR_CONFLICTING_DYNAMIC`，若 `v1` 为 `'auto'` 则继承 `v2` 显式方向）。
   3. **Bravura 1.482 力度字形与 `opticalCenter` 真值表 `[VERIFIED-SMUFL]`**：
@@ -121,12 +121,16 @@
 | `f` | `dynamicForte` | `U+E522` | `[-0.564, -0.608]` | `[1.456, 1.776]` | `1.256` | `-1.82` | `+0.2` |
 | `ff` | `dynamicFF` | `U+E52F` | `[-0.54, -0.608]` | `[2.44, 1.776]` | `1.852` | `-2.392` | `+0.588` |
 | `fff` | `dynamicFFF` | `U+E530` | `[-0.62, -0.608]` | `[3.32, 1.776]` | `2.472` | `-3.092` | `+0.848` |
+| `sf` | `dynamicSforzando1` | `U+E536` | `[0, -0.608]` | `[2.416, 1.776]` | `1.3` | `-1.3` | `+1.116` |
 | `sfz` | `dynamicSforzato` | `U+E539` | `[0, -0.608]` | `[2.932, 1.776]` | `1.76` | `-1.76` | `+1.172` |
 | `fp` | `dynamicFortePiano` | `U+E534` | `[-0.564, -0.608]` | `[2.476, 1.776]` | `1.5` | `-2.064` | `+0.976` |
 
+- **组合力度**：`\sffff` 以 `dynamicSforzando1` 与 `dynamicFFF` 共用基线。后半字形相对于前半字形的水平偏移为 `advance(sf) + advance(ff) - 2 * advance(f)`，两字形的联合墨迹边界参与排版。
+- **黄金测试乐句**：`c'4\sf e'4\sffff` 的第二个力度在排版树里占一个联合包围框，独立 SVG 输出两个 SMuFL 路径。
+
 - **可测不变量（Invariants）**：
-  - 全部 10 个力度字形的 `DynamicLocalSpec` 水平边界满足 `Math.abs((rightInkRel - leftInkRel) - gm.width) < 1e-9`。
-  - Standalone `<path>` 模式下，全部 10 个力度字形与 10 个奏法字形均具备非空矢量路径 `d` 且无 `<text class="notula-glyph">`。
+  - 11 个独立力度字形的 `DynamicLocalSpec` 水平边界满足 `Math.abs((rightInkRel - leftInkRel) - gm.width) < 1e-9`。
+  - Standalone `<path>` 模式下，全部力度与奏法字形均具备非空矢量路径 `d` 且无 `<text class="notula-glyph">`。
 
 ---
 

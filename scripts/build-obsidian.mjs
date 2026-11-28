@@ -11,8 +11,13 @@ const OUT_DIR = resolve(ROOT_DIR, 'dist-obsidian');
 const pkg = JSON.parse(readFileSync(resolve(ROOT_DIR, 'package.json'), 'utf8'));
 const manifest = JSON.parse(readFileSync(resolve(EXAMPLE_DIR, 'manifest.json'), 'utf8'));
 
+const notices = readFileSync(resolve(ROOT_DIR, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+const smplrLicense = /^```text\n(MIT License[\s\S]*?)\n```$/m.exec(notices)?.[1];
+if (!smplrLicense) throw new Error('Missing smplr MIT license in THIRD_PARTY_NOTICES.md');
+
 await build({
   root: ROOT_DIR,
+  configFile: false,
   logLevel: 'warn',
   build: {
     outDir: OUT_DIR,
@@ -29,6 +34,8 @@ await build({
       external: ['obsidian'],
       output: {
         exports: 'auto',
+        inlineDynamicImports: true,
+        banner: `/*! smplr\n${smplrLicense}\n*/`,
       },
     },
   },

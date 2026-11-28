@@ -31,7 +31,8 @@
 
 .notula-obsidian-block:hover > .notula-obsidian-toolbar .notula-obsidian-secondary,
 .notula-obsidian-block:focus-within > .notula-obsidian-toolbar .notula-obsidian-secondary,
-.notula-obsidian-toolbar.is-follow-paused .notula-obsidian-secondary {
+.notula-obsidian-toolbar.is-follow-paused .notula-obsidian-secondary,
+.notula-obsidian-secondary.has-sound-status {
   opacity: 1;
   pointer-events: auto;
 }
@@ -73,6 +74,16 @@
 .notula-obsidian-toolbar button:disabled {
   cursor: default;
   opacity: 0.55;
+}
+
+.notula-obsidian-sound-status {
+  color: var(--text-muted, currentColor);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.notula-obsidian-sound-status[hidden] {
+  display: none;
 }
 
 .notula-obsidian-play-btn {
@@ -177,4 +188,31 @@
 
 .notula-score .notula-playing.notula-graceSlash {
   stroke: var(--interactive-accent, var(--accent, #2563eb)) !important;
+}
+
+@media print {
+  .notula-obsidian-toolbar,
+  .notula-obsidian-source {
+    display: none;
+  }
+
+  .notula-block {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    color: #000;
+    background: #fff;
+    border: 0;
+  }
+
+  .notula-obsidian-stage[hidden] {
+    display: block;
+  }
+
+  .notula-obsidian-stage.is-panorama {
+    overflow: visible;
+  }
+
+  .notula-obsidian-stage.is-panorama > svg {
+    max-width: 100%;
+  }
 }

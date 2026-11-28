@@ -7,7 +7,7 @@
   "fontName": "Bravura",
   "fontVersion": 1.482,
   "unit": "sp (staff space, 1 em = 4 sp)",
-  "glyphCount": 123,
+  "glyphCount": 130,
   "engravingDefaults": {
     "arrowShaftThickness": 0.16,
     "barlineSeparation": 0.4,
@@ -455,6 +455,90 @@
         ]
       }
     },
+    "flag64thUp": {
+      "codepoint": "U+E246",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -3.248
+      ],
+      "bBoxNE": [
+        1.044,
+        1.388
+      ],
+      "width": 1.044,
+      "height": 4.636,
+      "advanceWidth": 1.048,
+      "anchors": {
+        "stemUpNW": [
+          0,
+          1.172
+        ]
+      }
+    },
+    "flag64thDown": {
+      "codepoint": "U+E247",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -1.504
+      ],
+      "bBoxNE": [
+        1.092,
+        3.248
+      ],
+      "width": 1.092,
+      "height": 4.752,
+      "advanceWidth": 1.1,
+      "anchors": {
+        "stemDownSW": [
+          0,
+          -1.244
+        ]
+      }
+    },
+    "flag128thUp": {
+      "codepoint": "U+E248",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -3.248
+      ],
+      "bBoxNE": [
+        1.044,
+        2.132
+      ],
+      "width": 1.044,
+      "height": 5.38,
+      "advanceWidth": 1.036,
+      "anchors": {
+        "stemUpNW": [
+          0,
+          1.9
+        ]
+      }
+    },
+    "flag128thDown": {
+      "codepoint": "U+E249",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -2.32
+      ],
+      "bBoxNE": [
+        1.092,
+        3.248
+      ],
+      "width": 1.092,
+      "height": 5.568,
+      "advanceWidth": 1.1,
+      "anchors": {
+        "stemDownSW": [
+          0,
+          -2.076
+        ]
+      }
+    },
     "restWhole": {
       "codepoint": "U+E4E3",
       "unicode": "",
@@ -549,6 +633,38 @@
       "width": 1.452,
       "height": 3.704,
       "advanceWidth": 1.452,
+      "anchors": null
+    },
+    "rest64th": {
+      "codepoint": "U+E4E9",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -3.012
+      ],
+      "bBoxNE": [
+        1.692,
+        1.72
+      ],
+      "width": 1.692,
+      "height": 4.732,
+      "advanceWidth": 1.696,
+      "anchors": null
+    },
+    "rest128th": {
+      "codepoint": "U+E4EA",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -3
+      ],
+      "bBoxNE": [
+        1.94,
+        2.756
+      ],
+      "width": 1.94,
+      "height": 5.756,
+      "advanceWidth": 1.94,
       "anchors": null
     },
     "accidentalDoubleFlat": {
@@ -1463,6 +1579,27 @@
       "anchors": {
         "opticalCenter": [
           2.472,
+          0
+        ]
+      }
+    },
+    "dynamicSforzando1": {
+      "codepoint": "U+E536",
+      "unicode": "",
+      "bBoxSW": [
+        0,
+        -0.608
+      ],
+      "bBoxNE": [
+        2.416,
+        1.776
+      ],
+      "width": 2.416,
+      "height": 2.384,
+      "advanceWidth": 2.416,
+      "anchors": {
+        "opticalCenter": [
+          1.3,
           0
         ]
       }

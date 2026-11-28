@@ -11,7 +11,7 @@ import {
   makeTextBox,
   tempoNoteGlyphForUnit,
 } from '../layout/annotations.js';
-import { DYNAMIC_GLYPH_MAP, ORNAMENT_GLYPH_MAP } from '../layout/articulations.js';
+import { buildSffffGlyph, DYNAMIC_GLYPH_MAP, ORNAMENT_GLYPH_MAP } from '../layout/articulations.js';
 import { CLEF_SPECS } from '../layout/staff.js';
 import {
   shiftItem,
@@ -333,7 +333,14 @@ export function compileMicroCore(
       const dynG = mapLookup(DYNAMIC_GLYPH_MAP, tok.name);
       if (dynG) {
         const gm = metrics.glyphs[dynG];
-        pushScaledGlyph(dynG, 0, 0.45, Math.min(0.85, 2.2 / Math.max(0.1, gm.height)), 'dynamic');
+        const scale = Math.min(0.85, 2.2 / Math.max(0.1, gm.height));
+        if (tok.name === 'sffff') {
+          const dynamic = buildSffffGlyph(cursorX, 0.45, scale, metrics);
+          pushItem(dynamic);
+          cursorX = dynamic.bbox.maxX;
+        } else {
+          pushScaledGlyph(dynG, 0, 0.45, scale, 'dynamic');
+        }
         continue;
       }
 
