@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { hasOwn } from '../src/dsl/ast.js';
+import { createNotulaObsidianPluginClass } from '../src/integrations/obsidian.js';
+import { MockObsidianPlugin, mockObsidianModule } from './helpers/obsidian.js';
 import {
   compile,
   renderToHast,
@@ -7,9 +9,6 @@ import {
   type HastElementNode,
   type HastNode,
 } from '../src/index.js';
-
-vi.mock('notula', () => import('../src/index.js'));
-vi.mock('notula/audio', () => import('../src/audio/index.js'));
 
 function collectHastElements(node: HastNode): HastElementNode[] {
   const out: HastElementNode[] = [];
@@ -144,7 +143,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
   });
 
   it('isolates Play/Stop state across multiple NotulaObsidianPlugin blocks', async () => {
-    const { default: NotulaObsidianPlugin } = await import('../examples/obsidian-plugin/main.js');
+    const NotulaObsidianPlugin = createNotulaObsidianPluginClass(MockObsidianPlugin, mockObsidianModule);
 
     const origDocument = (globalThis as { document?: unknown }).document;
     const origWindow = (globalThis as { window?: unknown }).window;
@@ -320,18 +319,10 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
 
     try {
       const plugin = new NotulaObsidianPlugin();
-      let handler:
-        | ((source: string, el: HTMLElement, ctx: { addChild(c: { onunload(): void }): void }) => void)
-        | null = null;
-      plugin.onload({
-        registerMarkdownCodeBlockProcessor(_lang, fn) {
-          handler = fn;
-        },
-      });
-      expect(handler).not.toBeNull();
-      expect(headEl.children).toHaveLength(1);
-      expect(headEl.children[0]!.textContent).toContain('.notula-playing.notula-notehead');
-      expect(headEl.children[0]!.textContent).toContain('.notula-playing.notula-graceSlash');
+      await plugin.onload();
+      const handler = plugin.codeProcessors.get('notula');
+      expect(handler).toBeDefined();
+      expect(headEl.children).toHaveLength(0);
 
       const blockAEl = makeFakeEl('div', 600);
       const blockBEl = makeFakeEl('div', 600);
@@ -348,12 +339,12 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
       const playBtnA = blockAEl.children[0]!.children[0]!.children[0]!;
       const stageA = blockAEl.children[0]!.children[1]!;
       const playBtnB = blockBEl.children[0]!.children[0]!.children[0]!;
-      expect(playBtnA.textContent).toBe('Play');
-      expect(playBtnB.textContent).toBe('Play');
+      expect(playBtnA.textContent).toBe('▶');
+      expect(playBtnB.textContent).toBe('▶');
 
       playBtnA.listeners.click!();
-      expect(playBtnA.textContent).toBe('Stop');
-      expect(playBtnB.textContent).toBe('Play');
+      expect(playBtnA.textContent).toBe('■');
+      expect(playBtnB.textContent).toBe('▶');
 
       // Advance past lookahead -> ev-1 highlighted on block A, then ResizeObserver re-renders stageA
       audioCtxInstance.currentTime = 0.05;
@@ -369,25 +360,26 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
       expect(ev1AfterResize.every((n) => n.classList.contains('notula-playing'))).toBe(true);
 
       playBtnB.listeners.click!();
-      expect(playBtnA.textContent).toBe('Play');
-      expect(playBtnB.textContent).toBe('Stop');
+      expect(playBtnA.textContent).toBe('▶');
+      expect(playBtnB.textContent).toBe('■');
 
       playBtnB.listeners.click!();
-      expect(playBtnB.textContent).toBe('Play');
+      expect(playBtnB.textContent).toBe('▶');
 
       const blockPopoutEl = makeFakeEl('div', 600);
       const popoutHead = makeFakeEl('head', 0);
       const popoutDoc = {
         head: popoutHead,
         getElementById: (id: string) => popoutHead.children.find((c) => c.id === id) ?? null,
-        createElement: (tag: string) => makeFakeEl(tag),
+        createElement: vi.fn((tag: string) => makeFakeEl(tag)),
       };
       blockPopoutEl.ownerDocument = popoutDoc;
       handler!("\\clef treble g'4 a'4 |.", blockPopoutEl as unknown as HTMLElement, {
         addChild: (c) => childrenB.push(c),
       });
-      expect(popoutHead.children).toHaveLength(1);
-      expect(popoutHead.children[0]!.textContent).toContain('.notula-playing.notula-notehead');
+      expect(popoutHead.children).toHaveLength(0);
+      expect(popoutDoc.createElement).toHaveBeenCalledWith('button');
+      expect(blockPopoutEl.children[0]!.children[1]!.innerHTML).toContain('notula-notehead');
 
       childrenA[0]?.onunload();
       childrenB[0]?.onunload();

@@ -44,7 +44,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "metrics:extract": "node scripts/extract-smufl-metrics.mjs && node scripts/extract-smufl-paths.mjs",
-    "metrics:paths": "node scripts/extract-smufl-paths.mjs"
+    "metrics:paths": "node scripts/extract-smufl-paths.mjs",
+    "docs:assets": "node scripts/generate-readme-assets.mjs"
   },
   "devDependencies": {
     "obsidian": "1.14.4",

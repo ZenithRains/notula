@@ -366,7 +366,7 @@
 - **设计要求**：
   1. **零运行期依赖结构化插件工厂（`src/integrations/obsidian.ts`）**：
      - 严格禁止从 `'obsidian'` 直接导入任何符号，亦**不得**从 `src/integrations/index.ts` 重导出（避免拉大 `dist-lib/integrations.js` Gzip 体积）；
-     - 仅依赖结构化接口：`ObsidianChildLike`、`ObsidianMarkdownContextLike`、`ObsidianPluginLike`、`ObsidianPluginCtor<T>` 与 `NotulaObsidianOptions`；
+     - 宿主类型均在仓库内以结构描述，包括 `ObsidianChildLike`、`ObsidianMarkdownContextLike`、`ObsidianAppLike`、`ObsidianPluginLike`、`ObsidianPluginCtor<T>` 与 `NotulaObsidianOptions<T>`；
      - 导出 `createNotulaObsidianPluginClass(BasePlugin, opts?)` 返回 `class NotulaObsidianPlugin extends BasePlugin`（通过模块级 `WeakMap` 隔离每实例生命周期状态，兼容 `strict: true`、`noImplicitOverride: true`、`noUncheckedIndexedAccess: true` 与 `declaration: true`）。
   2. **双处理器路由、深色模式自适应与惰性试听高亮**：
      - **围栏代码块处理器**（`registerMarkdownCodeBlockProcessor('notula', ...)`）：在 `.notula-obsidian-block.notula-block[data-notula-rendered="1"]` 容器内同步调用 `compile(source, renderOpts)`，默认 `standalone: true` 与 `color: 'currentColor'`（自动继承 Obsidian 浅/深色主题文本前景）；当未显式指定 `maxWidthSp` 时，挂载 `ResizeObserver` 按 `0.5 sp` 量化宽（`Math.floor(Math.max(24, rawW / pxPerSp - 2) * 2) / 2`）重排 `stageEl.innerHTML` 而不破坏工具栏；仅当 `opts.enableAudio !== false` 且乐谱包含发声音符（`ev.kind === 'notes'`）时渲染 `.notula-obsidian-toolbar` 与 `.notula-obsidian-play-btn`（`▶ Play` / `■ Stop`），并在首次点击时**惰性创建** `NotulaPlayer` 与 `attachPlaybackHighlight(stageEl)` 切换 `.notula-playing` 高亮（跨块互斥停止）。
@@ -378,6 +378,6 @@
        - `dist-obsidian/manifest.json`（`id: "notula-scores"`、`name: "Notula Music Scores"`、同步 `package.json` 版本号、`minAppVersion: "1.4.0"`、`isDesktopOnly: false`）；
        - `dist-obsidian/styles.css`（基于 `--background-*` / `--text-normal` / `--interactive-accent` 的暗黑/浅色主题自适应样式与 `.notula-playing` 高亮规则）。
 - **可测不变量（Invariants）**：
-  - `src/integrations/obsidian.ts` 与 `package.json` 不包含对 `'obsidian'` 的运行期依赖或第三方包引入，且 `dist-lib/integrations.js` 闭包体积不受影响；
+  - `src/integrations/obsidian.ts` 与生成的 `dist-lib/integrations/obsidian.d.ts` 均无 `'obsidian'` 导入，`package.json` 无该包的运行期依赖，且 `dist-lib/integrations.js` 闭包体积不受影响；
   - `dist-obsidian/main.js` 除 `'obsidian'` 外不存在任何未解析 `require(...)`，经 `new Function('require', 'module', 'exports', code)` 传入 mock `{ Plugin }` 实例化后可正常注册 `'notula'` 与行内后处理器并渲染 `<path class="notula-glyph` 独立矢量 SVG；
   - `onunload()` 与 `ctx.addChild` 卸载均能幂等断开观察器并停止试听高亮。

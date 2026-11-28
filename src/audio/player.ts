@@ -5,6 +5,7 @@ import { buildPlaybackTimeline, type AudioNoteEvent, type PlaybackTimeline } fro
 
 export interface AudioPlayerOptions {
   readonly bpm?: number;
+  readonly playbackRate?: number;
   readonly expandRepeats?: boolean;
   readonly waveform?: 'piano' | 'triangle' | 'sine';
   readonly volume?: number; // 0..1, default 0.35
@@ -14,6 +15,7 @@ export interface AudioPlayerOptions {
 }
 
 const CLOCK_EPS = 1e-9;
+const pianoWaves = new WeakMap<AudioContext, PeriodicWave>();
 
 export class NotulaPlayer {
   private ctx: AudioContext | null = null;
@@ -22,10 +24,12 @@ export class NotulaPlayer {
   private rafId: number | null = null;
   private pollTimer: ReturnType<typeof globalThis.setInterval> | null = null;
   private playing = false;
+  private disposing = false;
   private sessionId = 0;
   private activeCallback: ((activeEventIds: readonly string[], elapsedSec: number) => void) | null =
     null;
   private baseStart: number | null = null;
+  private playbackRate = 1;
   private lastElapsedSec = 0;
   private lastTotalDurationSec = 0;
   private prevActiveKey = '';
@@ -35,7 +39,7 @@ export class NotulaPlayer {
   }
 
   play(scoreOrDsl: ScoreIR | string, options: AudioPlayerOptions = {}): PlaybackTimeline {
-    this.stop();
+    if (!this.disposing) this.stop();
     if (
       this.playing ||
       this.pollTimer !== null ||
@@ -55,6 +59,10 @@ export class NotulaPlayer {
       bpm,
       expandRepeats: options.expandRepeats,
     });
+    if (this.disposing) return timeline;
+    const rate = Number.isFinite(options.playbackRate)
+      ? Math.max(0.25, Math.min(4, options.playbackRate!))
+      : 1;
 
     const AudioCtx =
       typeof window !== 'undefined'
@@ -75,6 +83,7 @@ export class NotulaPlayer {
     const mySession = ++this.sessionId;
     this.activeCallback = options.onActiveEvents ?? null;
     this.baseStart = null;
+    this.playbackRate = rate;
     this.lastElapsedSec = 0;
     this.lastTotalDurationSec = timeline.totalDurationSec;
     this.prevActiveKey = '';
@@ -169,20 +178,32 @@ export class NotulaPlayer {
         compressor.ratio.value = 4;
         const masterGain = this.ctx.createGain();
         masterGain.gain.value = volume;
-        compressor.connect(masterGain);
+        if (typeof ctx.createWaveShaper === 'function') {
+          // Leave headroom for peaks that pass through the compressor's attack.
+          const limiterInput = ctx.createGain();
+          limiterInput.gain.value = 0.5;
+          const limiter = ctx.createWaveShaper();
+          limiter.curve = Float32Array.of(-0.97, -0.9, -0.75, -0.48, 0, 0.48, 0.75, 0.9, 0.97);
+          compressor.connect(limiterInput);
+          limiterInput.connect(limiter);
+          limiter.connect(masterGain);
+        } else {
+          compressor.connect(masterGain);
+        }
         masterGain.connect(this.ctx.destination);
         this.masterGain = masterGain;
 
         for (const ev of timeline.events) {
-          this.scheduleNote(this.ctx, compressor, baseStart + ev.startSec, ev, waveform);
+          this.scheduleNote(ctx, compressor, baseStart + ev.startSec / rate, ev, waveform, rate);
         }
       }
 
+      const tick = (): void => stepTick((ctx.currentTime - baseStart) * rate);
       const tickFromClock = (): void => {
         this.rafId = null;
         if (!this.playing || this.sessionId !== mySession || !this.ctx) return;
         if (this.ctx.state !== 'running') return;
-        stepTick(this.ctx.currentTime - baseStart);
+        tick();
         if (
           this.playing &&
           this.sessionId === mySession &&
@@ -199,10 +220,10 @@ export class NotulaPlayer {
       this.pollTimer = globalThis.setInterval(() => {
         if (!this.playing || this.sessionId !== mySession || !this.ctx) return;
         if (this.ctx.state !== 'running') return;
-        stepTick(this.ctx.currentTime - baseStart);
+        tick();
       }, 40);
 
-      stepTick(this.ctx.currentTime - baseStart);
+      tick();
     };
 
     const abortUnstartedSession = (): void => {
@@ -222,7 +243,7 @@ export class NotulaPlayer {
 
     if (ctx.state === 'running') {
       startClockedPlayback();
-    } else if (ctx.state === 'suspended') {
+    } else if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
       void ctx.resume().then(
         () => {
           if (!this.playing || this.sessionId !== mySession) return;
@@ -248,13 +269,19 @@ export class NotulaPlayer {
   }
 
   dispose(): void {
+    if (this.disposing) return;
+    this.disposing = true;
     try {
       this.stop();
     } finally {
       const ctx = this.ctx;
       this.ctx = null;
-      if (ctx && typeof ctx.close === 'function' && ctx.state !== 'closed') {
-        void Promise.resolve(ctx.close()).catch(() => {});
+      try {
+        if (ctx && typeof ctx.close === 'function' && ctx.state !== 'closed') {
+          void Promise.resolve(ctx.close()).catch(() => {});
+        }
+      } finally {
+        this.disposing = false;
       }
     }
   }
@@ -267,7 +294,7 @@ export class NotulaPlayer {
       Math.min(
         this.lastTotalDurationSec,
         this.baseStart !== null && this.ctx
-          ? this.ctx.currentTime - this.baseStart
+          ? (this.ctx.currentTime - this.baseStart) * this.playbackRate
           : this.lastElapsedSec
       )
     );
@@ -324,7 +351,8 @@ export class NotulaPlayer {
     dest: AudioNode,
     startTime: number,
     ev: AudioNoteEvent,
-    waveform: 'piano' | 'triangle' | 'sine'
+    waveform: 'piano' | 'triangle' | 'sine',
+    rate: number
   ): void {
     if (
       !Number.isFinite(ev.frequencyHz) ||
@@ -335,18 +363,20 @@ export class NotulaPlayer {
     ) {
       return;
     }
-    const dur = ev.isGrace
+    const dur = (ev.isGrace
       ? ev.durationSec * 0.72
-      : Math.max(0.004, ev.durationSec * (ev.sustainVelocity === undefined ? 0.96 : 1));
+      : Math.max(0.004, ev.durationSec * (ev.sustainVelocity === undefined ? 0.96 : 1))) / rate;
     const attack = ev.isGrace
       ? Math.min(0.004, dur * 0.25)
       : Math.min(0.008, dur * 0.25);
     const release = ev.isGrace
-      ? Math.max(0, ev.durationSec - dur)
+      ? Math.max(0, ev.durationSec / rate - dur)
       : Math.min(0.06, Math.max(0.004, dur * 0.28));
     const stopTime = startTime + dur + release;
     const safeVel = Number.isFinite(ev.velocity) ? Math.max(0.01, Math.min(1, ev.velocity)) : 0.72;
-    const peakGain = Math.min(0.32, 0.24 * safeVel);
+    const hash = Math.imul(ev.midi * 1009 + Math.round(ev.startSec * 1000), 2654435761) >>> 24;
+    const effVel = waveform === 'piano' ? safeVel * (0.98 + 0.04 * hash / 255) : safeVel;
+    const peakGain = 0.24 * effVel;
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, startTime);
@@ -386,15 +416,16 @@ export class NotulaPlayer {
       const clampMult = (m: number): number => (Number.isFinite(m) ? Math.max(0.01, m) : 1);
       const pt0 = contour[0]!;
       let prevOffset = Number.isFinite(pt0.offsetSec) ? Math.max(0, pt0.offsetSec) : 0;
-      const t0 = startTime + prevOffset;
+      const t0 = startTime + prevOffset / rate;
       contourGain.gain.setValueAtTime(clampMult(pt0.multiplier), t0);
       for (let i = 1; i < contour.length; i++) {
         const pt = contour[i]!;
         if (!Number.isFinite(pt.offsetSec) || pt.offsetSec < 0) continue;
+        const time = startTime + pt.offsetSec / rate;
         if (Math.abs(pt.offsetSec - prevOffset) <= 1e-9) {
-          contourGain.gain.setValueAtTime(clampMult(pt.multiplier), startTime + pt.offsetSec);
+          contourGain.gain.setValueAtTime(clampMult(pt.multiplier), time);
         } else {
-          contourGain.gain.linearRampToValueAtTime(clampMult(pt.multiplier), startTime + pt.offsetSec);
+          contourGain.gain.linearRampToValueAtTime(clampMult(pt.multiplier), time);
           prevOffset = pt.offsetSec;
         }
       }
@@ -403,11 +434,21 @@ export class NotulaPlayer {
     }
 
     if (waveform === 'piano') {
+      const register = Math.max(0, Math.min(1, Math.log2(ev.frequencyHz / 55) / 6));
+      const cutoff = Math.min((ctx.sampleRate || 48000) * 0.45, 1800 + 2700 * effVel + 2000 * register);
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(2600, startTime);
-      filter.frequency.exponentialRampToValueAtTime(1100, startTime + dur);
+      filter.frequency.setValueAtTime(cutoff, startTime);
+      filter.frequency.exponentialRampToValueAtTime(
+        Math.min(cutoff, 680 + 950 * register), startTime + Math.min(dur, 0.19)
+      );
       filter.connect(env);
+      if (typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = 0.44 * register - 0.22;
+        panner.connect(noteOut);
+        noteOut = panner;
+      }
       env.connect(noteOut);
 
       const osc1 = ctx.createOscillator();
@@ -419,9 +460,21 @@ export class NotulaPlayer {
 
       const osc2 = ctx.createOscillator();
       const overtoneGain = ctx.createGain();
-      osc2.type = 'sine';
-      osc2.frequency.setValueAtTime(ev.frequencyHz * 2, startTime);
-      overtoneGain.gain.value = 0.22;
+      let frequency = ev.frequencyHz;
+      if (typeof ctx.createPeriodicWave === 'function' && typeof osc2.setPeriodicWave === 'function') {
+        let wave = pianoWaves.get(ctx);
+        if (!wave) {
+          wave = ctx.createPeriodicWave(new Float32Array(5), Float32Array.of(0, 0, 0.55, 0.25, 0.14));
+          pianoWaves.set(ctx, wave);
+        }
+        osc2.setPeriodicWave(wave);
+      } else {
+        osc2.type = 'sine';
+        frequency *= 2;
+      }
+      osc2.frequency.setValueAtTime(frequency, startTime);
+      overtoneGain.gain.setValueAtTime(0.22, startTime);
+      overtoneGain.gain.exponentialRampToValueAtTime(0.001, startTime + Math.min(dur, 0.06));
       osc2.connect(overtoneGain);
       overtoneGain.connect(filter);
       osc2.start(startTime);

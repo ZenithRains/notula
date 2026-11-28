@@ -1,12 +1,22 @@
 import {
   BRAVURA_METRICS,
   NotulaPlayer,
+  analyze,
   attachPlaybackHighlight,
   compile,
   compileMicro,
+  emitSvg,
+  layoutScore,
+  parse,
   renderToString,
+  type CompileResult,
+  type LayoutTree,
   type PlaybackHighlightController,
+  type PlaybackTimeline,
+  type RenderOptions,
 } from '../src/index.js';
+import { createPanoramaScroll } from '../src/integrations/panorama-scroll.js';
+import { furElise, moonlight, prelude20, raindrop } from './classical-presets.js';
 
 interface Preset {
   readonly label: string;
@@ -508,6 +518,10 @@ bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
 }
 `,
   },
+  { label: '33. Beethoven — Für Elise (Cross-Staff)', code: furElise },
+  { label: '34. Chopin — Prelude Op. 28 No. 20 (Harmonic Analysis)', code: prelude20 },
+  { label: '35. Beethoven — Moonlight Sonata I (mm. 3–6)', code: moonlight },
+  { label: '36. Chopin — Raindrop Prelude Op. 28 No. 15 (mm. 5–8)', code: raindrop },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
@@ -520,9 +534,12 @@ const zoomValue = document.getElementById('zoomValue') as HTMLSpanElement;
 const justifyToggle = document.getElementById('justifyToggle') as HTMLInputElement;
 const targetWidthInput = document.getElementById('targetWidthInput') as HTMLInputElement;
 const wrapToggle = document.getElementById('wrapToggle') as HTMLInputElement;
+const panoramaToggle = document.getElementById('panoramaToggle') as HTMLInputElement;
+const resumeFollowBtn = document.getElementById('resumeFollowBtn') as HTMLButtonElement;
 const maxWidthInput = document.getElementById('maxWidthInput') as HTMLInputElement;
 const standaloneToggle = document.getElementById('standaloneToggle') as HTMLInputElement;
 const playBtn = document.getElementById('playBtn') as HTMLButtonElement;
+const speedSelect = document.getElementById('speedSelect') as HTMLSelectElement;
 const bpmInput = document.getElementById('bpmInput') as HTMLInputElement;
 const bpmHint = document.getElementById('bpmHint') as HTMLSpanElement;
 const copySvgBtn = document.getElementById('copySvgBtn') as HTMLButtonElement;
@@ -540,12 +557,30 @@ metricsBadge.textContent = `${BRAVURA_METRICS.fontName} ${BRAVURA_METRICS.fontVe
 let activePresetIndex = 0;
 let lastStaffDsl = PRESETS[0]!.code;
 const player = new NotulaPlayer();
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const panoramaPaddingX = 1.2;
+let followActive = true;
+const panoramaScroll = createPanoramaScroll(previewStage);
+let playbackTimeline: PlaybackTimeline | undefined;
+let noteheadCenters = new Map<string, number>();
+let activeX: number | undefined;
+let pan: { id: number; startX: number; scrollLeft: number; moved: boolean } | undefined;
+let touchStart: { x: number; y: number } | undefined;
 let activeHighlight: PlaybackHighlightController | null = null;
 let lastCompiledRes = compile(PRESETS[0]!.code, {});
+
+function isPanorama(): boolean {
+  return modeSelect.value === 'display' && panoramaToggle.checked;
+}
 
 function stopPlaybackUi(): void {
   player.stop();
   activeHighlight?.clear();
+  panoramaScroll.cancel();
+  followActive = true;
+  activeX = undefined;
+  playbackTimeline = undefined;
+  resumeFollowBtn.hidden = true;
   playBtn.textContent = '▶ Play';
   playBtn.classList.remove('playing');
 }
@@ -637,7 +672,7 @@ function initPresets(): void {
       }
       dslInput.value = preset.code;
       lastStaffDsl = preset.code;
-      if (preset.wrapWidth !== undefined) {
+      if (preset.wrapWidth !== undefined && !isPanorama()) {
         wrapToggle.checked = true;
         maxWidthInput.disabled = false;
         maxWidthInput.value = String(preset.wrapWidth);
@@ -657,6 +692,89 @@ function initPresets(): void {
   syncActivePreset();
 }
 
+function compilePanorama(source: string, options: RenderOptions): CompileResult {
+  const ast = parse(source);
+  const ir = analyze(ast);
+  const staves = ir.staves.map(staff => ({
+    ...staff,
+    measures: staff.measures.map(measure => ({ ...measure, breakAfter: undefined })),
+  }));
+  const measures = ir.measures.map(measure => ({ ...measure, breakAfter: undefined }));
+  const layout = layoutScore({ ...ir, staves, measures }, options);
+  return { ast, ir, diagnostics: ir.diagnostics, layout, svg: emitSvg(layout, options) };
+}
+
+function indexNoteheads(layout: LayoutTree, pxPerSp: number): Map<string, number> {
+  const centers = new Map<string, { sum: number; count: number }>();
+  for (const item of layout.items) {
+    if (item.kind !== 'glyph' || item.role !== 'notehead') continue;
+    const headX = (item.bbox.minX + item.bbox.maxX) / 2;
+    const x = (headX - (layout.minX ?? 0) + panoramaPaddingX) * pxPerSp;
+    const ids = new Set([item.sourceId, ...(item.sourceIds ?? [])]);
+    for (const id of ids) {
+      if (id === undefined) continue;
+      const center = centers.get(id) ?? { sum: 0, count: 0 };
+      center.sum += x;
+      center.count += 1;
+      centers.set(id, center);
+    }
+  }
+  return new Map(Array.from(centers, ([id, { sum, count }]) => [id, sum / count]));
+}
+
+function scrollToActiveNote(): void {
+  if (!followActive || activeX === undefined) return;
+  const svg = previewStage.querySelector('svg');
+  if (!svg) return;
+  const { scrollLeft, clientWidth, scrollWidth } = previewStage;
+  const inset = svg.getBoundingClientRect().left - previewStage.getBoundingClientRect().left
+    + scrollLeft - previewStage.clientLeft + svg.clientLeft;
+  const x = activeX + inset;
+  // A pending smooth scroll already covers this note if it falls inside the destination window.
+  const left = panoramaScroll.target ?? scrollLeft;
+  if (x >= left + 0.15 * clientWidth && x <= left + 0.65 * clientWidth) return;
+  const target = Math.max(0, Math.min(x - 0.35 * clientWidth, scrollWidth - clientWidth));
+  if (Math.abs(target - left) < 1) return;
+  panoramaScroll.to(target, !reducedMotion.matches);
+}
+
+function onActiveEvents(ids: readonly string[], elapsedSec: number): void {
+  activeHighlight?.onActiveEvents(ids, elapsedSec);
+  if (!isPanorama() || !playbackTimeline) return;
+
+  const activeIds = new Set(ids);
+  const centers = new Map<string, number>();
+  let latestStart = -Infinity;
+  for (const span of playbackTimeline.visualSpans) {
+    if (span.startSec > elapsedSec + 1e-9) break;
+    if (span.endSec <= elapsedSec + 1e-9 || !activeIds.has(span.eventId)) continue;
+    const center = noteheadCenters.get(span.eventId);
+    if (center === undefined) continue;
+    if (span.startSec > latestStart + 1e-9) {
+      latestStart = span.startSec;
+      centers.clear();
+    }
+    centers.set(span.eventId, center);
+  }
+  // A chord has one event ID and its indexed center already averages its noteheads.
+  activeX = centers.size ? Array.from(centers.values()).reduce((sum, x) => sum + x, 0) / centers.size : undefined;
+  scrollToActiveNote();
+}
+
+function suspendFollow(): void {
+  if (!isPanorama() || !player.isPlaying() || !followActive) return;
+  panoramaScroll.cancel();
+  followActive = false;
+  resumeFollowBtn.hidden = false;
+}
+
+function finishPan(): void {
+  const id = pan?.id;
+  pan = undefined;
+  previewStage.classList.remove('is-panning');
+  if (id !== undefined && previewStage.hasPointerCapture(id)) previewStage.releasePointerCapture(id);
+}
+
 function updateScore(): void {
   stopPlaybackUi();
   activeHighlight?.dispose();
@@ -665,7 +783,13 @@ function updateScore(): void {
   const pxPerSp = Number(zoomRange.value) || 12;
   const standalone = standaloneToggle.checked;
   zoomValue.textContent = `${pxPerSp} px/sp`;
-  playBtn.disabled = mode === 'micro';
+  playBtn.disabled = speedSelect.disabled = mode === 'micro';
+  const panorama = isPanorama();
+  const wasPanorama = previewStage.classList.contains('is-panorama');
+  panoramaToggle.disabled = mode !== 'display';
+  previewStage.classList.toggle('is-panorama', panorama);
+  previewStage.tabIndex = panorama ? 0 : -1;
+  if (!panorama) finishPan();
 
   const maxWidth =
     mode === 'display' && wrapToggle.checked ? Number(maxWidthInput.value) : undefined;
@@ -673,14 +797,17 @@ function updateScore(): void {
     mode === 'display' && !wrapToggle.checked && justifyToggle.checked
       ? Number(targetWidthInput.value)
       : undefined;
-  const res = compile(dslInput.value, {
+  const options: RenderOptions = {
     mode,
     pxPerSp,
     debug: debugToggle.checked,
     standalone,
     targetWidth,
     maxWidth,
-  });
+    ...(panorama ? { paddingX: panoramaPaddingX } : {}),
+  };
+  const res = panorama ? compilePanorama(dslInput.value, options) : compile(dslInput.value, options);
+  noteheadCenters = panorama ? indexNoteheads(res.layout, pxPerSp) : new Map();
   lastCompiledRes = res;
   updateBpmUi();
 
@@ -696,6 +823,9 @@ function updateScore(): void {
     const pathText = standalone ? ' · paths' : '';
     layoutStats.textContent = `mode: ${mode}${pathText} · width: ${res.layout.width.toFixed(2)} sp · y: [${res.layout.minY.toFixed(2)}, ${res.layout.maxY.toFixed(2)}] sp · measures: ${res.ir.measures.length}${sysText}${res.layout.overflowed ? ' · OVERFLOW' : ''}`;
   }
+
+  if (panorama !== wasPanorama) panoramaScroll.to(0);
+  panoramaScroll.movedManually();
 
   diagList.innerHTML = '';
   if (res.diagnostics.length === 0) {
@@ -742,6 +872,7 @@ zoomRange.addEventListener('input', updateScore);
 justifyToggle.addEventListener('change', () => {
   targetWidthInput.disabled = !justifyToggle.checked;
   if (justifyToggle.checked) {
+    panoramaToggle.checked = false;
     wrapToggle.checked = false;
     maxWidthInput.disabled = true;
   }
@@ -751,12 +882,82 @@ targetWidthInput.addEventListener('input', updateScore);
 wrapToggle.addEventListener('change', () => {
   maxWidthInput.disabled = !wrapToggle.checked;
   if (wrapToggle.checked) {
+    panoramaToggle.checked = false;
     justifyToggle.checked = false;
     targetWidthInput.disabled = true;
   }
   updateScore();
 });
 maxWidthInput.addEventListener('input', updateScore);
+panoramaToggle.addEventListener('change', () => {
+  if (panoramaToggle.checked) {
+    wrapToggle.checked = false;
+    justifyToggle.checked = false;
+    maxWidthInput.disabled = true;
+    targetWidthInput.disabled = true;
+  }
+  updateScore();
+});
+
+const interactiveControl = 'a, button, input, select, textarea, [role="button"], [contenteditable]';
+previewStage.addEventListener('pointerdown', event => {
+  if (!isPanorama() || !event.isPrimary || event.button !== 0 || event.pointerType === 'touch') return;
+  if (previewStage.scrollWidth <= previewStage.clientWidth) return;
+  if (event.target === previewStage) {
+    if (event.clientY >= previewStage.getBoundingClientRect().top + previewStage.clientTop + previewStage.clientHeight) suspendFollow();
+    return;
+  }
+  if (!(event.target instanceof Element) || event.target.closest(interactiveControl)) return;
+  if (!event.target.closest('svg')) return;
+  previewStage.setPointerCapture(event.pointerId);
+  pan = { id: event.pointerId, startX: event.clientX, scrollLeft: previewStage.scrollLeft, moved: false };
+});
+previewStage.addEventListener('pointermove', event => {
+  if (!pan || event.pointerId !== pan.id) return;
+  const dx = event.clientX - pan.startX;
+  if (!pan.moved) {
+    if (Math.abs(dx) < 3) return;
+    suspendFollow();
+    pan.moved = true;
+    pan.scrollLeft = previewStage.scrollLeft;
+    previewStage.classList.add('is-panning');
+  }
+  previewStage.scrollLeft = pan.scrollLeft - dx;
+});
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+  previewStage.addEventListener(type, event => {
+    if (event.pointerId === pan?.id) finishPan();
+  });
+}
+previewStage.addEventListener('wheel', event => {
+  if (!event.ctrlKey && (event.deltaX !== 0 || (event.shiftKey && event.deltaY !== 0))
+      && previewStage.scrollWidth > previewStage.clientWidth) suspendFollow();
+}, { passive: true });
+previewStage.addEventListener('scroll', () => {
+  if (panoramaScroll.movedManually()) suspendFollow();
+}, { passive: true });
+previewStage.addEventListener('touchstart', event => {
+  const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+  touchStart = touch ? { x: touch.clientX, y: touch.clientY } : undefined;
+}, { passive: true });
+previewStage.addEventListener('touchmove', event => {
+  const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+  if (!touch || !touchStart || previewStage.scrollWidth <= previewStage.clientWidth) return;
+  const dx = Math.abs(touch.clientX - touchStart.x);
+  if (dx > 4 && dx > Math.abs(touch.clientY - touchStart.y)) suspendFollow();
+}, { passive: true });
+previewStage.addEventListener('keydown', event => {
+  if (event.target === previewStage && ['ArrowLeft', 'ArrowRight'].includes(event.key)
+      && previewStage.scrollWidth > previewStage.clientWidth) suspendFollow();
+});
+resumeFollowBtn.addEventListener('click', () => {
+  previewStage.focus({ preventScroll: true });
+  panoramaScroll.resumeWhenIdle(() => {
+    followActive = true;
+    resumeFollowBtn.hidden = true;
+    scrollToActiveNote();
+  });
+});
 standaloneToggle.addEventListener('change', () => {
   renderProseShowcase();
   updateScore();
@@ -764,24 +965,29 @@ standaloneToggle.addEventListener('change', () => {
 
 bpmInput.addEventListener('input', updateBpmUi);
 
-playBtn.addEventListener('click', () => {
-  if (player.isPlaying()) {
-    stopPlaybackUi();
-    return;
-  }
+function playFromStart(): void {
+  stopPlaybackUi();
   const rawBpm = bpmInput.value.trim();
   const parsedBpm = rawBpm === '' ? undefined : Number(rawBpm);
   const bpm = parsedBpm !== undefined && Number.isFinite(parsedBpm) ? parsedBpm : undefined;
   playBtn.textContent = '■ Stop';
   playBtn.classList.add('playing');
-  player.play(lastCompiledRes.ir, {
+  const timeline = player.play(lastCompiledRes.ir, {
     bpm,
-    onActiveEvents: (ids, elapsedSec) => activeHighlight?.onActiveEvents(ids, elapsedSec),
-    onEnd: () => {
-      activeHighlight?.clear();
-      stopPlaybackUi();
-    },
+    playbackRate: Number(speedSelect.value) || 1,
+    onActiveEvents,
+    onEnd: stopPlaybackUi,
   });
+  if (player.isPlaying()) playbackTimeline = timeline;
+}
+
+playBtn.addEventListener('click', () => {
+  if (player.isPlaying()) stopPlaybackUi();
+  else playFromStart();
+});
+
+speedSelect.addEventListener('change', () => {
+  if (player.isPlaying()) playFromStart();
 });
 
 downloadSvgBtn.addEventListener('click', () => {
@@ -796,7 +1002,9 @@ downloadSvgBtn.addEventListener('click', () => {
   const standaloneSvg =
     standaloneToggle.checked && !debugToggle.checked
       ? lastCompiledRes.svg
-      : renderToString(dslInput.value, {
+      : isPanorama()
+        ? emitSvg(lastCompiledRes.layout, { pxPerSp, paddingX: panoramaPaddingX, standalone: true })
+        : renderToString(dslInput.value, {
           mode,
           pxPerSp,
           standalone: true,

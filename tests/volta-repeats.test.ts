@@ -308,7 +308,9 @@ describe('Volta Brackets (REP-03), Repeat Splitting (P1 #2), Left-Edge Bounds (P
       }
 
       // Obsidian plugin renders currentColor
-      const { default: NotulaObsidianPlugin } = await import('../examples/obsidian-plugin/main.js');
+      const { createNotulaObsidianPluginClass } = await import('../src/integrations/obsidian.js');
+      const { MockObsidianPlugin } = await import('./helpers/obsidian.js');
+      const NotulaObsidianPlugin = createNotulaObsidianPluginClass(MockObsidianPlugin);
       const obsPlugin = new NotulaObsidianPlugin();
       const origDocObs = (globalThis as { document?: unknown }).document;
       const origRO = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
@@ -341,14 +343,10 @@ describe('Volta Brackets (REP-03), Repeat Splitting (P1 #2), Left-Edge Bounds (P
       };
       (globalThis as { ResizeObserver: unknown }).ResizeObserver = undefined;
       try {
-        let handler: ((src: string, el: HTMLElement, ctx: never) => void) | null = null;
-        obsPlugin.onload({
-          registerMarkdownCodeBlockProcessor(_lang, fn) {
-            handler = fn as typeof handler;
-          },
-        });
+        await obsPlugin.onload();
+        const handler = obsPlugin.codeProcessors.get('notula');
         const target = makeObsEl(600);
-        handler!("\\clef treble c'4 |.", target as unknown as HTMLElement, undefined as never);
+        handler!("\\clef treble c'4 |.", target as unknown as HTMLElement, {});
         const stage = (target.children[0] as { children: Array<{ innerHTML: string }> }).children[1]!;
         expect(stage.innerHTML).toContain('fill="currentColor"');
         expect(stage.innerHTML).not.toContain('fill="#18181b"');
