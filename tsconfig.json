@@ -18,5 +18,5 @@
       "notula/integrations": ["./src/integrations/index.ts"]
     }
   },
-  "include": ["src", "playground", "tests"]
+  "include": ["src", "playground", "examples/obsidian-plugin", "tests"]
 }

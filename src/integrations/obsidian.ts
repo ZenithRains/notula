@@ -1,6 +1,7 @@
 import type { RenderOptions } from '../render.js';
 import { isSafeCssColor } from '../core/color.js';
 import { clampFinite } from '../core/number.js';
+import { hasOwn } from '../dsl/ast.js';
 import { parse } from '../dsl/parser.js';
 import { analyze } from '../ir/analyze.js';
 import type { ScoreIR } from '../ir/types.js';
@@ -96,6 +97,30 @@ interface SettingRow {
   addDropdown(cb: (dropdown: SettingDropdown) => void): unknown;
 }
 
+type AddDropdown = (
+  name: string, choices: Array<[string, string]>, value: string,
+  onChange: (selected: string) => void | Promise<void>, description?: string
+) => void;
+
+export interface ObsidianBlockExtensionContext<T> {
+  readonly secondary: HTMLElement;
+  readonly stage: HTMLElement;
+  readonly source: string;
+  readonly sourcePath?: string;
+  readonly doc: Document;
+  readonly plugin: T;
+  readonly getExtraSetting: (key: string) => unknown;
+  readonly registerCleanup: (cleanup: () => void) => void;
+}
+
+export interface ObsidianSettingsExtensionContext<T> {
+  readonly containerEl: HTMLElement;
+  readonly plugin: T;
+  readonly addDropdown: AddDropdown;
+  readonly getExtraSetting: (key: string) => unknown;
+  readonly saveExtraSetting: (key: string, value: unknown) => Promise<void>;
+}
+
 export interface NotulaObsidianOptions<T extends ObsidianPluginLike = ObsidianPluginLike> {
   readonly pxPerSp?: number;
   readonly maxWidthSp?: number;
@@ -109,7 +134,12 @@ export interface NotulaObsidianOptions<T extends ObsidianPluginLike = ObsidianPl
   readonly MarkdownRenderChild?: ObsidianRenderChildCtor;
   readonly PluginSettingTab?: abstract new (app: NonNullable<T['app']>, plugin: T) => SettingsTab;
   readonly Setting?: new (containerEl: HTMLElement) => SettingRow;
+  readonly onMountBlock?: (ctx: ObsidianBlockExtensionContext<T>) => void;
+  readonly onRenderSettings?: (ctx: ObsidianSettingsExtensionContext<T>) => void;
 }
+
+const isExtraSetting = (key: string): boolean =>
+  key !== '__proto__' && key !== 'constructor' && key !== 'prototype' && !hasOwn(DEFAULT_OBSIDIAN_SETTINGS, key);
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 const ZOOMS = [0.75, 0.9, 1, 1.15, 1.25, 1.5];
@@ -211,7 +241,7 @@ function mountBlock(
   host: BlockHost,
   baseOptions: BlockRenderOptions,
   enableAudio: boolean
-): { update: () => void; dispose: () => void } {
+) {
   const header = parseNotulaBlockHeader(source);
   let localZoom: number | undefined;
   let localView: ScoreView | undefined;
@@ -635,6 +665,12 @@ function mountBlock(
   }, doc.defaultView?.ResizeObserver);
 
   return {
+    secondary,
+    stage,
+    registerCleanup(cleanup: () => void) {
+      if (disposed) cleanup();
+      else removeListeners.push(cleanup);
+    },
     update,
     dispose() {
       disposed = true;
@@ -643,7 +679,7 @@ function mountBlock(
       host.playback.release(playbackBlock);
       highlighter?.dispose();
       finishDrag();
-      for (const remove of removeListeners) remove();
+      for (const remove of removeListeners.splice(0)) remove();
     },
   };
 }
@@ -666,6 +702,7 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
     private readonly cleanups = new Set<() => void>();
     private readonly liveBlocks = new Set<() => void>();
     private settings: NotulaObsidianSettings = DEFAULT_OBSIDIAN_SETTINGS;
+    private extraSettings: Record<string, unknown> = Object.create(null);
     private saveQueue = Promise.resolve();
     private generation = 0;
     private readonly playback = new ObsidianPlayback(opts.loadSampledPiano);
@@ -675,14 +712,20 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
       for (const update of this.liveBlocks) update();
     }
 
+    private readonly getExtraSetting = (key: string): unknown => this.extraSettings[key];
+
+    private persistSettings(): Promise<void> {
+      const settings = { ...this.extraSettings, ...this.settings };
+      this.saveQueue = this.saveQueue.catch(() => {}).then(() => this.saveData?.(settings));
+      return this.saveQueue;
+    }
+
     private saveSetting<K extends keyof NotulaObsidianSettings>(
       key: K,
       value: NotulaObsidianSettings[K]
     ): Promise<void> {
-      const settings = { ...this.settings, [key]: value };
-      this.updateSettings(settings);
-      this.saveQueue = this.saveQueue.catch(() => {}).then(() => this.saveData?.(settings));
-      return this.saveQueue;
+      this.updateSettings({ ...this.settings, [key]: value });
+      return this.persistSettings();
     }
 
     private registerSettings(): void {
@@ -692,10 +735,7 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
       class NotulaSettingsTab extends PluginSettingTab {
         override display(): void {
           clearElementSafe(this.containerEl);
-          const addDropdown = (
-            name: string, choices: Array<[string, string]>, value: string,
-            onChange: (selected: string) => void | Promise<void>, description?: string
-          ): void => {
+          const addDropdown: AddDropdown = (name, choices, value, onChange, description) => {
             const row = new SettingClass(this.containerEl).setName(name);
             if (description) row.setDesc?.(description);
             row.addDropdown(dropdown => {
@@ -715,6 +755,15 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
           addDropdown('Default Sound', [['builtin', 'Built-in Synth (Offline)'], ['smplr', 'Grand Piano (smplr)']],
             defaultSound ?? defaultEngine, value => plugin.saveSetting('defaultSound', validSound(value) ?? defaultEngine),
             'Grand Piano (smplr) is the default. It downloads public-domain Steinway samples from smpldsnds.github.io only when you press Play. If loading fails or takes about 2.5 seconds, playback uses Built-in Synth (Offline).');
+          opts.onRenderSettings?.({
+            containerEl: this.containerEl, plugin: plugin as unknown as T, addDropdown,
+            getExtraSetting: plugin.getExtraSetting,
+            saveExtraSetting: (key, value) => {
+              if (!isExtraSetting(key)) return Promise.resolve();
+              plugin.extraSettings[key] = value;
+              return plugin.persistSettings();
+            },
+          });
         }
       }
       this.addSettingTab(new NotulaSettingsTab(this.app as NonNullable<T['app']>, this as unknown as T));
@@ -746,7 +795,17 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
           this.liveBlocks.delete(block.update);
           block.dispose();
         }, MarkdownRenderChild);
-        if (this.liveBlocks.has(block.update)) mountedBlocks.set(el, unmount);
+        if (!this.liveBlocks.has(block.update)) return;
+        mountedBlocks.set(el, unmount);
+        try {
+          opts.onMountBlock?.({
+            secondary: block.secondary, stage: block.stage, source, sourcePath: ctx?.sourcePath, doc,
+            plugin: this as unknown as T, getExtraSetting: this.getExtraSetting, registerCleanup: block.registerCleanup,
+          });
+        } catch (error) {
+          unmount();
+          throw error;
+        }
       });
 
       // Let Obsidian mount interactive fenced blocks before the generic Markdown fallback.
@@ -778,6 +837,12 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
           // A failed settings read still leaves the plugin usable with defaults.
         }
         if (generation !== this.generation) return;
+        this.extraSettings = Object.create(null);
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+          for (const [key, value] of Object.entries(data)) {
+            if (isExtraSetting(key)) this.extraSettings[key] = value;
+          }
+        }
         this.updateSettings({
           defaultZoom: validFactor(data?.defaultZoom) ?? DEFAULT_OBSIDIAN_SETTINGS.defaultZoom,
           defaultView: validView(data?.defaultView) ?? DEFAULT_OBSIDIAN_SETTINGS.defaultView,

@@ -386,6 +386,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     expect(css).toContain('.notula-obsidian-toolbar');
     expect(css).toContain('.notula-obsidian-play-btn');
     expect(css).toContain('.notula-obsidian-code-btn');
+    expect(css).toContain('.notula-obsidian-export-btn');
     expect(css).toContain('.notula-playing.notula-notehead');
     expect(css).toContain('.notula-playing.notula-graceSlash');
 
@@ -398,6 +399,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     }
     expect(reqSpecifiers).toEqual(['obsidian']);
     expect(code).not.toMatch(/\bimport\s*\(/);
+    expect(code).not.toMatch(/innerHTML|\beval\s*\(/);
     expect(code).toContain('Copyright (c) 2026 danigb');
 
     class MockPlugin extends MockObsidianPlugin {
@@ -409,7 +411,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
 
     const cjsMod: { exports: unknown } = { exports: {} };
     const fakeRequire = (spec: string) => {
-      if (spec === 'obsidian') return { ...mockObsidianModule, Plugin: MockPlugin };
+      if (spec === 'obsidian') return { ...mockObsidianModule, Plugin: MockPlugin, Platform: { isMobile: false } };
       throw new Error(`Unexpected runtime require in dist-obsidian/main.js: ${spec}`);
     };
     const factory = new Function('require', 'module', 'exports', code) as (
@@ -451,7 +453,8 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       tab.display();
       const rows = settingsRows.get(tab.containerEl)!;
       expect(rows.map(row => row.name))
-        .toEqual(['Default Zoom', 'Default View', 'Default Speed', 'Default Sound']);
+        .toEqual(['Default Zoom', 'Default View', 'Default Speed', 'Default Sound', 'Export theme']);
+      expect(rows[4]?.value).toBe('print-light');
       expect(rows[3]).toMatchObject({
         value: 'smplr',
         description: expect.stringMatching(/default.*smpldsnds\.github\.io.*press Play.*2\.5 seconds.*Built-in Synth \(Offline\)/),
@@ -478,6 +481,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
 
       const toolbar = wrap.children[0]!;
       const codeButton = toolbar.querySelectorAll('.notula-obsidian-code-btn')[0]!;
+      expect(toolbar.querySelectorAll('.notula-obsidian-export-btn')).toHaveLength(1);
       const sound = toolbar.querySelectorAll('.notula-obsidian-sound-btn')[0]!;
       const status = toolbar.querySelectorAll('.notula-obsidian-sound-status')[0]!;
       expect(codeButton.textContent).toBe('</>');

@@ -23,6 +23,7 @@
 }
 
 .notula-obsidian-secondary {
+  position: relative;
   min-width: 0;
   opacity: 0;
   pointer-events: none;
@@ -88,6 +89,48 @@
 
 .notula-obsidian-play-btn {
   min-width: 1.8rem;
+}
+
+.notula-obsidian-toolbar .notula-obsidian-export-btn {
+  display: inline-grid;
+  flex-shrink: 0;
+  min-width: 1.8rem;
+  place-items: center;
+  padding-inline: 0.3rem;
+}
+
+.notula-obsidian-export-btn > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.notula-obsidian-export-menu {
+  position: absolute;
+  z-index: 10;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  display: grid;
+  gap: 0.125rem;
+  min-width: max-content;
+  padding: 0.25rem;
+  border: 1px solid var(--background-modifier-border, #767676);
+  border-radius: 6px;
+  background: var(--background-primary, #ffffff);
+  box-shadow: var(--shadow-s, 0 2px 8px rgb(0 0 0 / 18%));
+}
+
+.notula-obsidian-export-menu button {
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.notula-obsidian-export-menu button:focus-visible {
+  outline: 2px solid var(--interactive-accent, #2563eb);
+  outline-offset: -2px;
+}
+
+.markdown-source-view.mod-cm6 .cm-preview-code-block .notula-obsidian-toolbar {
+  padding-right: 2.25rem;
 }
 
 .notula-obsidian-toolbar .notula-obsidian-code-btn,
@@ -192,6 +235,7 @@
 
 @media print {
   .notula-obsidian-toolbar,
+  .notula-obsidian-export-menu,
   .notula-obsidian-source {
     display: none;
   }
