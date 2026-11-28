@@ -184,6 +184,18 @@ export function buildSvgGlyphNode(
   pathMap: GlyphPathMap,
   includeEventId = false
 ): SvgElementNode {
+  if (item.forteSuffixX !== undefined) {
+    const { forteSuffixX, ...lead } = item;
+    const trailing: GlyphBox = { ...lead, glyphName: 'dynamicFFF' };
+    return {
+      tagName: 'g',
+      attrs: { 'aria-label': 'sffff' },
+      children: [
+        buildSvgGlyphNode(lead, gx, gy, pxPerSp, standalone, metrics, pathMap, includeEventId),
+        buildSvgGlyphNode(trailing, gx + forteSuffixX * pxPerSp, gy, pxPerSp, standalone, metrics, pathMap, includeEventId),
+      ],
+    };
+  }
   const roleClass = item.role === 'breathMark' ? 'notula-breath-mark' : `notula-${item.role}`;
   const attrs: Record<string, string> = {
     class: `notula-glyph ${roleClass}`,

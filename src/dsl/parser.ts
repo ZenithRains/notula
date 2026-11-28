@@ -42,7 +42,7 @@ export const MAX_TIME_NUMERATOR = 64;
 export const MAX_OCTAVE_MARKS = 6;
 const MAX_EVENT_ANNOTATIONS = 64;
 
-const VALID_BASE_DENS = new Set([1, 2, 4, 8, 16, 32]);
+const VALID_BASE_DENS = new Set([1, 2, 4, 8, 16, 32, 64, 128]);
 const VALID_TIME_DENS = new Set([1, 2, 4, 8, 16, 32, 64]);
 const VALID_CLEFS = new Set<ClefName>([
   'treble',
@@ -56,7 +56,7 @@ const VALID_CLEFS = new Set<ClefName>([
 ]);
 const VALID_BARLINES = new Set<BarlineKind>(['|', '||', '|.', '|:', ':|', ':|:']);
 const STEADY_DYNAMICS = new Set<DynamicKind>(['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff']);
-const ALL_DYNAMICS = new Set<DynamicKind>([...STEADY_DYNAMICS, 'sfz', 'fp']);
+const ALL_DYNAMICS = new Set<DynamicKind>([...STEADY_DYNAMICS, 'sf', 'sfz', 'sffff', 'fp']);
 const ALL_ORNAMENTS = new Set<OrnamentKind>(['trill', 'prall', 'mordent', 'turn']);
 const PEDAL_MAP: Readonly<Record<string, PedalKind>> = { sustainOn: 'on', sustainOff: 'off' };
 const ARPEGGIO_MAP: Readonly<Record<string, ArpeggioKind>> = { arpeggio: 'normal', arpeggioUp: 'up', arpeggioDown: 'down' };
@@ -909,7 +909,7 @@ export function parse(source: string): AstDocument {
           if (dotsTok.count > 2) dotsInvalid = true;
           else dots = dotsTok.count as 1 | 2;
         }
-        if (!VALID_BASE_DENS.has(intTok.value) || dotsInvalid) {
+        if (intTok.value > 32 || !VALID_BASE_DENS.has(intTok.value) || dotsInvalid) {
           err('PARSE_INVALID_PARTIAL_DURATION', `Invalid \\partial "${intTok.raw}"`, mergeSpan(intTok.span, endSpan));
           break;
         }
@@ -1110,7 +1110,7 @@ export function parse(source: string): AstDocument {
         const parseTempoBody = (): boolean => {
           if (text !== undefined && TEMPO_STOP_TOKENS.has(peek().type)) return true;
           const unitTok = peek();
-          if (unitTok.type !== 'int' || !VALID_BASE_DENS.has(unitTok.value)) {
+          if (unitTok.type !== 'int' || unitTok.value > 32 || !VALID_BASE_DENS.has(unitTok.value)) {
             failTempo(unitTok.type === 'eof' ? cmd.span : unitTok.span, 'Expected beat & BPM');
             return false;
           }

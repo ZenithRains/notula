@@ -20,7 +20,7 @@
 | `AUD-09` | `spec/13-standalone-audio-ecosystem.md` | Grand Staff 全谱表共享制音踏板作用域、同 MIDI 重击截断至次音起音、`visualSpans` 保持记谱门控不变 | 钢琴半踏板衰减曲线与高频连续同音重击释音过渡自然度 | 试听主观与声学校验 |
 | `ARP-02` | `spec/14-articulations-dynamics.md` | `scale = 1.0`, `toObstacleGap = 0.35 sp`, `verticalOverhang = 0.45 sp`；`-90°` 旋转 BBox 拼贴、箭头余量右对齐与复调跨声部二次清障 | 波浪段垂直超伸量、与变音记号间隙及带箭头宽度留白平衡 | Gould p. 129–130 |
 | `AUD-10` | `spec/13-standalone-audio-ecosystem.md` | 滚奏最大步长 `0.045 s`、总偏移上限 `0.45 * baseDurSec`、短和弦回退 `< 0.08 s`、最小残余时长 `0.04 s` | 不同速度与声部数下的琶音手速自然度与短音符齐奏临界值 | 试听主观与声学校验 |
-| `STEM-03` | `spec/03-stems-chords-dots.md` | 8/16 分基础符干 `3.5 sp`，32 分 `4.25 sp`；边缘音高暂不缩短 | 16 分符干是否需微延至 `3.75 sp`；五线谱内侧边音高习惯微缩 vs 统一 `3.5 sp` 的美感取舍 | Gould p. 22–24 / Ross p. 82–85 |
+| `STEM-03` | `spec/03-stems-chords-dots.md` | 8/16 分基础符干 `3.5 sp`，32/64/128 分依次为 `4.25/5.0/5.75 sp`；边缘音高暂不缩短 | 16 分符干是否需微延至 `3.75 sp`；五线谱内侧边音高习惯微缩 vs 统一 `3.5 sp` 的美感取舍 | Gould p. 22–24 / Ross p. 82–85 |
 | `CHORD-01` | `spec/03-stems-chords-dots.md` | 全音符二度错位间距 `noteheadWhole.width - 0.12` | 全音符无符干，错位贴紧程度对椭圆形边弧视觉敏感 | Gould p. 48–49 |
 | `DOT-01` | `spec/03-stems-chords-dots.md` | `dotStartX = rightEdge + 0.45 sp`；双附点步进 `+0.35 sp` 间隙 | 独立朝上 8 分符尾是否让附点避开符尾或收进符尾下方 | Gould p. 33–35 |
 | `REST-01` | `spec/03-stems-chords-dots.md` | 休止符附点固定 `y = +0.5 sp`，水平 `+0.4 sp` | 四分/八分/十六分休止符右轮廓不同，固定 `+0.4 sp` 是否会碰 32 分休止符顶部 | Gould p. 160 |

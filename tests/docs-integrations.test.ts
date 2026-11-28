@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,7 @@ import ts from 'typescript';
 import { normalizePath } from 'vite';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp, h, nextTick, ref, type Component } from 'vue';
-import { cadenzaShowcase } from '../playground/classical-presets.js';
+import { liebestraumCadenza, pathetiqueGrave, rachmaninoffPrelude } from '../playground/classical-presets.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const guide = readFileSync(join(root, 'docs/INTEGRATIONS.md'), 'utf8');
@@ -20,9 +20,28 @@ const examples = Array.from(guide.matchAll(/^```tsx? ([\w.-]+)\n([\s\S]*?)^```$/
 const namespace = 'http://www.w3.org/2000/svg';
 const score = "\\time 2/4 c'4 d' | e'2 |.";
 
-it.each(['README.md', 'README.zh-CN.md'])('keeps the exact cadenza source in %s', (filename) => {
+it.each(['README.md', 'README.zh-CN.md'])('keeps all three exact showcase sources in %s', (filename) => {
   const readme = readFileSync(join(root, filename), 'utf8');
-  expect(readme).toContain('<summary>Notula DSL source</summary>\n\n```text\n' + cadenzaShowcase + '```');
+  const sourceBlocks = Array.from(readme.matchAll(
+    /<details>\n<summary>Notula DSL source<\/summary>\n\n```text\n([\s\S]*?)```\n\n<\/details>/g,
+  ), ([, source]) => source);
+  expect(sourceBlocks).toEqual([pathetiqueGrave, rachmaninoffPrelude, liebestraumCadenza]);
+  for (const asset of ['hero', 'chords', 'cadenza']) {
+    expect(readme).toContain(`srcset="docs/assets/${asset}-dark.svg"`);
+    expect(readme).toMatch(new RegExp(`<img src="docs/assets/${asset}-light\\.svg" alt="[^"]+" width="840">`));
+  }
+});
+
+it('ships exactly ten font-independent README SVGs', () => {
+  const directory = join(root, 'docs/assets');
+  const files = readdirSync(directory).filter(name => /\.svg$/i.test(name)).sort();
+  expect(files).toEqual(['cadenza', 'chords', 'hero', 'logo', 'wordmark']
+    .flatMap(name => [`${name}-dark.svg`, `${name}-light.svg`]));
+  for (const file of files) {
+    const svg = readFileSync(join(directory, file), 'utf8');
+    expect(svg, file).not.toMatch(/<\/?(?:[\w.-]+:)?(?:text|tspan|image|foreignObject)\b|\bfont-family\s*[:=]/i);
+    if (/^(hero|chords|cadenza)-/.test(file)) expect(svg).toMatch(/viewBox="0 0 840 /);
+  }
 });
 
 const sampler = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), dispose: vi.fn() }));

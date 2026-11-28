@@ -30,20 +30,26 @@ const MVP_GLYPHS = [
   'noteheadBlack',
   'noteheadParenthesisLeft',
   'noteheadParenthesisRight',
-  // Flags (6)
+  // Flags
   'flag8thUp',
   'flag8thDown',
   'flag16thUp',
   'flag16thDown',
   'flag32ndUp',
   'flag32ndDown',
-  // Rests (6)
+  'flag64thUp',
+  'flag64thDown',
+  'flag128thUp',
+  'flag128thDown',
+  // Rests
   'restWhole',
   'restHalf',
   'restQuarter',
   'rest8th',
   'rest16th',
   'rest32nd',
+  'rest64th',
+  'rest128th',
   // Accidentals (7)
   'accidentalDoubleFlat',
   'accidentalFlat',
@@ -95,7 +101,7 @@ const MVP_GLYPHS = [
   'articMarcatoBelow',
   'fermataAbove',
   'fermataBelow',
-  // Cycle 3 Dynamics (10)
+  // Cycle 3 Dynamics
   'dynamicPPP',
   'dynamicPP',
   'dynamicPiano',
@@ -104,9 +110,10 @@ const MVP_GLYPHS = [
   'dynamicForte',
   'dynamicFF',
   'dynamicFFF',
+  'dynamicSforzando1',
   'dynamicSforzato',
   'dynamicFortePiano',
-  // Phase 2A Micro-Inline metronome notes (7)
+  // Metronome notes
   'metNoteWhole',
   'metNoteHalfUp',
   'metNoteQuarterUp',
@@ -314,8 +321,8 @@ export const BRAVURA_METRICS: SmuflMetrics = {
 }
 
 async function main() {
-  if (MVP_GLYPHS.length !== 123) {
-    throw new Error(`Expected 123 MVP glyphs, got ${MVP_GLYPHS.length}`);
+  if (MVP_GLYPHS.length !== 130) {
+    throw new Error(`Expected 130 MVP glyphs, got ${MVP_GLYPHS.length}`);
   }
 
   console.log('Fetching Bravura metadata, SMuFL glyphnames, OFL.txt, and Bravura.woff2...');

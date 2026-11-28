@@ -1,4 +1,8 @@
-import type { PitchLetter } from './dsl/ast.js';
+import type { DynamicKind, PitchLetter } from './dsl/ast.js';
+
+export function isSforzando(kind: DynamicKind): kind is 'sf' | 'sfz' | 'sffff' {
+  return kind === 'sf' || kind === 'sfz' || kind === 'sffff';
+}
 
 export function pushMapArray<K, V>(map: Map<K, V[]>, key: K, val: V): void {
   let list = map.get(key);

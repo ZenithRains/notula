@@ -105,7 +105,7 @@ export interface GraceEventIR {
   readonly notes: readonly PitchIR[];
   readonly baseDen: BaseDurationDen;
   readonly dots: 0 | 1 | 2;
-  readonly beamCount: 0 | 1 | 2 | 3;
+  readonly beamCount: 0 | 1 | 2 | 3 | 4 | 5;
   readonly graceBlockId?: number;
   readonly graceBeamGroup?: number;
   readonly ottavaShift?: -1 | 1;
@@ -124,7 +124,7 @@ export interface NoteOrChordEventIR {
   readonly dots: 0 | 1 | 2;
   readonly duration: Rational;
   readonly beatStart: Rational;
-  readonly beamCount: 0 | 1 | 2 | 3;
+  readonly beamCount: 0 | 1 | 2 | 3 | 4 | 5;
   readonly ottavaShift?: -1 | 1;
   readonly highlight?: string;
   readonly annotations?: AnnotationIR;

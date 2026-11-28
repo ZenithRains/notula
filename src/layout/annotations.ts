@@ -984,7 +984,7 @@ export const TEMPO_CONSTANTS = {
   staggerGap: 0.85,
 } as const;
 
-const MET_NOTE_GLYPHS: Readonly<Record<BaseDurationDen, SmuflGlyphName>> = {
+const MET_NOTE_GLYPHS: Readonly<Partial<Record<BaseDurationDen, SmuflGlyphName>>> = {
   1: 'metNoteWhole',
   2: 'metNoteHalfUp',
   4: 'metNoteQuarterUp',
@@ -994,7 +994,7 @@ const MET_NOTE_GLYPHS: Readonly<Record<BaseDurationDen, SmuflGlyphName>> = {
 };
 
 export function tempoNoteGlyphForUnit(unit: BaseDurationDen): SmuflGlyphName {
-  return MET_NOTE_GLYPHS[unit];
+  return MET_NOTE_GLYPHS[unit] ?? 'metNoteQuarterUp';
 }
 
 export interface TempoLocalSpec {
@@ -1036,7 +1036,7 @@ export function buildTempoMarkLocalItems(
       items.push(gb);
       cursorX = gb.bbox.maxX;
     };
-    pushMetGlyph(MET_NOTE_GLYPHS[tempo.beatUnit!], cursorX);
+    pushMetGlyph(tempoNoteGlyphForUnit(tempo.beatUnit!), cursorX);
 
     if (tempo.beatDots === 1) {
       pushMetGlyph('metAugmentationDot', cursorX + 0.12);

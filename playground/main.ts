@@ -18,7 +18,9 @@ import {
 } from '../src/index.js';
 import { loadSampledPiano } from '../examples/shared/smplr-piano.js';
 import { createPanoramaScroll } from '../src/integrations/panorama-scroll.js';
-import { cadenzaShowcase, furElise, moonlight, prelude20, raindrop } from './classical-presets.js';
+import {
+  cadenzaShowcase, furElise, liebestraumCadenza, moonlight, pathetiqueGrave, prelude20, rachmaninoffPrelude, raindrop,
+} from './classical-presets.js';
 
 interface Preset {
   readonly label: string;
@@ -525,6 +527,9 @@ bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
   { label: '35. Beethoven — Moonlight Sonata I (mm. 3–6)', code: moonlight },
   { label: '36. Chopin — Raindrop Prelude Op. 28 No. 15 (mm. 5–8)', code: raindrop },
   { label: '37. Expressive Cadenza Showcase', code: cadenzaShowcase },
+  { label: '38. Beethoven, Pathétique (Grave, mm. 1 to 4)', code: pathetiqueGrave, wrapWidth: 140 },
+  { label: '39. Liszt, Liebestraum No. 3 (First Cadenza)', code: liebestraumCadenza, wrapWidth: 140 },
+  { label: '40. Rachmaninoff, Prelude Op. 3 No. 2 (Tempo primo)', code: rachmaninoffPrelude, wrapWidth: 90 },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

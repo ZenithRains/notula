@@ -28,7 +28,7 @@ export type ClefName =
   | 'alto'
   | 'tenor';
 export type BarlineKind = '|' | '||' | '|.' | '|:' | ':|' | ':|:';
-export type BaseDurationDen = 1 | 2 | 4 | 8 | 16 | 32;
+export type BaseDurationDen = 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128;
 export type FingeringDigit = 0 | 1 | 2 | 3 | 4 | 5;
 export type TimeSignatureSymbol = 'numeric' | 'common' | 'cut';
 export type ArticulationKind = 'staccato' | 'tenuto' | 'accent' | 'marcato' | 'fermata';
@@ -39,7 +39,7 @@ export type BreathMarkKind = 'comma' | 'caesura';
 export type TremoloDiv = 8 | 16 | 32;
 export type OttavaShift = -1 | 0 | 1;
 export type MarkPlacement = 'auto' | 'above' | 'below';
-export type DynamicKind = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff' | 'sfz' | 'fp';
+export type DynamicKind = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff' | 'sf' | 'sfz' | 'sffff' | 'fp';
 export type HairpinKind = 'cresc' | 'dim' | 'stop';
 
 export interface HairpinMarkAst {

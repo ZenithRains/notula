@@ -81,7 +81,9 @@ export const DYNAMIC_GLYPH_MAP: Readonly<Record<DynamicKind, SmuflGlyphName>> = 
   f: 'dynamicForte',
   ff: 'dynamicFF',
   fff: 'dynamicFFF',
+  sf: 'dynamicSforzando1',
   sfz: 'dynamicSforzato',
+  sffff: 'dynamicSforzando1',
   fp: 'dynamicFortePiano',
 };
 
@@ -137,6 +139,31 @@ export function dynamicGlyphForKind(kind: DynamicKind): SmuflGlyphName {
   return DYNAMIC_GLYPH_MAP[kind];
 }
 
+// Continue the repeated f at Bravura's own spacing for the ff ligature.
+function forteSuffixOffset(metrics: SmuflMetrics): number {
+  const { dynamicSforzando1, dynamicForte, dynamicFF } = metrics.glyphs;
+  return dynamicSforzando1.advanceWidth + dynamicFF.advanceWidth - 2 * dynamicForte.advanceWidth;
+}
+
+function appendForteSuffix(glyph: GlyphBox, offsetX: number, metrics: SmuflMetrics): GlyphBox {
+  const { bBoxSW, bBoxNE } = metrics.glyphs.dynamicFFF;
+  return {
+    ...glyph,
+    forteSuffixX: offsetX,
+    bbox: {
+      minX: Math.min(glyph.bbox.minX, glyph.x + offsetX + bBoxSW[0] * glyph.scale),
+      minY: Math.min(glyph.bbox.minY, glyph.y + bBoxSW[1] * glyph.scale),
+      maxX: Math.max(glyph.bbox.maxX, glyph.x + offsetX + bBoxNE[0] * glyph.scale),
+      maxY: Math.max(glyph.bbox.maxY, glyph.y + bBoxNE[1] * glyph.scale),
+    },
+  };
+}
+
+export function buildSffffGlyph(x: number, y: number, scale: number, metrics: SmuflMetrics): GlyphBox {
+  const glyph = makeGlyphBox('dynamicSforzando1', x, y, 'dynamic', metrics, scale);
+  return appendForteSuffix(glyph, forteSuffixOffset(metrics) * scale, metrics);
+}
+
 export function buildDynamicLocalSpec(
   dynamic: DynamicIR,
   eventId: string,
@@ -146,15 +173,20 @@ export function buildDynamicLocalSpec(
 ): DynamicLocalSpec {
   const glyphName = DYNAMIC_GLYPH_MAP[dynamic.kind];
   const gm = metrics.glyphs[glyphName];
-  const anchorX = gm.anchors?.opticalCenter?.[0] ?? (gm.bBoxSW[0] + gm.bBoxNE[0]) / 2;
+  const forteSuffixX = dynamic.kind === 'sffff' ? forteSuffixOffset(metrics) : undefined;
+  const composite = forteSuffixX === undefined ? undefined : buildSffffGlyph(0, 0, 1, metrics).bbox;
+  const leftInk = composite?.minX ?? gm.bBoxSW[0];
+  const rightInk = composite?.maxX ?? gm.bBoxNE[0];
+  const anchorX = (composite ? undefined : gm.anchors?.opticalCenter?.[0]) ?? (leftInk + rightInk) / 2;
   const placement: 'above' | 'below' = dynamic.placement === 'above' ? 'above' : 'below';
   return {
     glyphName,
     placement,
-    leftInkRel: gm.bBoxSW[0] - anchorX,
-    rightInkRel: gm.bBoxNE[0] - anchorX,
-    minYRel: gm.bBoxSW[1],
-    maxYRel: gm.bBoxNE[1],
+    forteSuffixX,
+    leftInkRel: leftInk - anchorX,
+    rightInkRel: rightInk - anchorX,
+    minYRel: composite?.minY ?? gm.bBoxSW[1],
+    maxYRel: composite?.maxY ?? gm.bBoxNE[1],
     anchorOffsetX: anchorX,
     eventId,
     color,
@@ -743,8 +775,9 @@ export function layoutDynamicsAndHairpins(
         color,
         d.spec.highlightTag
       );
-      dynamicItems.push(gb);
-      sideDynBoxes.push(gb.bbox);
+      const glyph = d.spec.forteSuffixX === undefined ? gb : appendForteSuffix(gb, d.spec.forteSuffixX, metrics);
+      dynamicItems.push(glyph);
+      sideDynBoxes.push(glyph.bbox);
     }
 
     const yCenter = baselineY + opticalCenterOffset;

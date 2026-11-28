@@ -2,16 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   BRAVURA_GLYPH_PATHS,
   BRAVURA_METRICS,
+  compile,
   renderMicroToString,
   renderToString,
 } from '../src/index.js';
 
 describe('Phase 4: Zero-Font Standalone SVG Path Emission', () => {
-  it('contains valid extracted SVG paths and reconstructed metrics for all 123 Bravura SMuFL glyphs', async () => {
+  it('contains valid extracted SVG paths and reconstructed metrics for all 130 Bravura SMuFL glyphs', async () => {
     const names = Object.keys(BRAVURA_METRICS.glyphs);
-    expect(names).toHaveLength(123);
+    expect(names).toHaveLength(130);
     expect(BRAVURA_GLYPH_PATHS.unitsPerEm).toBe(1000);
-    expect(BRAVURA_GLYPH_PATHS.glyphCount).toBe(123);
+    expect(BRAVURA_GLYPH_PATHS.glyphCount).toBe(130);
 
     const fs = (await import('node:fs' as string)) as { readFileSync(p: string, enc: 'utf8'): string };
     const path = (await import('node:path' as string)) as { resolve(...parts: string[]): string; dirname(p: string): string };
@@ -28,12 +29,12 @@ describe('Phase 4: Zero-Font Standalone SVG Path Emission', () => {
       'fontName', 'fontVersion', 'unitsPerEm', 'glyphCount', 'paths',
     ]);
     expect(Object.keys(BRAVURA_GLYPH_PATHS.paths)).toEqual(names);
-    // Digest of the pre-dictionary module, including each original path byte.
+    // Digest of the decoded official glyph paths in metrics order.
     const { createHash } = (await import('node:crypto' as string)) as {
       createHash(algorithm: string): { update(data: string): { digest(encoding: string): string } };
     };
     expect(createHash('sha256').update(JSON.stringify(BRAVURA_GLYPH_PATHS)).digest('hex'))
-      .toBe('2d7d48b1bb2a6764c34b6b9209ff9dc0a961d79f26353e8384c5b03525f50c00');
+      .toBe('828e989f62bef83a4bf40bcf3c34f96337a22887b24dc951b52ad9e55459ef60');
 
     for (const name of names) {
       const d = BRAVURA_GLYPH_PATHS.paths[name as keyof typeof BRAVURA_GLYPH_PATHS.paths];
@@ -59,6 +60,14 @@ describe('Phase 4: Zero-Font Standalone SVG Path Emission', () => {
     expect(svg).toContain('fill="#dc2626"');
     expect(svg).toContain('data-hl="leading"');
     expect(renderToString(dsl, { standalone: true, pxPerSp: 12 })).toBe(svg);
+  });
+
+  it('engraves both extended flags and rests using the official glyphs', () => {
+    const { diagnostics, layout } = compile(String.raw`c64 r64 g''128 r128`, { standalone: true });
+    expect(diagnostics).toEqual([]);
+    expect(layout.items.flatMap(item =>
+      item.kind === 'glyph' && (item.role === 'flag' || item.role === 'rest') ? [item.glyphName] : []
+    )).toEqual(['flag64thUp', 'rest64th', 'flag128thDown', 'rest128th']);
   });
 
   it('renders Compact-Inline and Micro-Inline standalone SVGs using zero-font vector paths', () => {

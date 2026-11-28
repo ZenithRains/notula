@@ -1,4 +1,4 @@
-import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, pushMapArray } from '../shared.js';
+import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, isSforzando, pushMapArray } from '../shared.js';
 import {
   add,
   cmp,
@@ -281,7 +281,7 @@ interface RawPedalDraft {
   readonly sourceOrder: number;
 }
 
-const HAIRPIN_STEADY_VELOCITIES: Readonly<Record<Exclude<DynamicKind, 'sfz' | 'fp'>, number>> = {
+const HAIRPIN_STEADY_VELOCITIES: Readonly<Record<Exclude<DynamicKind, 'sf' | 'sfz' | 'sffff' | 'fp'>, number>> = {
   ppp: 0.24,
   pp: 0.35,
   p: 0.46,
@@ -292,7 +292,7 @@ const HAIRPIN_STEADY_VELOCITIES: Readonly<Record<Exclude<DynamicKind, 'sfz' | 'f
   fff: 1.0,
 };
 const isSteadyDyn = (d: DynamicIR | undefined): boolean =>
-  Boolean(d && d.kind !== 'sfz' && d.kind !== 'fp');
+  Boolean(d && !isSforzando(d.kind) && d.kind !== 'fp');
 const HAIRPIN_FALLBACK_DELTA = 0.18;
 
 function isRepeatBarline(barline: BarlineKind): boolean {
@@ -461,7 +461,7 @@ function resolveStaffHairpins(
           warnD(diagnostics, 'IR_HAIRPIN_SIDE_CONFLICT', `Hairpin (${active.placement}) != dynamic (${endPlacement})`, hasStop ? slotStops[0]!.mark.span : dynIndexed!.event.span);
           active = null;
         } else if (isSteadyEnd) {
-          const steadyKind = beatDyn!.kind as Exclude<DynamicKind, 'sfz' | 'fp'>;
+          const steadyKind = beatDyn!.kind as Exclude<DynamicKind, 'sf' | 'sfz' | 'sffff' | 'fp'>;
           const targetVel = HAIRPIN_STEADY_VELOCITIES[steadyKind];
           const contradicts =
             active.kind === 'cresc'
@@ -485,7 +485,7 @@ function resolveStaffHairpins(
     // Step B: Update steady dynamic state from beat's own dynamic
     if (beatDyn) {
       if (isSteadyDyn(beatDyn)) {
-        steadyVel = HAIRPIN_STEADY_VELOCITIES[beatDyn.kind as Exclude<DynamicKind, 'sfz' | 'fp'>];
+        steadyVel = HAIRPIN_STEADY_VELOCITIES[beatDyn.kind as Exclude<DynamicKind, 'sf' | 'sfz' | 'sffff' | 'fp'>];
       } else if (beatDyn.kind === 'fp') {
         steadyVel = HAIRPIN_STEADY_VELOCITIES.p;
       }
@@ -652,8 +652,8 @@ export function computeKeyMap(fifths: number): Record<PitchLetter, -1 | 0 | 1> {
   return map;
 }
 
-export function beamCountForBaseDen(baseDen: BaseDurationDen): 0 | 1 | 2 | 3 {
-  return baseDen === 8 ? 1 : baseDen === 16 ? 2 : baseDen === 32 ? 3 : 0;
+export function beamCountForBaseDen(baseDen: BaseDurationDen): 0 | 1 | 2 | 3 | 4 | 5 {
+  return baseDen < 8 ? 0 : Math.log2(baseDen / 4) as 1 | 2 | 3 | 4 | 5;
 }
 
 export function tremoloStrokeCount(baseDen: BaseDurationDen, div: TremoloDiv): number {

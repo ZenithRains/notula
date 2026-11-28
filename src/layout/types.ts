@@ -47,6 +47,7 @@ export interface GlyphBox {
   readonly y: number;     // sp, glyph origin Y (Y-up)
   readonly scale: number; // default 1.0
   readonly rotateDeg?: -90 | 90;
+  readonly forteSuffixX?: number; // horizontal offset from an sf glyph to its fff suffix, in sp
   readonly bbox: BBox;    // absolute sp bbox in LayoutTree
   readonly role: GlyphRole;
   readonly color?: string;
@@ -216,6 +217,7 @@ export interface ChordSymbolLocalSpec {
 
 export interface DynamicLocalSpec {
   readonly glyphName: SmuflGlyphName;
+  readonly forteSuffixX?: number;
   readonly placement: 'above' | 'below';
   readonly leftInkRel: number;
   readonly rightInkRel: number;

@@ -175,6 +175,8 @@ export function noteheadGlyphForBaseDen(baseDen: BaseDurationDen): SmuflGlyphNam
 export function flagGlyphForBaseDen(baseDen: BaseDurationDen, dir: 'up' | 'down'): SmuflGlyphName | null {
   if (baseDen === 8) return dir === 'up' ? 'flag8thUp' : 'flag8thDown';
   if (baseDen === 16) return dir === 'up' ? 'flag16thUp' : 'flag16thDown';
+  if (baseDen === 128) return dir === 'up' ? 'flag128thUp' : 'flag128thDown';
+  if (baseDen === 64) return dir === 'up' ? 'flag64thUp' : 'flag64thDown';
   if (baseDen === 32) return dir === 'up' ? 'flag32ndUp' : 'flag32ndDown';
   return null;
 }
@@ -193,6 +195,10 @@ function restGlyphForBaseDen(baseDen: BaseDurationDen): SmuflGlyphName {
       return 'rest16th';
     case 32:
       return 'rest32nd';
+    case 64:
+      return 'rest64th';
+    case 128:
+      return 'rest128th';
   }
 }
 
@@ -452,7 +458,7 @@ export function layoutNoteColumn(
     });
 
     if (!isBeamed) {
-      const nominalLen = event.baseDen === 32 ? 4.25 : 3.5;
+      const nominalLen = 3.5 + 0.75 * Math.max(0, event.beamCount - 2);
       const nominalEndY =
         stemDir === 'up'
           ? Math.max(0, maxY + nominalLen)

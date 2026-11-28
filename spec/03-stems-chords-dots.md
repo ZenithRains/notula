@@ -42,12 +42,12 @@
   - 朝上符干占据 `[headX + 1.06, headX + 1.18]`；若向右错位一个符头，错位符头左缘放置在 `headX + (noteheadWidth - stemThickness) = headX + 1.06`！此时**错位符头左缘与符干左缘完全重合**，共享 `0.12 sp` 符干宽度。
   - 朝下符干占据 `[headX, headX + 0.12]`；若向左错位一个符头，错位符头左缘放置在 `headX - (noteheadWidth - stemThickness) = headX - 1.06`，其右缘在 `headX + 0.12`，**与符干右缘完全重合**！
 - **符尾（Flag）锚点连接与实际干端裁剪**：
-  - 独立 8/16/32 分音符（未成符杠组）：名义干端为 `nominalEndY`（由 `STEM-03` 计算）。先将符尾字形的对应锚点对齐至 `(stemCenterX - stemThickness / 2, nominalEndY)`，**再按 SMuFL 锚点符号偏移修正实际绘制的符干末端 `actualEndY`**，确保矩形符干不会凸出弯曲符尾的顶端：
-    - 朝上符尾（`flag8thUp` / `flag16thUp` / `flag32ndUp`）：
+  - 独立 8/16/32/64/128 分音符（未成符杠组）：名义干端为 `nominalEndY`（由 `STEM-03` 计算）。先将符尾字形的对应锚点对齐至 `(stemCenterX - stemThickness / 2, nominalEndY)`，**再按 SMuFL 锚点符号偏移修正实际绘制的符干末端 `actualEndY`**，确保矩形符干不会凸出弯曲符尾的顶端：
+    - 朝上符尾（`flag8thUp` / `flag16thUp` / `flag32ndUp` / `flag64thUp` / `flag128thUp`）：
       - `flagX = (stemCenterX - stemThickness / 2) - anchor.stemUpNW[0]`
       - `flagY = nominalEndY - anchor.stemUpNW[1]`
       - `actualStemEndY = flagY + anchor.stemUpNW[1]`（若 `flagY` 直接对齐 `nominalEndY`，则 `stemUpNW` 处于 `nominalEndY`，即实际符干截在 `flagY + anchor.stemUpNW[1]`，当采用 `flagY = nominalEndY` 放置时符干截于 `nominalEndY + anchor.stemUpNW[1]`；本规范固定**符尾锚点对齐名义干端** `flagY = nominalEndY - anchor.stemUpNW[1]` 使其视觉尖端达到 `nominalEndY`，同时检查符干线不超出字形轮廓顶缘 `flagY + flagBBoxNE[1]`）。
-    - 朝下符尾（`flag8thDown` / `flag16thDown` / `flag32ndDown`）：
+    - 朝下符尾（`flag8thDown` / `flag16thDown` / `flag32ndDown` / `flag64thDown` / `flag128thDown`）：
       - `flagX = (stemCenterX - stemThickness / 2) - anchor.stemDownSW[0]`
       - `flagY = nominalEndY - anchor.stemDownSW[1]`
       - 符干向下截断不超出字形轮廓底缘 `flagY + flagBBoxSW[1]`。
@@ -64,6 +64,7 @@
   - **多符尾延长**：
     - 8 分音符 / 16 分音符带独立符尾：基础 `3.5 sp`（待核对 16 分是否需微延 `[VERIFY-BOOK]`）；
     - 32 分音符带独立符尾（`flag32ndUp`/`Down`）：`baseLength = 4.25 sp`（`+0.75 sp` 以容纳第三道符尾不撞符头 `[VERIFY-BOOK]`）。
+    - 64 分与 128 分音符沿用每增加一道符尾延长 `0.75 sp` 的规则，独立符干分别为 `5.0 sp` 与 `5.75 sp`。
   - **极端音高向中线拉伸（Reach-to-Centerline Rule）**：
     - 朝上音符（`sMax < 0`）若 `yTop + baseLength < 0`（即 `sMax <= -8`，下加二线及更低）：**符干末端必须至少拉长到中线 `stemEndY = 0.0`**！
     - 朝下音符（`sMin > 0`）若 `yBot - baseLength > 0`（即 `sMin >= +8`，上加二线及更高）：**符干末端必须至少拉长到中线 `stemEndY = 0.0`**！
@@ -71,6 +72,8 @@
 - **可测不变量（Invariants）**：
   - 任何独立音符/和弦（无论单音还是和弦）：朝上时 `stemEndY >= 0` 对所有 `sMax <= -7` 恒成立，且 `stemEndY - yTop >= 3.5`（无符尾缩减）恒成立。
   - `stemEndY - stemStartY` 符号与朝向一致，且绝对值 `>= 3.5 - 0.168`（含和弦内部跨度）。
+
+- **黄金测试乐句**：`\clef treble c64 g\'\'128` 检查两个方向的符尾锚点与加长符干。
 
 ---
 
@@ -129,6 +132,10 @@
 | `8`（八分休止） | `rest8th` (`U+E4E6`) | `0.0` | 垂直居中于第 3 线 |
 | `16`（十六分休止） | `rest16th` (`U+E4E7`) | `0.0` | 原点在第 3 线，向下延伸至 `-2.0` |
 | `32`（三十二分休止） | `rest32nd` (`U+E4E8`) | `0.0` | 原点在第 3 线，上下跨度 `[-2.0, +1.704]` |
+| `64`（六十四分休止） | `rest64th` | `0.0` | 原点在第 3 线 |
+| `128`（一百二十八分休止） | `rest128th` | `0.0` | 原点在第 3 线 |
+
+- **黄金测试乐句**：`r64 r128` 按 `spec/smufl-mvp-metrics.json` 放置两种休止符。
 
 - **休止符附点**：附点放置于固定高度 `y = +0.5 sp`（第 3 间，`staffStep = +1`），双附点复用同一行，水平起点为该休止符实际字形 `BBox.maxX + 0.4 sp` `[VERIFY-BOOK]`。
 

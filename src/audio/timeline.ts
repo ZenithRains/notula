@@ -1,4 +1,4 @@
-import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, pushMapArray } from '../shared.js';
+import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, isSforzando, pushMapArray } from '../shared.js';
 import { cmp, toNumber, tryAdd, ZERO, type Rational } from '../core/rational.js';
 import type { PitchLetter } from '../dsl/ast.js';
 import type {
@@ -63,7 +63,7 @@ export const MAX_TREMOLO_SLICES = 64;
 
 const DEFAULT_VELOCITY = 0.72; // mf
 
-const STEADY_DYNAMIC_VELOCITIES: Readonly<Record<Exclude<DynamicKind, 'sfz' | 'fp'>, number>> = {
+const STEADY_DYNAMIC_VELOCITIES: Readonly<Record<Exclude<DynamicKind, 'sf' | 'sfz' | 'sffff' | 'fp'>, number>> = {
   ppp: 0.24,
   pp: 0.34,
   p: 0.46,
@@ -892,12 +892,12 @@ export function buildPlaybackTimeline(
           }
         }
         if (sliceDynamic) {
-          if (!hasStaffHairpins && sliceDynamic.kind !== 'sfz') {
+          if (!hasStaffHairpins && !isSforzando(sliceDynamic.kind)) {
             flushContourUpTo(mapTimeSec(occIdx, sliceBeat, toNumber(sliceBeat)));
           }
           if (sliceDynamic.kind === 'fp') {
             steadyVel = 0.46;
-          } else if (sliceDynamic.kind !== 'sfz') {
+          } else if (!isSforzando(sliceDynamic.kind)) {
             steadyVel = STEADY_DYNAMIC_VELOCITIES[sliceDynamic.kind];
           }
         }
@@ -911,7 +911,7 @@ export function buildPlaybackTimeline(
               const v1: number =
                 hpOcc.hp.endReason === 'dynamic' &&
                 endDyn &&
-                endDyn !== 'sfz' &&
+                !isSforzando(endDyn) &&
                 endDyn !== 'fp'
                   ? STEADY_DYNAMIC_VELOCITIES[endDyn]
                   : Math.max(
@@ -928,7 +928,7 @@ export function buildPlaybackTimeline(
         let beatAttackVel = contourAtBeat;
         let beatSustainVel: number | undefined = undefined;
         if (sliceDynamic) {
-          if (sliceDynamic.kind === 'sfz') {
+          if (isSforzando(sliceDynamic.kind)) {
             beatAttackVel = Math.min(1.0, Math.max(0.92, contourAtBeat + 0.22));
             beatSustainVel = activeHp !== null ? contourAtBeat : undefined;
           } else if (sliceDynamic.kind === 'fp') {

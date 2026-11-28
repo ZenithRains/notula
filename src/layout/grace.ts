@@ -201,7 +201,8 @@ export function layoutGracePrefix(
 
     if (!runByCol[colIdx] && ev.baseDen !== 1) {
       const startY = minY + upAnchor[1] * sc;
-      const nominalEndY = Math.max(0, maxY + 3.5 * sc);
+      const stemLength = 3.5 + 0.75 * Math.max(0, ev.beamCount - 3);
+      const nominalEndY = Math.max(0, maxY + stemLength * sc);
       let actualEndY = nominalEndY;
 
       const fName = flagGlyphForBaseDen(ev.baseDen, 'up');
