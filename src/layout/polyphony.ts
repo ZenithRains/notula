@@ -29,6 +29,14 @@ const optShiftX = <T extends LayoutItem>(it: T | null, dx: number): T | null =>
 
 export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
   if (Math.abs(dx) < 1e-9) return col;
+  const shiftAnnotation = <T extends { readonly items: readonly LayoutItem[]; readonly minX: number; readonly maxX: number }>(
+    mark: T | null | undefined
+  ): T | null | undefined => mark ? {
+    ...mark,
+    items: mapShiftX(mark.items, dx),
+    minX: mark.minX + dx,
+    maxX: mark.maxX + dx,
+  } : mark;
   return {
     ...col,
     heads: col.heads.map((h) => ({
@@ -62,22 +70,8 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
           },
         }
       : {}),
-    belowLabelLocal: col.belowLabelLocal
-      ? {
-          ...col.belowLabelLocal,
-          items: mapShiftX(col.belowLabelLocal.items, dx),
-          minX: col.belowLabelLocal.minX + dx,
-          maxX: col.belowLabelLocal.maxX + dx,
-        }
-      : col.belowLabelLocal,
-    chordSymbolLocal: col.chordSymbolLocal
-      ? {
-          ...col.chordSymbolLocal,
-          items: mapShiftX(col.chordSymbolLocal.items, dx),
-          minX: col.chordSymbolLocal.minX + dx,
-          maxX: col.chordSymbolLocal.maxX + dx,
-        }
-      : col.chordSymbolLocal,
+    belowLabelLocal: shiftAnnotation(col.belowLabelLocal),
+    chordSymbolLocal: shiftAnnotation(col.chordSymbolLocal),
     stemCenterXRel: col.stemCenterXRel !== null ? col.stemCenterXRel + dx : null,
     anchors: col.anchors.map((a) => ({ ...a, x: a.x + dx })),
     leftExtent: col.leftExtent + dx,

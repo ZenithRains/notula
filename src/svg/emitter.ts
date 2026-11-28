@@ -17,7 +17,8 @@ export interface SvgEmitOptions {
   readonly paddingY?: number; // in sp
   readonly debug?: boolean;
   readonly inline?: boolean;
-  readonly standalone?: boolean; // zero-font vector <path> output
+  /** Emit music glyphs as font-independent SVG paths. Defaults to true. */
+  readonly standalone?: boolean;
   readonly glyphPaths?: GlyphPathMap;
   readonly color?: string;
   readonly metrics?: SmuflMetrics;
@@ -314,6 +315,7 @@ export function emitSvgTree(tree: LayoutTree, options: SvgEmitOptions = {}): Svg
   const toSvgX = (xSp: number): number => (xSp - minX + padX) * pxPerSp;
   const toSvgY = (ySp: number): number => (originY - ySp) * pxPerSp;
   const ptStr = (pt: Point): string => `${fmtSvgNumber(toSvgX(pt.x))},${fmtSvgNumber(toSvgY(pt.y))}`;
+  const cubic = (a: Point, b: Point, c: Point): string => `C ${ptStr(a)} ${ptStr(b)} ${ptStr(c)}`;
 
   const useEm = options.sizeUnit === 'em';
   const emPerSp = sanitizeFinite(options.emPerSp, 0.22, 0.05, 2);
@@ -344,7 +346,7 @@ export function emitSvgTree(tree: LayoutTree, options: SvgEmitOptions = {}): Svg
     'accidental',
     'tremolo',
   ]);
-  const standalone = options.standalone ?? false;
+  const standalone = options.standalone ?? true;
   const pathMap = options.glyphPaths ?? BRAVURA_GLYPH_PATHS;
   const textFontFamily = getTextFontFamily(standalone);
 
@@ -401,7 +403,7 @@ export function emitSvgTree(tree: LayoutTree, options: SvgEmitOptions = {}): Svg
       const [i0, i1, i2, i3] = item.inner;
       const attrs: Record<string, string> = {
         class: `notula-${item.role}`,
-        d: `M ${ptStr(o0)} C ${ptStr(o1)} ${ptStr(o2)} ${ptStr(o3)} L ${ptStr(i3)} C ${ptStr(i2)} ${ptStr(i1)} ${ptStr(i0)} Z`,
+        d: `M ${ptStr(o0)} ${cubic(o1, o2, o3)} L ${ptStr(i3)} ${cubic(i2, i1, i0)} Z`,
       };
       applyHighlightAttrs(attrs, item.color, item.highlightTag);
       curveNodes.push({ tagName: 'path', attrs, children: [] });
@@ -412,7 +414,7 @@ export function emitSvgTree(tree: LayoutTree, options: SvgEmitOptions = {}): Svg
       const [, ti1, ti2, ti3] = item.topInner;
       const attrs: Record<string, string> = {
         class: 'notula-brace',
-        d: `M ${ptStr(to0)} C ${ptStr(to1)} ${ptStr(to2)} ${ptStr(to3)} C ${ptStr(bo1)} ${ptStr(bo2)} ${ptStr(bo3)} C ${ptStr(bi1)} ${ptStr(bi2)} ${ptStr(bi3)} C ${ptStr(ti1)} ${ptStr(ti2)} ${ptStr(ti3)} Z`,
+        d: `M ${ptStr(to0)} ${cubic(to1, to2, to3)} ${cubic(bo1, bo2, bo3)} ${cubic(bi1, bi2, bi3)} ${cubic(ti1, ti2, ti3)} Z`,
       };
       if (isSafeCssColor(item.color)) attrs.fill = item.color;
       braceNodes.push({ tagName: 'path', attrs, children: [] });

@@ -1,3 +1,4 @@
+import { clamp } from '../core/number.js';
 import { hasOwn, type BaseDurationDen, type ParsedLeadSheetChord } from '../dsl/ast.js';
 import { isSafeCssColor } from '../core/color.js';
 import type { AnalysisBracketIR, ScaleDegreeIR, TempoMarkIR } from '../ir/types.js';
@@ -1221,7 +1222,7 @@ export function layoutSystemAnalysisBrackets(
     let centerX = railMidX;
     if (isStartSys) {
       if (maxUsableX - minUsableX >= labelW) {
-        centerX = Math.max(minUsableX + labelHalfW, Math.min(maxUsableX - labelHalfW, railMidX));
+        centerX = clamp(railMidX, minUsableX + labelHalfW, maxUsableX - labelHalfW);
       } else {
         centerX = Math.max(minUsableX + labelHalfW, railMidX);
       }

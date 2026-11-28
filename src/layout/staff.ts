@@ -1,7 +1,8 @@
+import { clamp } from '../core/number.js';
 import type { ClefName } from '../dsl/ast.js';
 import type { KeySignatureIR, TimeSignatureIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
-import { makeGlyphBox, type GlyphBox, type LineShape, type PositionedHead } from './types.js';
+import { makeGlyphBox, makeLeftAlignedGlyphBox, type GlyphBox, type LineShape, type PositionedHead } from './types.js';
 
 export type BaseClefName = 'treble' | 'bass' | 'alto' | 'tenor';
 
@@ -87,8 +88,8 @@ export function buildKeySignatureGlyphSequence(
 ): KeyGlyphSlot[] {
   void metrics;
   const baseClef = CLEF_SPECS[clef].baseClef;
-  const newF = Math.max(-7, Math.min(7, Math.trunc(key.fifths)));
-  const oldF = previousKey ? Math.max(-7, Math.min(7, Math.trunc(previousKey.fifths))) : newF;
+  const newF = clamp(Math.trunc(key.fifths), -7, 7);
+  const oldF = previousKey ? clamp(Math.trunc(previousKey.fifths), -7, 7) : newF;
   const slots: KeyGlyphSlot[] = [];
 
   if (!previousKey || oldF === newF || oldF === 0) {
@@ -169,14 +170,11 @@ function layoutTimeNumber(
 
   for (let i = 0; i < digits.length; i++) {
     const gName = digitGlyphName(digits[i]!);
-    const g = makeGlyphBox(gName, cursorX, y, 'timeSig', metrics);
-    // Align left ink to cursorX by offsetting -bBoxSW[0]
-    const shifted = makeGlyphBox(gName, cursorX - metrics.glyphs[gName].bBoxSW[0], y, 'timeSig', metrics);
+    const shifted = makeLeftAlignedGlyphBox(gName, cursorX, y, 'timeSig', metrics);
     glyphs.push(shifted);
     inkMinX = Math.min(inkMinX, shifted.bbox.minX);
     inkMaxX = Math.max(inkMaxX, shifted.bbox.maxX);
     cursorX = shifted.bbox.maxX + PREAMBLE_CONSTANTS.timeDigitGap;
-    void g;
   }
 
   return { glyphs, inkMinX, inkMaxX };
@@ -230,9 +228,7 @@ export function buildPreamble(
 
   if (showClef) {
     const spec = CLEF_SPECS[clef];
-    const m = metrics.glyphs[spec.glyphName];
-    const originX = cursorX - m.bBoxSW[0];
-    const g = makeGlyphBox(spec.glyphName, originX, spec.refStaffStep * 0.5, 'clef', metrics);
+    const g = makeLeftAlignedGlyphBox(spec.glyphName, cursorX, spec.refStaffStep * 0.5, 'clef', metrics);
     items.push(g);
     rightEdgeX = g.bbox.maxX;
     cursorX = rightEdgeX;
@@ -250,9 +246,7 @@ export function buildPreamble(
     for (let i = 0; i < keySeq.length; i++) {
       const slot = keySeq[i]!;
       if (i > 0) kx += slot.gapBefore;
-      const m = metrics.glyphs[slot.glyphName];
-      const originX = kx - m.bBoxSW[0];
-      const g = makeGlyphBox(slot.glyphName, originX, slot.staffStep * 0.5, 'keyAccidental', metrics);
+      const g = makeLeftAlignedGlyphBox(slot.glyphName, kx, slot.staffStep * 0.5, 'keyAccidental', metrics);
       items.push(g);
       rightEdgeX = g.bbox.maxX;
       kx = rightEdgeX;
@@ -325,9 +319,7 @@ export function buildSynchronizedPreamble(
       const inp = inputs[s]!;
       if (!inp.showClef) continue;
       const spec = CLEF_SPECS[inp.clef];
-      const m = metrics.glyphs[spec.glyphName];
-      const originX = cursorX - m.bBoxSW[0];
-      const g = makeGlyphBox(spec.glyphName, originX, spec.refStaffStep * 0.5, 'clef', metrics);
+      const g = makeLeftAlignedGlyphBox(spec.glyphName, cursorX, spec.refStaffStep * 0.5, 'clef', metrics);
       perStaffItems[s]!.push(g);
       maxClefRight = Math.max(maxClefRight, g.bbox.maxX);
     }
@@ -348,9 +340,7 @@ export function buildSynchronizedPreamble(
       for (let i = 0; i < seq.length; i++) {
         const slot = seq[i]!;
         if (i > 0) kx += slot.gapBefore;
-        const m = metrics.glyphs[slot.glyphName];
-        const originX = kx - m.bBoxSW[0];
-        const g = makeGlyphBox(slot.glyphName, originX, slot.staffStep * 0.5, 'keyAccidental', metrics);
+        const g = makeLeftAlignedGlyphBox(slot.glyphName, kx, slot.staffStep * 0.5, 'keyAccidental', metrics);
         perStaffItems[s]!.push(g);
         maxKeyRight = Math.max(maxKeyRight, g.bbox.maxX);
         kx = g.bbox.maxX;

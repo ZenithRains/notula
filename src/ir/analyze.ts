@@ -1,10 +1,9 @@
+import { clamp } from '../core/number.js';
 import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, STEADY_DYNAMIC_VELOCITIES, isSforzando, pushMapArray } from '../shared.js';
 import {
-  add,
   cmp,
   eq,
   minR,
-  mul,
   ONE,
   rational,
   tryAdd,
@@ -404,7 +403,7 @@ function resolveStaffHairpins(
     });
     steadyVel =
       nextVel ??
-      Math.max(0.24, Math.min(1.0, hp.startVel + (hp.kind === 'cresc' ? HAIRPIN_FALLBACK_DELTA : -HAIRPIN_FALLBACK_DELTA)));
+      clamp(hp.startVel + (hp.kind === 'cresc' ? HAIRPIN_FALLBACK_DELTA : -HAIRPIN_FALLBACK_DELTA), 0.24, 1);
     active = null;
   };
 
@@ -583,21 +582,14 @@ function resolveStaffPedals(
 
     let down = state;
     for (const { mark, eventId } of deduped) {
-      if (mark.kind === 'off') {
-        if (!down) {
-          if (emit) warnD(diagnostics, 'IR_PEDAL_UNMATCHED_OFF', 'Unmatched \\sustainOff', mark.span);
-          continue;
-        }
-        if (emit) {
-          out.push({ id: `ped-${pedalCounter.next++}`, kind: 'off', measureIndex: slot.measureIndex, eventId, beatStart: slot.beatStart });
-        }
-        down = false;
-      } else {
-        if (emit) {
-          out.push({ id: `ped-${pedalCounter.next++}`, kind: 'on', measureIndex: slot.measureIndex, eventId, beatStart: slot.beatStart });
-        }
-        down = true;
+      if (mark.kind === 'off' && !down) {
+        if (emit) warnD(diagnostics, 'IR_PEDAL_UNMATCHED_OFF', 'Unmatched \\sustainOff', mark.span);
+        continue;
       }
+      if (emit) {
+        out.push({ id: `ped-${pedalCounter.next++}`, kind: mark.kind, measureIndex: slot.measureIndex, eventId, beatStart: slot.beatStart });
+      }
+      down = mark.kind === 'on';
     }
     return down;
   };
@@ -647,8 +639,8 @@ export function tremoloStrokeCount(baseDen: BaseDurationDen, div: TremoloDiv): n
 }
 
 function durationToRational(baseDen: BaseDurationDen, dots: 0 | 1 | 2): Rational {
-  const base = rational(1, baseDen);
-  return dots === 0 ? base : mul(base, dots === 1 ? rational(3, 2) : rational(7, 4));
+  return dots === 0 ? rational(1, baseDen)
+    : dots === 1 ? rational(3, 2 * baseDen) : rational(7, 4 * baseDen);
 }
 
 function makeTimeSig(
@@ -1179,6 +1171,35 @@ interface StaffBudget {
   measureWarned: boolean;
 }
 
+interface VoiceStreamStart {
+  readonly clef: ClefName;
+  readonly key: KeySignatureIR;
+  readonly lastCommittedClef?: ClefName;
+  readonly lastCommittedKey?: KeySignatureIR;
+  readonly pendingClef?: ClefName | null;
+  readonly pendingKey?: KeySignatureIR | null;
+  readonly time: TimeSignatureIR;
+  readonly durationDen: BaseDurationDen;
+  readonly dots: 0 | 1 | 2;
+  readonly showClef: boolean;
+  readonly showKey: boolean;
+  readonly showTime: boolean;
+  readonly explicitTimeSeen: boolean;
+  readonly cadenzaActive: boolean;
+  readonly partialCapacity?: Rational | null;
+  readonly pendingPartial?: { readonly capacity: Rational; readonly span: Span } | null;
+  readonly barPos?: Rational;
+  readonly relativeStack: readonly number[];
+  readonly highlightStack: readonly string[];
+  readonly ottavaShift?: OttavaShift;
+  readonly openBracket?: {
+    readonly placement: 'above' | 'below';
+    readonly label: string;
+    readonly startEventId: string;
+    readonly span: Span;
+  } | null;
+}
+
 interface StreamContextConfig {
   readonly staffId: string;
   readonly staffIndex?: number;
@@ -1190,35 +1211,10 @@ interface StreamContextConfig {
   readonly voiceIndex: number;
   readonly initialStemRole: VoiceStemRole;
   readonly startMeasureIndex: number;
-  readonly startClef: ClefName;
-  readonly startKey: KeySignatureIR;
-  readonly startLastCommittedClef?: ClefName;
-  readonly startLastCommittedKey?: KeySignatureIR;
-  readonly startPendingClef?: ClefName | null;
-  readonly startPendingKey?: KeySignatureIR | null;
+  readonly start: VoiceStreamStart;
   readonly overrideSignatures?: readonly { readonly clef: ClefName; readonly key: KeySignatureIR }[];
   readonly overrideTailSignature?: { readonly clef: ClefName; readonly key: KeySignatureIR };
-  readonly startTime: TimeSignatureIR;
-  readonly startDurationDen: BaseDurationDen;
-  readonly startDots: 0 | 1 | 2;
-  readonly startShowClef: boolean;
-  readonly startShowKey: boolean;
-  readonly startShowTime: boolean;
-  readonly startExplicitTimeSeen: boolean;
-  readonly startCadenzaActive: boolean;
-  readonly startPartialCapacity?: Rational | null;
-  readonly startPendingPartial?: { readonly capacity: Rational; readonly span: Span } | null;
-  readonly startBarPos?: Rational;
   readonly allowPartialDeclaration?: boolean;
-  readonly startRelativeStack: readonly number[];
-  readonly startHighlightStack: readonly string[];
-  readonly startOttavaShift?: OttavaShift;
-  readonly startOpenBracket?: {
-    readonly placement: 'above' | 'below';
-    readonly label: string;
-    readonly startEventId: string;
-    readonly span: Span;
-  } | null;
   readonly suppressUnclosedBracketWarning?: boolean;
   readonly counters: IdCounters;
   readonly staffBudget: StaffBudget;
@@ -1243,8 +1239,6 @@ interface VoiceStreamResult {
   readonly minEventDuration: Rational | null;
   readonly endClef: ClefName;
   readonly endKey: KeySignatureIR;
-  readonly endLastCommittedClef: ClefName;
-  readonly endLastCommittedKey: KeySignatureIR;
   readonly endPendingClef: ClefName | null;
   readonly endPendingKey: KeySignatureIR | null;
   readonly endShowClef: boolean;
@@ -1269,6 +1263,7 @@ function analyzeVoiceStream(
   stmts: readonly AstStatement[],
   cfg: StreamContextConfig
 ): VoiceStreamResult {
+  const { counters, staffBudget, voiceId, voiceIndex, staffId, inPolyphony, start } = cfg;
   const diagnostics: Diagnostic[] = [];
   const diag = (severity: 'error' | 'warning', code: string, message: string, span: Span): void => pushDiag(diagnostics, severity, code, message, span);
   const warn = (c: string, m: string, s: Span): void => diag('warning', c, m, s);
@@ -1294,9 +1289,9 @@ function analyzeVoiceStream(
     readonly startEventId: string;
     readonly span: Span;
   }
-  let openBracket: OpenBracketState | null = cfg.startOpenBracket ?? null;
+  let openBracket: OpenBracketState | null = start.openBracket ?? null;
   const visualStaffByVoice = [...(cfg.visualStaffByVoice ?? [])];
-  let currentOttava: OttavaShift = cfg.startOttavaShift ?? 0;
+  let currentOttava: OttavaShift = start.ottavaShift ?? 0;
   let openOttava: {
     shift: -1 | 1;
     startMeasure: number;
@@ -1321,31 +1316,31 @@ function analyzeVoiceStream(
   };
   const closeOttava = (): void => {
     if (!openOttava) return;
-    ottavas.push({ id: `ott-${++cfg.counters.ottava}`, ...openOttava });
+    ottavas.push({ id: `ott-${++counters.ottava}`, ...openOttava });
     openOttava = null;
   };
 
-  let lastCommittedClef: ClefName = cfg.startLastCommittedClef ?? cfg.startClef;
-  let lastCommittedKey: KeySignatureIR = cfg.startLastCommittedKey ?? cfg.startKey;
-  let pendingNextClef: ClefName | null = cfg.startPendingClef ?? null;
-  let pendingNextKey: KeySignatureIR | null = cfg.startPendingKey ?? null;
+  let lastCommittedClef: ClefName = start.lastCommittedClef ?? start.clef;
+  let lastCommittedKey: KeySignatureIR = start.lastCommittedKey ?? start.key;
+  let pendingNextClef: ClefName | null = start.pendingClef ?? null;
+  let pendingNextKey: KeySignatureIR | null = start.pendingKey ?? null;
 
-  let currentClef: ClefName = cfg.startClef;
-  let currentKey: KeySignatureIR = cfg.startKey;
-  let currentTime: TimeSignatureIR = cfg.startTime;
+  let currentClef: ClefName = start.clef;
+  let currentKey: KeySignatureIR = start.key;
+  let currentTime: TimeSignatureIR = start.time;
 
-  let currentDurationDen: BaseDurationDen = cfg.startDurationDen;
-  let currentDots: 0 | 1 | 2 = cfg.startDots;
+  let currentDurationDen: BaseDurationDen = start.durationDen;
+  let currentDots: 0 | 1 | 2 = start.dots;
   let currentStemRole: VoiceStemRole = cfg.initialStemRole;
 
   let measureClef: ClefName = currentClef;
   let measureKey: KeySignatureIR = currentKey;
   let measureKeyMap = computeKeyMap(measureKey.fifths);
   let measureTime: TimeSignatureIR = currentTime;
-  let showClef = cfg.startShowClef;
-  let showKey = cfg.startShowKey;
-  let showTime = cfg.startShowTime;
-  let explicitTimeSeen = cfg.startExplicitTimeSeen;
+  let showClef = start.showClef;
+  let showKey = start.showKey;
+  let showTime = start.showTime;
+  let explicitTimeSeen = start.explicitTimeSeen;
   let pendingTimeDirective = false;
   let openingBarline: '|:' | undefined;
 
@@ -1356,7 +1351,7 @@ function analyzeVoiceStream(
     readonly manualRanges: Array<{ startIdx: number; endIdx: number }>;
   }
   let mainBeam: BeamBracketState = { openStartIdx: null, openSpan: null, manualRanges: [] };
-  let barPos: Rational = cfg.startBarPos ?? ZERO;
+  let barPos: Rational = start.barPos ?? ZERO;
   let pendingAutoClose = false;
   let pendingBreakAfter = false;
   let barState = new Map<number, number>();
@@ -1368,10 +1363,10 @@ function analyzeVoiceStream(
   const diatonicOf = (p: { readonly letter: PitchLetter; readonly octave: number }): number =>
     p.octave * 7 + LETTER_INDEX[p.letter];
 
-  let cadenzaActive = cfg.startCadenzaActive;
+  let cadenzaActive = start.cadenzaActive;
   const cadenzaEventIds = new Set<string>();
-  const relativeStack: number[] = [...cfg.startRelativeStack];
-  const highlightStack: string[] = [...cfg.startHighlightStack];
+  const relativeStack: number[] = [...start.relativeStack];
+  const highlightStack: string[] = [...start.highlightStack];
 
   interface PendingGraceDraft {
     readonly acciaccatura: boolean;
@@ -1403,8 +1398,8 @@ function analyzeVoiceStream(
   const currentMeasureGlobalIndex = (): number => cfg.startMeasureIndex + measures.length;
   let measureStopped = false;
   let pendingPartial: { readonly capacity: Rational; readonly span: Span } | null =
-    cfg.startPendingPartial ?? null;
-  let activePartialCap: Rational | null = cfg.startPartialCapacity ?? null;
+    start.pendingPartial ?? null;
+  let activePartialCap: Rational | null = start.partialCapacity ?? null;
   let activePartialSpan: Span | null = null;
 
   const effectiveCapacity = (): Rational => activePartialCap ?? measureTime.measureCapacity;
@@ -1419,8 +1414,8 @@ function analyzeVoiceStream(
   };
   const exceedMeasureBudget = (span: Span): boolean => {
     if (currentMeasureGlobalIndex() < MAX_MEASURES) return false;
-    if (!cfg.staffBudget.measureWarned) {
-      cfg.staffBudget.measureWarned = true;
+    if (!staffBudget.measureWarned) {
+      staffBudget.measureWarned = true;
       err('IR_BUDGET_EXCEEDED', `Measure count > ${MAX_MEASURES}`, span);
     }
     measureStopped = true;
@@ -1462,7 +1457,7 @@ function analyzeVoiceStream(
   applyOverrideForCurrentMeasure();
 
   const isCurrentBarEmpty = (): boolean =>
-    events.length === 0 && !(measures.length === 0 && cmp(cfg.startBarPos ?? ZERO, ZERO) > 0);
+    events.length === 0 && !(measures.length === 0 && cmp(start.barPos ?? ZERO, ZERO) > 0);
 
   const resetForNextMeasure = (): void => {
     events = [];
@@ -1524,8 +1519,8 @@ function analyzeVoiceStream(
       partialCap
     );
     const voice: VoiceIR = {
-      voiceId: cfg.voiceId,
-      voiceIndex: cfg.voiceIndex,
+      voiceId,
+      voiceIndex,
       stemRole: currentStemRole,
       events,
       beamGroups,
@@ -1583,12 +1578,12 @@ function analyzeVoiceStream(
   };
 
   const hasEventBudget = (span: Span): boolean => {
-    if (cfg.staffBudget.events < MAX_EVENTS_PER_STAFF) return true;
-    if (!cfg.staffBudget.eventWarned) {
-      cfg.staffBudget.eventWarned = true;
+    if (staffBudget.events < MAX_EVENTS_PER_STAFF) return true;
+    if (!staffBudget.eventWarned) {
+      staffBudget.eventWarned = true;
       err('IR_BUDGET_EXCEEDED', `Event limit (${MAX_EVENTS_PER_STAFF}) exceeded`, span);
     }
-    cfg.staffBudget.eventsStopped = true;
+    staffBudget.eventsStopped = true;
     return false;
   };
 
@@ -1623,7 +1618,7 @@ function analyzeVoiceStream(
   };
 
   const advanceTimedBarPos = (nextBarPos: Rational, span: Span, passSpanOnOverflow: boolean): void => {
-    cfg.staffBudget.events += 1;
+    staffBudget.events += 1;
     barPos = nextBarPos;
     if (!cadenzaActive) {
       const cap = effectiveCapacity();
@@ -1649,7 +1644,7 @@ function analyzeVoiceStream(
   const resolveAstPitch = (p: AstPitch, updateRel: boolean): AstPitch => {
     if (relativeStack.length === 0) {
       if (p.octave < MIN_RELATIVE_OCTAVE || p.octave > MAX_RELATIVE_OCTAVE) {
-        const clampedOct = Math.max(MIN_RELATIVE_OCTAVE, Math.min(MAX_RELATIVE_OCTAVE, p.octave));
+        const clampedOct = clamp(p.octave, MIN_RELATIVE_OCTAVE, MAX_RELATIVE_OCTAVE);
         if (!extremePitchWarned) {
           extremePitchWarned = true;
           warn('IR_EXTREME_PITCH_CLAMPED', `Octave (${p.octave}) clamped`, p.span);
@@ -1661,7 +1656,7 @@ function analyzeVoiceStream(
     const prevDiatonic = relativeStack[relativeStack.length - 1]!;
     const explicitDelta = p.octave - 3;
     const rawOct = resolveNearestOctave(LETTER_INDEX[p.letter], explicitDelta, prevDiatonic);
-    const oct = Math.max(MIN_RELATIVE_OCTAVE, Math.min(MAX_RELATIVE_OCTAVE, rawOct));
+    const oct = clamp(rawOct, MIN_RELATIVE_OCTAVE, MAX_RELATIVE_OCTAVE);
     if (oct !== rawOct && !extremePitchWarned) {
       extremePitchWarned = true;
       warn('IR_EXTREME_PITCH_CLAMPED', `Relative octave (${rawOct}) clamped`, p.span);
@@ -1753,7 +1748,7 @@ function analyzeVoiceStream(
       ...(p.parenthesized ? { parenthesized: true as const } : {}),
       highlight: p.highlight ?? fallbackHighlight,
     };
-    if (meta) cfg.counters.pitchMeta.set(pitch, meta);
+    if (meta) counters.pitchMeta.set(pitch, meta);
     return pitch;
   };
 
@@ -1903,7 +1898,7 @@ function analyzeVoiceStream(
           j += 1;
         }
         if (j > i) {
-          const groupId = ++cfg.counters.graceBeamGroup;
+          const groupId = ++counters.graceBeamGroup;
           for (let k = i; k <= j; k++) {
             pendingGrace[k]!.graceBeamGroup = groupId;
           }
@@ -1949,46 +1944,51 @@ function analyzeVoiceStream(
     const inheritedPartial = baseMeasureIdx === 0 ? activePartialCap : null;
     const inheritedPendingPartial =
       baseMeasureIdx === 0 && prefixEvents.length === 0 ? pendingPartial : null;
+    const branchStart = {
+      lastCommittedClef,
+      lastCommittedKey,
+      time: measureTime,
+      durationDen: currentDurationDen,
+      dots: currentDots,
+      explicitTimeSeen,
+      cadenzaActive,
+      partialCapacity: inheritedPartial,
+      pendingPartial: inheritedPendingPartial,
+      relativeStack,
+      highlightStack,
+      ottavaShift: currentOttava,
+    };
     const sharedBranchCfg = {
-      staffId: cfg.staffId,
+      staffId,
       staffIndex: cfg.staffIndex,
       allowStaffSwitch: cfg.allowStaffSwitch,
       visualStaffByVoice,
       inPolyphony: true,
       inTuplet: cfg.inTuplet || inTuplet,
       startMeasureIndex: baseMeasureIdx,
-      startLastCommittedClef: lastCommittedClef,
-      startLastCommittedKey: lastCommittedKey,
-      startTime: measureTime,
-      startDurationDen: currentDurationDen,
-      startDots: currentDots,
-      startExplicitTimeSeen: explicitTimeSeen,
-      startCadenzaActive: cadenzaActive,
-      startPartialCapacity: inheritedPartial,
-      startPendingPartial: inheritedPendingPartial,
       allowPartialDeclaration: false,
-      startRelativeStack: relativeStack,
-      startHighlightStack: highlightStack,
-      startOttavaShift: currentOttava,
-      counters: cfg.counters,
-      staffBudget: cfg.staffBudget,
+      counters,
+      staffBudget,
       allowEmptyMeasureFallback: false,
     };
 
     const sub1 = analyzeVoiceStream(v1Branch, {
+      start: {
+        ...branchStart,
+        clef: measureClef,
+        key: measureKey,
+        pendingClef: pendingNextClef,
+        pendingKey: pendingNextKey,
+        showClef,
+        showKey,
+        showTime,
+        barPos: prefixBeatPos,
+        openBracket,
+      },
       ...sharedBranchCfg,
       voiceId: 'v1',
       voiceIndex: 0,
       initialStemRole: 'up',
-      startClef: measureClef,
-      startKey: measureKey,
-      startPendingClef: pendingNextClef,
-      startPendingKey: pendingNextKey,
-      startShowClef: showClef,
-      startShowKey: showKey,
-      startShowTime: showTime,
-      startBarPos: prefixBeatPos,
-      startOpenBracket: openBracket,
       suppressUnclosedBracketWarning: true,
     });
 
@@ -2007,18 +2007,21 @@ function analyzeVoiceStream(
           ? [{ clef: sub1.endClef, key: sub1.endKey }]
           : undefined;
     const sub2 = analyzeVoiceStream(v2Branch, {
+      start: {
+        ...branchStart,
+        clef: overrideSignatures?.[0]?.clef ?? measureClef,
+        key: overrideSignatures?.[0]?.key ?? measureKey,
+        showClef: false,
+        showKey: false,
+        showTime: false,
+        barPos: ZERO,
+      },
       ...sharedBranchCfg,
       voiceId: 'v2',
       voiceIndex: 1,
       initialStemRole: 'down',
-      startClef: overrideSignatures?.[0]?.clef ?? measureClef,
-      startKey: overrideSignatures?.[0]?.key ?? measureKey,
       overrideSignatures,
       overrideTailSignature: hasVoice1Auth ? { clef: sub1TailClef, key: sub1TailKey } : undefined,
-      startShowClef: false,
-      startShowKey: false,
-      startShowTime: false,
-      startBarPos: ZERO,
     });
 
     visualStaffByVoice[0] = sub1.visualStaffByVoice[0];
@@ -2145,7 +2148,7 @@ function analyzeVoiceStream(
         if (conflictRest === v2Full) v2List = v2List.filter((ev) => ev.id !== conflictRest.id);
         else v1List = v1List.filter((ev) => ev.id !== conflictRest.id);
       }
-      reconcilePolyphonyAccidentals([v1List, v2List], refKey.fifths, cfg.counters.pitchMeta);
+      reconcilePolyphonyAccidentals([v1List, v2List], refKey.fifths, counters.pitchMeta);
       let v1Events: readonly MeasureEventIR[] = v1List;
       let v2Events: readonly MeasureEventIR[] = v2List;
       for (const evs of [v1Events, v2Events]) {
@@ -2369,7 +2372,7 @@ function analyzeVoiceStream(
     return d && nb ? [d, nb] : null;
   };
   const nextEventId = (activeTuplets: readonly { readonly id: string; readonly eventIds: string[] }[]) => {
-    const id = `ev-${++cfg.counters.event}`;
+    const id = `ev-${++counters.event}`;
     const tupletIds = activeTuplets.length > 0 ? activeTuplets.map((t) => { t.eventIds.push(id); return t.id; }) : undefined;
     return { id, tupletIds };
   };
@@ -2394,7 +2397,7 @@ function analyzeVoiceStream(
       warn(nonTopCode, `\\${cmd} top staff only`, span);
       return true;
     }
-    if (cfg.inPolyphony || inTuplet) {
+    if (inPolyphony || inTuplet) {
       warn(ctxCode, `\\${cmd} invalid in polyphony/tuplet`, span);
       return true;
     }
@@ -2407,7 +2410,7 @@ function analyzeVoiceStream(
     activeTuplets: Array<{ id: string; num: number; den: number; eventIds: string[] }>
   ): void => {
     for (const stmt of list) {
-      if (measureStopped || cfg.staffBudget.eventsStopped) break;
+      if (measureStopped || staffBudget.eventsStopped) break;
       switch (stmt.kind) {
         case 'clef': {
           flushBarStart();
@@ -2434,7 +2437,7 @@ function analyzeVoiceStream(
           let fifths = stmt.mode === 'minor' ? majorFifths - 3 : majorFifths;
           if (fifths < -7 || fifths > 7) {
             err('IR_KEY_OUT_OF_RANGE', `Key fifths (${fifths}) clamped to [-7, +7]`, stmt.span);
-            fifths = Math.max(-7, Math.min(7, fifths));
+            fifths = clamp(fifths, -7, 7);
           }
           const nextKey: KeySignatureIR = { fifths, mode: stmt.mode };
           const empty = isCurrentBarEmpty();
@@ -2527,7 +2530,7 @@ function analyzeVoiceStream(
         }
 
         case 'ottava': {
-          if (cfg.inPolyphony) {
+          if (inPolyphony) {
             warn('IR_OTTAVA_IN_POLYPHONY', '\\ottava invalid in polyphony', stmt.span);
             break;
           }
@@ -2540,7 +2543,7 @@ function analyzeVoiceStream(
         }
 
         case 'staffSwitch': {
-          if (cfg.allowStaffSwitch) visualStaffByVoice[cfg.voiceIndex] = stmt.visualStaffIndex;
+          if (cfg.allowStaffSwitch) visualStaffByVoice[voiceIndex] = stmt.visualStaffIndex;
           else warn('IR_CROSS_STAFF_OUTSIDE_GRAND_STAFF', 'Staff switch requires a two-staff grand staff', stmt.span);
           break;
         }
@@ -2620,7 +2623,7 @@ function analyzeVoiceStream(
 
         case 'grace': {
           const graceState: GraceBlockState = {
-            blockId: ++cfg.counters.graceBlock,
+            blockId: ++counters.graceBlock,
             blockStartIdx: pendingGrace.length,
             gDen: 8,
             gDots: 0,
@@ -2648,7 +2651,7 @@ function analyzeVoiceStream(
               ? stmt.bpm * (4 / stmt.beatUnit) * (stmt.beatDots === 1 ? 1.5 : 1)
               : undefined;
           tempos.push({
-            id: `tmp-${++cfg.counters.tempo}`,
+            id: `tmp-${++counters.tempo}`,
             measureIndex: mIdx,
             beatStart,
             ...(stmt.text !== undefined ? { text: stmt.text } : {}),
@@ -2688,7 +2691,7 @@ function analyzeVoiceStream(
             warn('IR_NESTED_TUPLET', 'Nested tuplet', stmt.span);
           }
           const tup = {
-            id: `tup-${++cfg.counters.tuplet}`,
+            id: `tup-${++counters.tuplet}`,
             num: stmt.num,
             den: stmt.den,
             eventIds: [] as string[],
@@ -2705,7 +2708,7 @@ function analyzeVoiceStream(
         case 'note':
         case 'chord': {
           flushPendingIfAny();
-          if (measureStopped || cfg.staffBudget.eventsStopped) break;
+          if (measureStopped || staffBudget.eventsStopped) break;
           resolvePendingPartial();
 
           if (!hasEventBudget(stmt.span)) {
@@ -2726,7 +2729,7 @@ function analyzeVoiceStream(
           if (pendingGrace.length > 0) {
             gracePrefix = pendingGrace.map((gd) => ({
               kind: 'grace',
-              id: `grc-${++cfg.counters.grace}`,
+              id: `grc-${++counters.grace}`,
               acciaccatura: gd.acciaccatura,
               notes: gd.rawPitches.map((gp) => buildPitchIR(gp, 'none', gd.highlight)),
               baseDen: gd.baseDen,
@@ -2835,7 +2838,7 @@ function analyzeVoiceStream(
           }
           const dynamic = normalizeDynamics(stmt.dynamics, diagnostics);
 
-          const visualStaffIndex = visualStaffByVoice[cfg.voiceIndex];
+          const visualStaffIndex = visualStaffByVoice[voiceIndex];
           const ev: NoteOrChordEventIR = {
             ...(visualStaffIndex !== undefined ? { visualStaffIndex } : {}),
             kind: 'notes',
@@ -2857,13 +2860,13 @@ function analyzeVoiceStream(
             dynamic,
             gracePrefix,
             tupletIds: tupIds,
-            voiceId: cfg.voiceId,
-            staffId: cfg.staffId,
+            voiceId,
+            staffId,
             stemRole: currentStemRole !== 'neutral' ? currentStemRole : undefined,
             span: stmt.span,
           };
           events.push(ev);
-          if (!cfg.inPolyphony) touchOttava(currentMeasureGlobalIndex(), evId);
+          if (!inPolyphony) touchOttava(currentMeasureGlobalIndex(), evId);
           recordEventSpans(evId, stmt);
           if (stmt.bracketMarks) {
             for (const bm of stmt.bracketMarks) {
@@ -2872,8 +2875,8 @@ function analyzeVoiceStream(
                   warn('IR_ORPHAN_BRACKET_END', 'Unmatched \\bracketEnd ignored', bm.span);
                 } else {
                   analysisBrackets.push({
-                    id: `brk_${++cfg.counters.bracket}`,
-                    voiceId: cfg.voiceId,
+                    id: `brk_${++counters.bracket}`,
+                    voiceId,
                     placement: openBracket.placement,
                     label: openBracket.label,
                     startEventId: openBracket.startEventId,
@@ -2945,7 +2948,7 @@ function analyzeVoiceStream(
         case 'spacer': {
           const isRest = stmt.kind === 'rest';
           flushBarStart(isRest ? 'rest' : 'spacer');
-          if (measureStopped || cfg.staffBudget.eventsStopped) break;
+          if (measureStopped || staffBudget.eventsStopped) break;
           resolvePendingPartial();
           if (!hasEventBudget(stmt.span)) break;
 
@@ -2967,8 +2970,8 @@ function analyzeVoiceStream(
             beamCount: 0 as const,
             dynamic: normalizeDynamics(stmt.dynamics, diagnostics),
             tupletIds,
-            voiceId: cfg.voiceId,
-            staffId: cfg.staffId,
+            voiceId,
+            staffId,
             span: stmt.span,
           };
           events.push(
@@ -2983,7 +2986,7 @@ function analyzeVoiceStream(
 
         case 'measureRest': {
           flushBarStart('\\measureRest');
-          if (measureStopped || cfg.staffBudget.eventsStopped) break;
+          if (measureStopped || staffBudget.eventsStopped) break;
 
           if (
             cadenzaActive ||
@@ -3002,7 +3005,7 @@ function analyzeVoiceStream(
 
           const dur = measureTime.measureCapacity;
           trackMinDur(dur);
-          const evId = `ev-${++cfg.counters.event}`;
+          const evId = `ev-${++counters.event}`;
 
           events.push({
             kind: 'rest',
@@ -3015,12 +3018,12 @@ function analyzeVoiceStream(
             beamCount: 0,
             ...emitRestProps(stmt),
             dynamic: normalizeDynamics(stmt.dynamics, diagnostics),
-            voiceId: cfg.voiceId,
-            staffId: cfg.staffId,
+            voiceId,
+            staffId,
             span: stmt.span,
           });
           recordEventSpans(evId, stmt);
-          cfg.staffBudget.events += 1;
+          staffBudget.events += 1;
           barPos = dur;
           pendingAutoClose = true;
           break;
@@ -3078,8 +3081,8 @@ function analyzeVoiceStream(
         measureClef,
         measureKey,
         measureTime,
-        cfg.voiceId,
-        cfg.voiceIndex,
+        voiceId,
+        voiceIndex,
         currentStemRole,
         false,
         {
@@ -3093,7 +3096,7 @@ function analyzeVoiceStream(
     );
   }
 
-  if (!cfg.inPolyphony) closeOttava();
+  if (!inPolyphony) closeOttava();
   if (measureStopped && ottavas.length > 0) {
     const committedNotes: Array<{ m: number; id: string }> = [];
     for (const m of measures) {
@@ -3129,8 +3132,6 @@ function analyzeVoiceStream(
     minEventDuration,
     endClef: currentClef,
     endKey: currentKey,
-    endLastCommittedClef: lastCommittedClef,
-    endLastCommittedKey: lastCommittedKey,
     endPendingClef: pendingNextClef,
     endPendingKey: pendingNextKey,
     endShowClef: showClef,
@@ -3243,6 +3244,20 @@ export function analyze(ast: AstDocument): ScoreIR {
 
   const analyzed = rawStaves.map((st, idx) => {
     const res = analyzeVoiceStream(st.body, {
+      start: {
+        clef: 'treble',
+        key: { fifths: 0, mode: 'major' },
+        time: makeTimeSig(4, 4),
+        durationDen: 4,
+        dots: 0,
+        showClef: true,
+        showKey: false,
+        showTime: true,
+        explicitTimeSeen: false,
+        cadenzaActive: false,
+        relativeStack: [],
+        highlightStack: [],
+      },
       staffId: st.id,
       staffIndex: idx,
       allowStaffSwitch: groupKind === 'grandStaff' && rawStaves.length === 2,
@@ -3250,18 +3265,6 @@ export function analyze(ast: AstDocument): ScoreIR {
       voiceIndex: 0,
       initialStemRole: 'neutral',
       startMeasureIndex: 0,
-      startClef: 'treble',
-      startKey: { fifths: 0, mode: 'major' },
-      startTime: makeTimeSig(4, 4),
-      startDurationDen: 4,
-      startDots: 0,
-      startShowClef: true,
-      startShowKey: false,
-      startShowTime: true,
-      startExplicitTimeSeen: false,
-      startCadenzaActive: false,
-      startRelativeStack: [],
-      startHighlightStack: [],
       counters,
       staffBudget: { events: 0, eventsStopped: false, eventWarned: false, measureWarned: false },
       allowEmptyMeasureFallback: true,

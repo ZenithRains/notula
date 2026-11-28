@@ -181,7 +181,7 @@ export function flagGlyphForBaseDen(baseDen: BaseDurationDen, dir: 'up' | 'down'
   return null;
 }
 
-function restGlyphForBaseDen(baseDen: BaseDurationDen): SmuflGlyphName {
+export function restGlyphForBaseDen(baseDen: BaseDurationDen): SmuflGlyphName {
   switch (baseDen) {
     case 1:
       return 'restWhole';

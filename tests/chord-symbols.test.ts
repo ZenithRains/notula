@@ -6,13 +6,13 @@ import {
   compile,
   compileMicro,
   parse,
-  parseLeadSheetChordText,
   renderToHast,
   renderToString,
   type GlyphBox,
   type LineShape,
   type TextBox,
 } from '../src/index.js';
+import { parseLeadSheetChordText } from '../src/dsl/ast.js';
 import { getItemBBox, PEDAGOGY_CONSTANTS } from '../src/layout/annotations.js';
 
 function groupChordBoxes(items: readonly ReturnType<typeof compile>['layout']['items'][number][]) {
@@ -309,7 +309,7 @@ describe('CHORD-SYM-01: Lead-Sheet & Slash Chord Symbols (\\ch / ^\\ch)', () => 
   it('emits Display & Compact SVG, HAST, and Standalone vector paths without data-event-id on chord glyphs', () => {
     const dsl = '\\clef treble \\time 4/4 c\'4\\ch "Bbmaj7/D" d\'4\\ch "F#m7" e\'2\\ch "G7#11"';
 
-    const displayFontSvg = renderToString(dsl, { mode: 'display' });
+    const displayFontSvg = renderToString(dsl, { mode: 'display', standalone: false });
     expect(displayFontSvg).toContain('font-family="&apos;Helvetica Neue&apos;, Arial, sans-serif"');
     expect(displayFontSvg).toContain('class="notula-text notula-chordSymbol"');
     expect(displayFontSvg).toContain('font-weight="700"');

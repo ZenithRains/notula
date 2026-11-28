@@ -39,6 +39,10 @@
     "./integrations": {
       "types": "./dist-lib/integrations/index.d.ts",
       "import": "./dist-lib/integrations.js"
+    },
+    "./obsidian": {
+      "types": "./dist-lib/integrations/obsidian.d.ts",
+      "import": "./dist-lib/obsidian.js"
     }
   },
   "files": [

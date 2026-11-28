@@ -1,5 +1,5 @@
 import { parse } from '../dsl/parser.js';
-import { clampFinite } from '../core/number.js';
+import { clamp, clampFinite } from '../core/number.js';
 import { analyze } from '../ir/analyze.js';
 import type { ScoreIR } from '../ir/types.js';
 import { buildPlaybackTimeline, type AudioNoteEvent, type PlaybackTimeline } from './timeline.js';
@@ -80,11 +80,8 @@ export class NotulaPlayer {
     if (this.disposing) return timeline;
     const rate = clampFinite(options.playbackRate, 0.25, 4) ?? 1;
 
-    const AudioCtx =
-      typeof window !== 'undefined'
-        ? window.AudioContext ??
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-        : undefined;
+    const AudioCtx = globalThis.AudioContext ??
+      (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
 
     if (this.backend !== options.backend) {
       this.backend?.dispose?.();
@@ -480,7 +477,7 @@ export class NotulaPlayer {
     };
 
     if (waveform === 'piano') {
-      const register = Math.max(0, Math.min(1, Math.log2(ev.frequencyHz / 55) / 6));
+      const register = clamp(Math.log2(ev.frequencyHz / 55) / 6, 0, 1);
       const cutoff = Math.min((ctx.sampleRate || 48000) * 0.45, 1800 + 2700 * effVel + 2000 * register);
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';

@@ -548,7 +548,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
 
     const origDocument = (globalThis as { document?: unknown }).document;
     const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
-    const origWindow = (globalThis as { window?: unknown }).window;
+    const origAudioContext = (globalThis as { AudioContext?: unknown }).AudioContext;
     const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
     const origCancelRaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
 
@@ -587,34 +587,32 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     (globalThis as { cancelAnimationFrame: unknown }).cancelAnimationFrame = (id: number) => {
       rafCallbacks.delete(id);
     };
-    (globalThis as { window: unknown }).window = {
-      AudioContext: class {
-        state: AudioContextState = 'running';
-        get currentTime() {
-          return mockAudioTime;
-        }
-        destination = {};
-        constructor() {
-          audioContexts.push(this);
-        }
-        close(): Promise<void> {
-          closedAudioContexts += 1;
-          this.state = 'closed';
-          return Promise.resolve();
-        }
-        createDynamicsCompressor() {
-          return { threshold: makeParam(), ratio: makeParam(), connect() {} };
-        }
-        createGain() {
-          return { gain: makeParam(), connect() {} };
-        }
-        createBiquadFilter() {
-          return { type: 'lowpass', frequency: makeParam(), connect() {} };
-        }
-        createOscillator() {
-          return { type: 'triangle', frequency: makeParam(), connect() {}, start() {}, stop() {} };
-        }
-      },
+    (globalThis as { AudioContext: unknown }).AudioContext = class {
+      state: AudioContextState = 'running';
+      get currentTime() {
+        return mockAudioTime;
+      }
+      destination = {};
+      constructor() {
+        audioContexts.push(this);
+      }
+      close(): Promise<void> {
+        closedAudioContexts += 1;
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+      createDynamicsCompressor() {
+        return { threshold: makeParam(), ratio: makeParam(), connect() {} };
+      }
+      createGain() {
+        return { gain: makeParam(), connect() {} };
+      }
+      createBiquadFilter() {
+        return { type: 'lowpass', frequency: makeParam(), connect() {} };
+      }
+      createOscillator() {
+        return { type: 'triangle', frequency: makeParam(), connect() {}, start() {}, stop() {} };
+      }
     };
 
     try {
@@ -923,7 +921,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       vi.useRealTimers();
       (globalThis as { document?: unknown }).document = origDocument;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
-      (globalThis as { window?: unknown }).window = origWindow;
+      (globalThis as { AudioContext?: unknown }).AudioContext = origAudioContext;
       (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = origRaf;
       (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = origCancelRaf;
     }
@@ -1505,10 +1503,10 @@ describe('Obsidian 2.0', () => {
     tab.display();
     const [zoom, view, speed, sound] = settingsRows.get(tab.containerEl)!;
     expect(settingsRows.get(tab.containerEl)?.map(row => row.name))
-      .toEqual(['Default Zoom', 'Default View', 'Default Speed', 'Default Sound']);
+      .toEqual(['Default zoom', 'Default view', 'Default playback speed', 'Sound source']);
     expect(sound!.value).toBe('smplr');
     expect([...sound!.options.entries()]).toEqual([
-      ['builtin', 'Built-in Synth (Offline)'], ['smplr', 'Grand Piano (smplr)'],
+      ['builtin', 'Built-in synth (offline)'], ['smplr', 'Grand piano (smplr)'],
     ]);
     expect(inherited.sound?.textContent).toBe('Piano');
     expect(explicit.sound).toBeUndefined();
@@ -1658,7 +1656,7 @@ describe('Obsidian 2.0', () => {
   });
 
   it('pauses Panorama follow on native scrollbar movement during an automatic scroll', async () => {
-    const { plugin, mount, advanceFrame, reduceMotion } = mountPlugin();
+    const { plugin, mount, children, advanceFrame, reduceMotion } = mountPlugin();
     const play = vi.spyOn(Player.prototype, 'play').mockImplementation(ir => {
       if (typeof ir === 'string') throw new Error('Playback needs the compiled score.');
       return buildPlaybackTimeline(ir);
@@ -1710,6 +1708,19 @@ describe('Obsidian 2.0', () => {
     });
     expect(stage.capturedPointer).toBeUndefined();
     expect(resume.hidden).toBe(false);
+
+    play.mock.lastCall![1]!.onEnd!();
+    expect(playButton!.textContent).toBe('▶');
+    stage.scrollLeft += 10;
+    stage.fire('scroll');
+    // A queued resume click can run just after playback ends.
+    const view = stage.ownerDocument.defaultView;
+    const requestFrame = vi.spyOn(view, 'requestAnimationFrame');
+    const cancelFrame = vi.spyOn(view, 'cancelAnimationFrame');
+    resume.fire('click');
+    expect(requestFrame).toHaveBeenCalledOnce();
+    children[0]!.unload();
+    expect(cancelFrame).toHaveBeenCalledExactlyOnceWith(requestFrame.mock.results[0]!.value);
     plugin.onunload();
   });
 });

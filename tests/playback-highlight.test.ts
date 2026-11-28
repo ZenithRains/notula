@@ -146,7 +146,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
     const NotulaObsidianPlugin = createNotulaObsidianPluginClass(MockObsidianPlugin, mockObsidianModule);
 
     const origDocument = (globalThis as { document?: unknown }).document;
-    const origWindow = (globalThis as { window?: unknown }).window;
+    const origAudioContext = (globalThis as { AudioContext?: unknown }).AudioContext;
     const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
     const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
     const origCaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
@@ -203,9 +203,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
 
     const head = makeFakeEl('head', 0);
     (globalThis as { document: unknown }).document = { ...mockDocument(), head };
-    (globalThis as { window: unknown }).window = {
-      AudioContext: TrackedAudioContext,
-    };
+    (globalThis as { AudioContext: unknown }).AudioContext = TrackedAudioContext;
     (globalThis as { ResizeObserver: unknown }).ResizeObserver = Observer;
     (globalThis as { requestAnimationFrame: unknown }).requestAnimationFrame = () => 1;
     (globalThis as { cancelAnimationFrame: unknown }).cancelAnimationFrame = () => {};
@@ -288,7 +286,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
     } finally {
       vi.useRealTimers();
       (globalThis as { document?: unknown }).document = origDocument;
-      (globalThis as { window?: unknown }).window = origWindow;
+      (globalThis as { AudioContext?: unknown }).AudioContext = origAudioContext;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
       (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = origRaf;
       (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = origCaf;

@@ -190,6 +190,6 @@ export function mockObsidianAudio(initialState: AudioContextState = 'running') {
 
     constructor() { contexts.push(this); }
   }
-  vi.stubGlobal('window', { AudioContext: MockAudioContext });
+  vi.stubGlobal('AudioContext', MockAudioContext);
   return { contexts, synth };
 }

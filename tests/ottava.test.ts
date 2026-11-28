@@ -366,7 +366,7 @@ describe('Ottava Bracket Geometry & SVG Parity: OTT-03', () => {
     const res = compile(dsl, {});
     expect(res.diagnostics).toHaveLength(0);
 
-    const fontSvg = emitSvg(res.layout, { pxPerSp: 10 });
+    const fontSvg = emitSvg(res.layout, { pxPerSp: 10, standalone: false });
     expect(fontSvg).toContain('<line class="notula-ottavaBracket"');
     expect(fontSvg).toContain('stroke-dasharray="5.5 4.5"');
     expect(fontSvg).toContain('<rect class="notula-ottavaBracket"');
@@ -380,7 +380,7 @@ describe('Ottava Bracket Geometry & SVG Parity: OTT-03', () => {
     expect(standaloneSvg).toContain('stroke-dasharray="5.5 4.5"');
     expect(BRAVURA_GLYPH_PATHS.paths.ottavaAlta.length).toBeGreaterThan(10);
 
-    const hast = emitSvgHast(res.layout, { pxPerSp: 10 });
+    const hast = emitSvgHast(res.layout, { pxPerSp: 10, standalone: false });
     const hastNodes = collectHastNodes(hast as HastNode);
     const dashedHastLines = hastNodes.filter(
       (n) =>

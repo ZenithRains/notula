@@ -1,4 +1,12 @@
-export * from './timeline.js';
+export {
+  buildPlaybackTimeline,
+  midiToFrequency,
+  type AudioNoteEvent,
+  type GainContourPoint,
+  type PlaybackTimeline,
+  type PlaybackVisualSpan,
+  type TimelineOptions,
+} from './timeline.js';
 export {
   NotulaPlayer,
   playScore,

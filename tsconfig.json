@@ -15,7 +15,8 @@
     "paths": {
       "notula": ["./src/index.ts"],
       "notula/audio": ["./src/audio/index.ts"],
-      "notula/integrations": ["./src/integrations/index.ts"]
+      "notula/integrations": ["./src/integrations/index.ts"],
+      "notula/obsidian": ["./src/integrations/obsidian.ts"]
     }
   },
   "include": ["src", "playground", "examples/obsidian-plugin", "tests"]

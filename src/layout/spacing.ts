@@ -1,7 +1,7 @@
 import { cmp, maxR, minR, rational, toNumber, type Rational } from '../core/rational.js';
 import type { BarlineKind } from '../dsl/ast.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
-import { makeGlyphBox, type ColumnLayout, type GlyphBox, type LineShape } from './types.js';
+import { makeGlyphBox, makeLine, type ColumnLayout, type GlyphBox, type LineShape } from './types.js';
 
 export const SPACING_CONSTANTS = {
   gourlayA: 0.55,
@@ -127,44 +127,26 @@ export function buildConnectedBarlineShapes(
     return out;
   };
 
-  if (kind === '|') {
-    const cx = leftX + thin / 2;
-    return {
-      shapes: [{ kind: 'line', x1: cx, y1, x2: cx, y2, thickness: thin, role: 'barline' }],
-      dots: [],
-      totalWidth: thin,
-      rightEdgeX: leftX + thin,
-    };
-  }
+  const bar = (x: number, thickness: number): LineShape =>
+    makeLine(x, y1, x, y2, thickness, 'barline');
+  const result = (shapes: LineShape[], totalWidth: number, dots: GlyphBox[] = []) => ({
+    shapes, dots, totalWidth, rightEdgeX: leftX + totalWidth,
+  });
+
+  if (kind === '|') return result([bar(leftX + thin / 2, thin)], thin);
 
   if (kind === '||') {
     const cx1 = leftX + thin / 2;
     const cx2 = leftX + thin + sep + thin / 2;
     const totalWidth = thin + sep + thin;
-    return {
-      shapes: [
-        { kind: 'line', x1: cx1, y1, x2: cx1, y2, thickness: thin, role: 'barline' },
-        { kind: 'line', x1: cx2, y1, x2: cx2, y2, thickness: thin, role: 'barline' },
-      ],
-      dots: [],
-      totalWidth,
-      rightEdgeX: leftX + totalWidth,
-    };
+    return result([bar(cx1, thin), bar(cx2, thin)], totalWidth);
   }
 
   if (kind === '|.') {
     const cxThin = leftX + thin / 2;
     const cxThick = leftX + thin + thinThickSep + thick / 2;
     const totalWidth = thin + thinThickSep + thick;
-    return {
-      shapes: [
-        { kind: 'line', x1: cxThin, y1, x2: cxThin, y2, thickness: thin, role: 'barline' },
-        { kind: 'line', x1: cxThick, y1, x2: cxThick, y2, thickness: thick, role: 'barline' },
-      ],
-      dots: [],
-      totalWidth,
-      rightEdgeX: leftX + totalWidth,
-    };
+    return result([bar(cxThin, thin), bar(cxThick, thick)], totalWidth);
   }
 
   if (kind === '|:') {
@@ -172,15 +154,7 @@ export function buildConnectedBarlineShapes(
     const cxThin = leftX + thick + thinThickSep + thin / 2;
     const dotLeftX = leftX + thick + thinThickSep + thin + dotSep;
     const totalWidth = thick + thinThickSep + thin + dotSep + dotWidth;
-    return {
-      shapes: [
-        { kind: 'line', x1: cxThick, y1, x2: cxThick, y2, thickness: thick, role: 'barline' },
-        { kind: 'line', x1: cxThin, y1, x2: cxThin, y2, thickness: thin, role: 'barline' },
-      ],
-      dots: makeRepeatDots(dotLeftX),
-      totalWidth,
-      rightEdgeX: leftX + totalWidth,
-    };
+    return result([bar(cxThick, thick), bar(cxThin, thin)], totalWidth, makeRepeatDots(dotLeftX));
   }
 
   if (kind === ':|') {
@@ -188,15 +162,7 @@ export function buildConnectedBarlineShapes(
     const cxThin = leftX + dotWidth + dotSep + thin / 2;
     const cxThick = leftX + dotWidth + dotSep + thin + thinThickSep + thick / 2;
     const totalWidth = dotWidth + dotSep + thin + thinThickSep + thick;
-    return {
-      shapes: [
-        { kind: 'line', x1: cxThin, y1, x2: cxThin, y2, thickness: thin, role: 'barline' },
-        { kind: 'line', x1: cxThick, y1, x2: cxThick, y2, thickness: thick, role: 'barline' },
-      ],
-      dots: makeRepeatDots(dotLeftX),
-      totalWidth,
-      rightEdgeX: leftX + totalWidth,
-    };
+    return result([bar(cxThin, thin), bar(cxThick, thick)], totalWidth, makeRepeatDots(dotLeftX));
   }
 
   // ':|:'
@@ -206,14 +172,9 @@ export function buildConnectedBarlineShapes(
   const cxThin2 = leftX + dotWidth + dotSep + thin + thinThickSep + thick + thinThickSep + thin / 2;
   const rightDotsX = leftX + dotWidth + dotSep + thin + thinThickSep + thick + thinThickSep + thin + dotSep;
   const totalWidth = rightDotsX - leftX + dotWidth;
-  return {
-    shapes: [
-      { kind: 'line', x1: cxThin1, y1, x2: cxThin1, y2, thickness: thin, role: 'barline' },
-      { kind: 'line', x1: cxThick, y1, x2: cxThick, y2, thickness: thick, role: 'barline' },
-      { kind: 'line', x1: cxThin2, y1, x2: cxThin2, y2, thickness: thin, role: 'barline' },
-    ],
-    dots: [...makeRepeatDots(leftDotsX), ...makeRepeatDots(rightDotsX)],
+  return result(
+    [bar(cxThin1, thin), bar(cxThick, thick), bar(cxThin2, thin)],
     totalWidth,
-    rightEdgeX: leftX + totalWidth,
-  };
+    [...makeRepeatDots(leftDotsX), ...makeRepeatDots(rightDotsX)]
+  );
 }

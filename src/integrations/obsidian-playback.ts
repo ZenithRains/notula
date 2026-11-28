@@ -24,87 +24,82 @@ interface SampledBackend {
 }
 
 interface PlaybackSession {
-  readonly token: number;
   readonly block: PlaybackBlock;
   player?: NotulaPlayer;
 }
 
-export class ObsidianPlayback {
-  private builtinPlayer?: NotulaPlayer;
-  private sampledContext?: AudioContext;
-  private sampledPlayer?: NotulaPlayer;
-  private sampledBackend?: SampledBackend;
-  private pendingLoad?: SampleLoad;
-  private session?: PlaybackSession;
-  private playbackToken = 0;
+export function createObsidianPlayback(loadSampledPiano?: LoadSampledPiano) {
+  let builtinPlayer: NotulaPlayer | undefined;
+  let sampledContext: AudioContext | undefined;
+  let sampledPlayer: NotulaPlayer | undefined;
+  let sampledBackend: SampledBackend | undefined;
+  let pendingLoad: SampleLoad | undefined;
+  let activeSession: PlaybackSession | undefined;
 
-  constructor(private readonly loadSampledPiano?: LoadSampledPiano) {}
-
-  isActive(block: PlaybackBlock): boolean {
-    return this.session?.block === block;
+  function isActive(block: PlaybackBlock): boolean {
+    return activeSession?.block === block;
   }
 
-  play(block: PlaybackBlock, sampled: boolean): void {
-    this.stopActive();
-    const cached = this.sampledBackend;
-    if (cached && (!sampled || cached.load.block !== block || cached.load.failed)) this.releaseBackend();
+  function play(block: PlaybackBlock, sampled: boolean): void {
+    stopActive();
+    const cached = sampledBackend;
+    if (cached && (!sampled || cached.load.block !== block || cached.load.failed)) releaseBackend();
 
-    const session = { block, token: ++this.playbackToken };
-    this.session = session;
+    const session: PlaybackSession = { block };
+    activeSession = session;
     block.begin();
-    if (sampled && this.loadSampledPiano) void this.playSampled(session, this.loadSampledPiano);
-    else this.start(session, this.builtinPlayer ??= new NotulaPlayer());
+    if (sampled && loadSampledPiano) void playSampled(session, loadSampledPiano);
+    else start(session, builtinPlayer ??= new NotulaPlayer());
   }
 
-  restart(block: PlaybackBlock): void {
-    const session = this.session;
+  function restart(block: PlaybackBlock): void {
+    const session = activeSession;
     if (session?.block === block && session.player) {
       session.player.stop();
       block.reset(true);
       block.begin();
-      this.start(session, session.player, this.sampledBackend?.voice);
+      start(session, session.player, sampledBackend?.voice);
     }
   }
 
-  stop(block: PlaybackBlock): void {
-    if (this.isActive(block)) this.stopActive();
+  function stop(block: PlaybackBlock): void {
+    if (isActive(block)) stopActive();
   }
 
-  release(block: PlaybackBlock): void {
-    this.stop(block);
-    if (this.sampledBackend?.load.block === block) this.releaseBackend();
+  function release(block: PlaybackBlock): void {
+    stop(block);
+    if (sampledBackend?.load.block === block) releaseBackend();
   }
 
-  dispose(): void {
+  function dispose(): void {
     try {
       try {
-        this.stopActive();
+        stopActive();
       } finally {
-        this.releaseBackend();
+        releaseBackend();
       }
     } finally {
-      const ctx = this.sampledContext;
+      const ctx = sampledContext;
       try {
-        this.builtinPlayer?.dispose();
+        builtinPlayer?.dispose();
       } finally {
         try {
-          this.sampledPlayer?.dispose();
+          sampledPlayer?.dispose();
         } finally {
-          this.builtinPlayer = undefined;
-          this.sampledPlayer = undefined;
-          this.sampledContext = undefined;
+          builtinPlayer = undefined;
+          sampledPlayer = undefined;
+          sampledContext = undefined;
           if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
         }
       }
     }
   }
 
-  private stopActive(): void {
-    const session = this.session;
-    this.playbackToken++;
-    this.session = undefined;
-    const pending = this.pendingLoad;
-    this.pendingLoad = undefined;
+  function stopActive(): void {
+    const session = activeSession;
+    activeSession = undefined;
+    const pending = pendingLoad;
+    pendingLoad = undefined;
     pending?.controller.abort();
     try {
       session?.player?.stop();
@@ -113,13 +108,13 @@ export class ObsidianPlayback {
     }
   }
 
-  private releaseBackend(): void {
-    const cached = this.sampledBackend;
-    this.sampledBackend = undefined;
+  function releaseBackend(): void {
+    const cached = sampledBackend;
+    sampledBackend = undefined;
     if (!cached) return;
     try {
       try {
-        this.sampledPlayer?.dispose();
+        sampledPlayer?.dispose();
       } finally {
         cached.backend.dispose?.();
       }
@@ -128,19 +123,18 @@ export class ObsidianPlayback {
     }
   }
 
-  private start(session: PlaybackSession, player: NotulaPlayer, backend?: AudioVoiceBackend): void {
+  function start(session: PlaybackSession, player: NotulaPlayer, backend?: AudioVoiceBackend): void {
     session.player = player;
     const finish = () => {
-      if (this.playbackToken !== session.token) return;
-      this.session = undefined;
-      this.playbackToken++;
+      if (activeSession !== session) return;
+      activeSession = undefined;
       session.block.reset();
     };
     try {
       session.block.play(player, backend, finish);
     } catch {
-      if (backend && this.sampledBackend) {
-        this.runtimeFailure(this.sampledBackend.load);
+      if (backend && sampledBackend) {
+        runtimeFailure(sampledBackend.load);
       } else {
         try {
           player.stop();
@@ -151,55 +145,55 @@ export class ObsidianPlayback {
     }
   }
 
-  private fallback(session: PlaybackSession): void {
-    if (this.playbackToken !== session.token) return;
+  function fallback(session: PlaybackSession): void {
+    if (activeSession !== session) return;
     session.block.status('Offline fallback');
-    this.start(session, this.sampledPlayer ?? (this.builtinPlayer ??= new NotulaPlayer()));
+    start(session, sampledPlayer ?? (builtinPlayer ??= new NotulaPlayer()));
   }
 
-  private runtimeFailure(load: SampleLoad): void {
+  function runtimeFailure(load: SampleLoad): void {
     if (load.failed) return;
     load.failed = true;
-    const session = this.session;
+    const session = activeSession;
     // Let the sampler finish dispatch before stopping and disposing its scheduler.
     queueMicrotask(() => {
-      if (this.pendingLoad === load) {
-        this.pendingLoad = undefined;
+      if (pendingLoad === load) {
+        pendingLoad = undefined;
         load.controller.abort();
-      } else if (this.sampledBackend?.load === load) {
-        this.releaseBackend();
+      } else if (sampledBackend?.load === load) {
+        releaseBackend();
       } else {
         return;
       }
-      if (session) this.fallback(session);
+      if (session) fallback(session);
     });
   }
 
-  private async playSampled(session: PlaybackSession, loadPiano: LoadSampledPiano): Promise<void> {
+  async function playSampled(session: PlaybackSession, loadPiano: LoadSampledPiano): Promise<void> {
     let load: SampleLoad | undefined;
     try {
-      const AudioCtx = typeof window === 'undefined' ? undefined :
-        window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx = globalThis.AudioContext ??
+        (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) {
-        this.fallback(session);
+        fallback(session);
         return;
       }
 
-      const ctx = this.sampledContext ??= new AudioCtx();
-      const player = this.sampledPlayer ??= new NotulaPlayer(ctx);
+      const ctx = sampledContext ??= new AudioCtx();
+      const player = sampledPlayer ??= new NotulaPlayer(ctx);
       if (typeof ctx.resume === 'function' && (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted')) {
         // Request resume during the original play gesture.
         void ctx.resume().catch(() => {});
       }
-      if (!this.sampledBackend) {
+      if (!sampledBackend) {
         session.block.status('Loading…');
         const request = { block: session.block, controller: new AbortController(), failed: false };
-        load = this.pendingLoad = request;
+        load = pendingLoad = request;
         const backend = await loadPiano(ctx, {
           signal: request.controller.signal,
-          onRuntimeError: () => this.runtimeFailure(request),
+          onRuntimeError: () => runtimeFailure(request),
         });
-        if (request.failed || this.pendingLoad !== request || this.playbackToken !== session.token) {
+        if (request.failed || pendingLoad !== request || activeSession !== session) {
           try {
             backend.dispose?.();
           } catch {
@@ -207,10 +201,10 @@ export class ObsidianPlayback {
           }
           return;
         }
-        this.pendingLoad = undefined;
+        pendingLoad = undefined;
 
         // The cache owns disposal. The player borrows the instrument for each score.
-        this.sampledBackend = {
+        sampledBackend = {
           load: request,
           backend,
           voice: {
@@ -219,7 +213,7 @@ export class ObsidianPlayback {
               try {
                 backend.noteOn(context, dest, note);
               } catch {
-                this.runtimeFailure(request);
+                runtimeFailure(request);
               }
             },
             stopAll: context => backend.stopAll?.(context),
@@ -227,12 +221,13 @@ export class ObsidianPlayback {
         };
       }
       session.block.status('');
-      this.start(session, player, this.sampledBackend.voice);
+      start(session, player, sampledBackend.voice);
     } catch {
-      if (load && this.pendingLoad !== load) return;
-      this.pendingLoad = undefined;
+      if (load && pendingLoad !== load) return;
+      pendingLoad = undefined;
       load?.controller.abort();
-      this.fallback(session);
+      fallback(session);
     }
   }
+  return { isActive, play, restart, release, stop, dispose };
 }

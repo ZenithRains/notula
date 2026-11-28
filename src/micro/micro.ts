@@ -1,3 +1,4 @@
+import { clamp } from '../core/number.js';
 import { hasOwn, parseLeadSheetChordText, type BaseDurationDen, type ClefName } from '../dsl/ast.js';
 import { isSafeCssColor } from '../core/color.js';
 import type { ScaleDegreeIR } from '../ir/types.js';
@@ -13,9 +14,12 @@ import {
 } from '../layout/annotations.js';
 import { buildSffffGlyph, DYNAMIC_GLYPH_MAP, ORNAMENT_GLYPH_MAP } from '../layout/articulations.js';
 import { CLEF_SPECS } from '../layout/staff.js';
+import { restGlyphForBaseDen } from '../layout/stems-chords.js';
 import {
   shiftItem,
   makeGlyphBox,
+  makeLeftAlignedGlyphBox,
+  makeLine,
   type GlyphBox,
   type LayoutItem,
   type LayoutTree,
@@ -41,7 +45,8 @@ import {
 export interface MicroRenderOptions {
   readonly heightEm?: number; // default 1.45 (range 1.2 .. 1.6)
   readonly color?: string;
-  readonly standalone?: boolean; // zero-font vector <path> output
+  /** Emit music glyphs as font-independent SVG paths. Defaults to true. */
+  readonly standalone?: boolean;
   readonly glyphPaths?: GlyphPathMap;
   readonly palette?: Readonly<Record<string, string>>;
   readonly metrics?: SmuflMetrics;
@@ -123,14 +128,6 @@ function tokenizeMicro(expr: string): MicroToken[] {
   return tokens;
 }
 
-const REST_GLYPH_MAP: Readonly<Record<string, SmuflGlyphName>> = {
-  '1': 'restWhole',
-  '2': 'restHalf',
-  '4': 'restQuarter',
-  '8': 'rest8th',
-  '16': 'rest16th',
-  '32': 'rest32nd',
-};
 const mapLookup = <T extends string>(map: Readonly<Record<string, T>>, k: string): T | null =>
   hasOwn(map, k) ? map[k]! : null;
 
@@ -148,7 +145,7 @@ export function compileMicroCore(
   const rawHeightEm = options.heightEm;
   const targetBudgetH =
     rawHeightEm !== undefined && Number.isFinite(rawHeightEm) && rawHeightEm > 0
-      ? Math.max(1.2, Math.min(1.6, rawHeightEm))
+      ? clamp(rawHeightEm, 1.2, 1.6)
       : 1.45;
   const color = isSafeCssColor(options.color) ? options.color : '#18181b';
 
@@ -172,8 +169,7 @@ export function compileMicroCore(
     scale: number,
     role: GlyphBox['role']
   ): void => {
-    const gm = metrics.glyphs[glyphName];
-    const g = makeGlyphBox(glyphName, cursorX + gapX - gm.bBoxSW[0] * scale, y, role, metrics, scale);
+    const g = makeLeftAlignedGlyphBox(glyphName, cursorX + gapX, y, role, metrics, scale);
     pushItem(g);
     cursorX = g.bbox.maxX;
   };
@@ -212,25 +208,16 @@ export function compileMicroCore(
           cursorX = ng.bbox.maxX;
           pushDots(dots, 0.25);
         } else {
-          const gName = mapLookup(REST_GLYPH_MAP, den) ?? 'restQuarter';
+          const gName = restGlyphForBaseDen(Number(den) as BaseDurationDen);
           const scale = 0.78;
-          const gm = metrics.glyphs[gName];
           const originY = den === '1' ? 1.55 : den === '2' ? 0.95 : 1.25;
-          const rg = makeGlyphBox(gName, cursorX - gm.bBoxSW[0] * scale, originY, 'microRest', metrics, scale);
+          const rg = makeLeftAlignedGlyphBox(gName, cursorX, originY, 'microRest', metrics, scale);
           pushItem(rg);
           let rightEdge = rg.bbox.maxX;
           if (den === '1' || den === '2') {
             const lineX0 = (rg.bbox.minX + rg.bbox.maxX) / 2 - 0.9;
             const lineX1 = lineX0 + 1.8;
-            pushItem({
-              kind: 'line',
-              x1: lineX0,
-              y1: originY,
-              x2: lineX1,
-              y2: originY,
-              thickness: metrics.engravingDefaults.staffLineThickness,
-              role: 'microLine',
-            });
+            pushItem(makeLine(lineX0, originY, lineX1, originY, metrics.engravingDefaults.staffLineThickness, 'microLine'));
             rightEdge = Math.max(rightEdge, lineX1);
           }
           cursorX = rightEdge;
@@ -315,7 +302,7 @@ export function compileMicroCore(
               let rx = cursorX + (maxWidth - w) / 2;
               for (const ch of digits) {
                 const gName = `timeSig${ch}` as SmuflGlyphName;
-                const dg = makeGlyphBox(gName, rx - metrics.glyphs[gName].bBoxSW[0] * sc, y, 'timeSig', metrics, sc);
+                const dg = makeLeftAlignedGlyphBox(gName, rx, y, 'timeSig', metrics, sc);
                 pushItem(dg);
                 rx = dg.bbox.maxX + digitGap;
               }
@@ -426,7 +413,7 @@ export function compileMicroCore(
   const toSvgX = (xSp: number): number => (xSp - viewMinX) * pxPerSp;
   const toSvgY = (ySp: number): number => (effMaxY - ySp) * pxPerSp;
 
-  const standalone = options.standalone ?? false;
+  const standalone = options.standalone ?? true;
   const pathMap = options.glyphPaths ?? BRAVURA_GLYPH_PATHS;
   const textFontFamily = getTextFontFamily(standalone);
 

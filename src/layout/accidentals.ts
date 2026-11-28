@@ -1,3 +1,4 @@
+import { clamp } from '../core/number.js';
 import type { Alteration } from '../dsl/ast.js';
 import type { PitchIR } from '../ir/types.js';
 import {
@@ -122,7 +123,7 @@ export function buildAccidentalCutoutRects(
   if (sw) rawYs.push(sw.cy);
 
   const clampedSorted = rawYs
-    .map((v) => Math.max(swY, Math.min(neY, v)))
+    .map((v) => clamp(v, swY, neY))
     .sort((u, v) => u - v);
   const ys: number[] = [];
   for (const v of clampedSorted) {

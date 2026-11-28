@@ -1,6 +1,6 @@
 import type { RenderOptions } from '../render.js';
 import { isSafeCssColor } from '../core/color.js';
-import { clampFinite } from '../core/number.js';
+import { clamp, clampFinite } from '../core/number.js';
 import { hasOwn } from '../dsl/ast.js';
 import { parse } from '../dsl/parser.js';
 import { analyze } from '../ir/analyze.js';
@@ -12,9 +12,9 @@ import type { PlaybackTimeline } from '../audio/timeline.js';
 import { attachPlaybackHighlight, type PlaybackHighlightController } from '../audio/highlight.js';
 import { normalizeBlockBudget, renderNotulaInElement } from './markdown.js';
 import { observeResize } from './resize.js';
-import { isNotulaInlineCode, isRenderedNotula } from './markdown-dom.js';
+import { getNotulaInlineMode, isRenderedNotula } from './markdown-dom.js';
 import { createPanoramaScroll } from './panorama-scroll.js';
-import { ObsidianPlayback, type LoadSampledPiano, type PlaybackBlock } from './obsidian-playback.js';
+import { createObsidianPlayback, type LoadSampledPiano, type PlaybackBlock } from './obsidian-playback.js';
 import {
   trackObsidianRenderChild,
   type ObsidianMarkdownContextLike,
@@ -22,6 +22,7 @@ import {
 } from './obsidian-child.js';
 
 export type { ObsidianChildLike, ObsidianMarkdownContextLike, ObsidianRenderChildCtor } from './obsidian-child.js';
+export type { LoadSampledPiano } from './obsidian-playback.js';
 
 export type ObsidianAppLike = object;
 
@@ -131,6 +132,8 @@ export interface NotulaObsidianOptions<T extends ObsidianPluginLike = ObsidianPl
   readonly palette?: Readonly<Record<string, string>>;
   readonly enableAudio?: boolean;
   readonly loadSampledPiano?: LoadSampledPiano;
+  /** Settings text describing when the optional sampler downloads audio. */
+  readonly soundDescription?: string;
   readonly MarkdownRenderChild?: ObsidianRenderChildCtor;
   readonly PluginSettingTab?: abstract new (app: NonNullable<T['app']>, plugin: T) => SettingsTab;
   readonly Setting?: new (containerEl: HTMLElement) => SettingRow;
@@ -192,7 +195,7 @@ function quantizeObsidianWidthSp(rawWidthPx: number, pxPerSp: number): number {
 function hasNotulaCode(el: HTMLElement): boolean {
   for (const code of Array.from(el.querySelectorAll('code'))) {
     if (code.matches?.('pre > code.language-notula') && !isRenderedNotula(code)) return true;
-    if (isNotulaInlineCode(code, code.textContent ?? '')) return true;
+    if (getNotulaInlineMode(code.textContent ?? '', code)) return true;
   }
   return false;
 }
@@ -218,7 +221,7 @@ function numericChoices(
 
 interface BlockHost {
   getSettings(): NotulaObsidianSettings;
-  readonly playback: ObsidianPlayback;
+  readonly playback: ReturnType<typeof createObsidianPlayback>;
 }
 
 interface BlockRenderOptions extends RenderOptions {
@@ -232,6 +235,10 @@ function createSourcePre(doc: Document, source: string): HTMLPreElement {
   code.textContent = source;
   pre.appendChild(code);
   return pre;
+}
+
+function setClassState(el: HTMLElement, name: string, active: boolean): void {
+  el.classList?.[active ? 'add' : 'remove'](name);
 }
 
 function mountBlock(
@@ -277,13 +284,15 @@ function mountBlock(
     mountSvgNode(doc, stage, emitSvgTree(layoutScore(renderIr, options), options));
   };
 
-  const wrap = doc.createElement('div');
-  wrap.className = 'notula-obsidian-block notula-block';
+  const createDiv = (className: string): HTMLDivElement => {
+    const div = doc.createElement('div');
+    div.className = className;
+    return div;
+  };
+  const wrap = createDiv('notula-obsidian-block notula-block');
   wrap.setAttribute?.('data-notula-rendered', '1');
-  const toolbar = doc.createElement('div');
-  toolbar.className = 'notula-obsidian-toolbar';
-  const secondary = doc.createElement('div');
-  secondary.className = 'notula-obsidian-secondary';
+  const toolbar = createDiv('notula-obsidian-toolbar');
+  const secondary = createDiv('notula-obsidian-secondary');
   const stage = doc.createElement('div');
   const applyView = (): void => {
     const panorama = getView() === 'panorama';
@@ -357,7 +366,7 @@ function mountBlock(
     const x = sum / count;
     const left = scroll.target ?? scrollLeft;
     if (x >= left + 0.15 * clientWidth && x <= left + 0.65 * clientWidth) return;
-    const target = Math.max(0, Math.min(x - 0.35 * clientWidth, scrollWidth - clientWidth));
+    const target = clamp(x - 0.35 * clientWidth, 0, scrollWidth - clientWidth);
     if (Math.abs(target - left) < 1) return;
     const reducedMotion = doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     scroll.to(target, !reducedMotion);
@@ -373,15 +382,13 @@ function mountBlock(
     if (!playBtn) return;
     playBtn.textContent = playing ? '■' : '▶';
     playBtn.setAttribute?.('aria-label', playing ? 'Stop music snippet' : 'Play music snippet');
-    if (playing) playBtn.classList?.add('is-playing');
-    else playBtn.classList?.remove('is-playing');
+    setClassState(playBtn, 'is-playing', playing);
   };
 
   const setFollowPaused = (paused: boolean): void => {
     followPaused = paused;
     resume.hidden = !paused;
-    if (paused) toolbar.classList?.add('is-follow-paused');
-    else toolbar.classList?.remove('is-follow-paused');
+    setClassState(toolbar, 'is-follow-paused', paused);
   };
 
   let soundButton: HTMLButtonElement | undefined;
@@ -394,8 +401,7 @@ function mountBlock(
       if (!statusLabel) return;
       statusLabel.hidden = !message;
       statusLabel.textContent = message;
-      if (message) secondary.classList.add('has-sound-status');
-      else secondary.classList.remove('has-sound-status');
+      setClassState(secondary, 'has-sound-status', Boolean(message));
     },
     reset(keepSoundStatus) {
       timeline = undefined;
@@ -467,7 +473,7 @@ function mountBlock(
   });
 
   const changeZoom = (zoom: number): void => {
-    localZoom = Math.max(0.5, Math.min(2, Math.round(zoom * 100) / 100));
+    localZoom = clamp(Math.round(zoom * 100) / 100, 0.5, 2);
     update();
   };
   const zoomOut = button(secondary, '−', 'Zoom out', () => changeZoom(getZoom() - 0.1));
@@ -496,11 +502,9 @@ function mountBlock(
   }
   toolbar.appendChild(secondary);
 
-  const sourceEl = doc.createElement('div');
-  sourceEl.className = 'notula-obsidian-source';
+  const sourceEl = createDiv('notula-obsidian-source');
   sourceEl.hidden = true;
-  const sourceBar = doc.createElement('div');
-  sourceBar.className = 'notula-obsidian-source-bar';
+  const sourceBar = createDiv('notula-obsidian-source-bar');
   sourceEl.appendChild(sourceBar);
   sourceEl.appendChild(createSourcePre(doc, source));
 
@@ -525,8 +529,7 @@ function mountBlock(
     const showSource = sourceEl.hidden;
     stage.hidden = showSource;
     sourceEl.hidden = !showSource;
-    if (showSource) wrap.classList?.add('is-source-view');
-    else wrap.classList?.remove('is-source-view');
+    setClassState(wrap, 'is-source-view', showSource);
     codeBtn.setAttribute('aria-pressed', String(showSource));
     codeBtn.setAttribute('aria-label', showSource ? 'Show engraved score' : 'Show DSL source');
     if (!showSource) {
@@ -589,12 +592,14 @@ function mountBlock(
   listen(stage, 'scroll', () => {
     if (scroll.movedManually()) pauseFollow();
   }, { passive: true });
+  const singleTouch = (event: TouchEvent): Touch | undefined =>
+    event.touches.length === 1 ? event.touches[0] : undefined;
   listen(stage, 'touchstart', event => {
-    const point = event.touches.length === 1 ? event.touches[0] : undefined;
+    const point = singleTouch(event);
     touch = point ? { x: point.clientX, y: point.clientY } : undefined;
   }, { passive: true });
   listen(stage, 'touchmove', event => {
-    const point = event.touches.length === 1 ? event.touches[0] : undefined;
+    const point = singleTouch(event);
     if (!point || !touch) return;
     const dx = Math.abs(point.clientX - touch.x);
     if (dx > 4 && dx > Math.abs(point.clientY - touch.y)) pauseFollow();
@@ -610,7 +615,7 @@ function mountBlock(
     const view = getView();
     const speed = getSpeed();
     toggleView.textContent = view === 'wrap' ? 'Wrap' : 'Pano';
-    toggleView.setAttribute?.('aria-label', view === 'wrap' ? 'Switch to Panorama view' : 'Switch to Wrap view');
+    toggleView.setAttribute?.('aria-label', view === 'wrap' ? 'Switch to panorama view' : 'Switch to wrap view');
     zoomReset.textContent = zoomLabel(zoom);
     zoomOut.disabled = zoom <= 0.5;
     zoomIn.disabled = zoom >= 2;
@@ -677,6 +682,7 @@ function mountBlock(
       unobserve();
       clearTimeout(copyTimer);
       host.playback.release(playbackBlock);
+      scroll.cancel();
       highlighter?.dispose();
       finishDrag();
       for (const remove of removeListeners.splice(0)) remove();
@@ -705,7 +711,7 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
     private extraSettings: Record<string, unknown> = Object.create(null);
     private saveQueue = Promise.resolve();
     private generation = 0;
-    private readonly playback = new ObsidianPlayback(opts.loadSampledPiano);
+    private readonly playback = createObsidianPlayback(opts.loadSampledPiano);
 
     private updateSettings(settings: NotulaObsidianSettings): void {
       this.settings = settings;
@@ -745,16 +751,16 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
             });
           };
           const { defaultZoom, defaultView, defaultSpeed, defaultSound } = plugin.settings;
-          addDropdown('Default Zoom', numericChoices(ZOOMS, defaultZoom, zoomLabel), String(defaultZoom),
+          addDropdown('Default zoom', numericChoices(ZOOMS, defaultZoom, zoomLabel), String(defaultZoom),
             value => plugin.saveSetting('defaultZoom', Number(value)));
-          addDropdown('Default View', [['wrap', 'Wrap'], ['panorama', 'Panorama']], defaultView,
+          addDropdown('Default view', [['wrap', 'Wrap'], ['panorama', 'Panorama']], defaultView,
             value => plugin.saveSetting('defaultView', validView(value) ?? DEFAULT_OBSIDIAN_SETTINGS.defaultView));
-          addDropdown('Default Speed', numericChoices(SPEEDS, defaultSpeed, speedLabel), String(defaultSpeed),
+          addDropdown('Default playback speed', numericChoices(SPEEDS, defaultSpeed, speedLabel), String(defaultSpeed),
             value => plugin.saveSetting('defaultSpeed', Number(value)));
           const defaultEngine = DEFAULT_OBSIDIAN_SETTINGS.defaultSound;
-          addDropdown('Default Sound', [['builtin', 'Built-in Synth (Offline)'], ['smplr', 'Grand Piano (smplr)']],
+          addDropdown('Sound source', [['builtin', 'Built-in synth (offline)'], ['smplr', 'Grand piano (smplr)']],
             defaultSound ?? defaultEngine, value => plugin.saveSetting('defaultSound', validSound(value) ?? defaultEngine),
-            'Grand Piano (smplr) is the default. It downloads public-domain Steinway samples from smpldsnds.github.io only when you press Play. If loading fails or takes about 2.5 seconds, playback uses Built-in Synth (Offline).');
+            opts.soundDescription ?? 'Grand piano downloads samples on Play and uses Built-in synth (offline) if loading fails or times out.');
           opts.onRenderSettings?.({
             containerEl: this.containerEl, plugin: plugin as unknown as T, addDropdown,
             getExtraSetting: plugin.getExtraSetting,

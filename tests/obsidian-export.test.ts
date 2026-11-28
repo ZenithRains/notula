@@ -16,6 +16,7 @@ import type { ObsidianChildLike } from '../src/integrations/obsidian.js';
 
 const svgNs = 'http://www.w3.org/2000/svg';
 const view = document.defaultView!;
+const timerView: Window = view;
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 afterEach(() => {
@@ -212,7 +213,7 @@ describe('PNG export', () => {
     const notice = vi.fn();
     await expect(rasterizeSvgToPng({ svg: '<svg/>', width: 8000, height: 300 }, document, false, notice))
       .resolves.toBe(blob);
-    expect(notice).toHaveBeenCalledWith('Wide score downsampled to 1.5× for PNG export');
+    expect(notice).toHaveBeenCalledWith('Wide score downsampled to 1.5× for PNG export.');
     expect(dimensions).toEqual([[12_000, 450, 'image/png']]);
     expect(draw).toHaveBeenCalledWith(expect.anything(), 0, 0, 12_000, 450);
     expect((createUrl.mock.calls[0]?.[0] as Blob)?.type).toBe('image/svg+xml;charset=utf-8');
@@ -274,7 +275,7 @@ describe('clipboard and attachment delivery', () => {
     expect(notice).not.toHaveBeenCalled();
     finish(blob);
     await copying;
-    expect(notice).toHaveBeenCalledExactlyOnceWith('Copied PNG to clipboard');
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Copied PNG to clipboard.');
   });
 
   it('reports a clipboard error and avoids rasterizing when copy is unsupported', async () => {
@@ -298,11 +299,12 @@ describe('clipboard and attachment delivery', () => {
   }
 
   it('downloads a safe filename on desktop and revokes the URL after the click', async () => {
-    vi.useFakeTimers();
     const app = mockVault();
     const notice = vi.fn();
     const createUrl = vi.spyOn(view.URL, 'createObjectURL').mockReturnValue('blob:download');
     const revoke = vi.spyOn(view.URL, 'revokeObjectURL').mockImplementation(() => {});
+    const schedule = vi.spyOn(timerView, 'setTimeout').mockReturnValue(1);
+    vi.spyOn(timerView, 'clearTimeout').mockImplementation(() => {});
     const click = vi.spyOn(view.HTMLAnchorElement.prototype, 'click').mockImplementation(function (
       this: HTMLAnchorElement,
     ) {
@@ -315,9 +317,11 @@ describe('clipboard and attachment delivery', () => {
     expect((createUrl.mock.calls[0]?.[0] as Blob)?.type).toBe('image/svg+xml;charset=utf-8');
     expect(document.querySelector('a')).toBeNull();
     expect(app.fileManager.getAvailablePathForAttachment).not.toHaveBeenCalled();
-    expect(notice).toHaveBeenCalledExactlyOnceWith('Downloaded notula-etude-3.svg');
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Downloaded notula-etude-3.svg.');
     expect(revoke).not.toHaveBeenCalled();
-    await vi.runAllTimersAsync();
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 10_000);
+    const expire = schedule.mock.calls[0]![0] as () => void;
+    expire();
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:download');
   });
 
@@ -340,23 +344,21 @@ describe('clipboard and attachment delivery', () => {
     ]);
     expect(app.vault.createBinary).toHaveBeenCalledExactlyOnceWith('Attachments/notula-score.png', expect.any(ArrayBuffer));
     expect(app.vault.create).toHaveBeenCalledExactlyOnceWith('Attachments/notula-score.svg', '<svg/>');
-    expect(notice.mock.calls).toEqual([['Saved Attachments/notula-score.png'], ['Saved Attachments/notula-score.svg']]);
+    expect(notice.mock.calls).toEqual([['Saved Attachments/notula-score.png.'], ['Saved Attachments/notula-score.svg.']]);
 
     vi.spyOn(Date, 'now').mockReturnValue(12345);
     await saveExportFile(document, '<svg/>', undefined, false, app, notice);
     expect(click).toHaveBeenCalledOnce();
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:blocked');
     expect(app.fileManager.getAvailablePathForAttachment).toHaveBeenLastCalledWith('notula-12345.svg', '');
-    expect(notice).toHaveBeenLastCalledWith('Saved Attachments/notula-12345.svg');
+    expect(notice).toHaveBeenLastCalledWith('Saved Attachments/notula-12345.svg.');
   });
 
   it('saves and deduplicates both formats in an Obsidian 1.4.0 mobile vault', async () => {
     const files = new Set([
-      'Notes', 'Notes/Exports', 'Notes/Exports/notula-score.png', 'Notes/Exports/notula-score-1.png',
-      'Notes/Exports/notula-score.svg',
+      'Notes', 'Notes/notula-score.png', 'Notes/notula-score-1.png', 'Notes/notula-score.svg',
     ]);
     const vault = {
-      config: { attachmentFolderPath: './Exports' },
       getAbstractFileByPath: vi.fn((path: string) => files.has(path)),
       createBinary: vi.fn(async (_path: string, _data: ArrayBuffer) => {}),
       create: vi.fn(async (_path: string, _data: string) => {}),
@@ -369,38 +371,36 @@ describe('clipboard and attachment delivery', () => {
     await saveExportFile(document, '<svg/>', 'Notes/Score.md', true, app, notice);
 
     expect(click).not.toHaveBeenCalled();
-    expect(vault.createBinary).toHaveBeenCalledExactlyOnceWith('Notes/Exports/notula-score-2.png', expect.any(ArrayBuffer));
-    expect(vault.create).toHaveBeenCalledExactlyOnceWith('Notes/Exports/notula-score-1.svg', '<svg/>');
+    expect(vault.createBinary).toHaveBeenCalledExactlyOnceWith('Notes/notula-score-2.png', expect.any(ArrayBuffer));
+    expect(vault.create).toHaveBeenCalledExactlyOnceWith('Notes/notula-score-1.svg', '<svg/>');
     expect(notice.mock.calls).toEqual([
-      ['Saved Notes/Exports/notula-score-2.png'], ['Saved Notes/Exports/notula-score-1.svg'],
+      ['Saved Notes/notula-score-2.png.'], ['Saved Notes/notula-score-1.svg.'],
     ]);
   });
 
   it.each([
-    ['./../Private', 'Notes/Score.md', 'Notes/notula-score.svg'],
-    ['./../Private', '../Notes/Score.md', 'notula-score.svg'],
-    ['/', 'Notes/Score.md', 'notula-score.svg'],
-    ['./', 'Notes/Score.md', 'Notes/notula-score.svg'],
-  ])('selects a safe fallback path when the folder setting is %s and the note is %s', async (folder, source, path) => {
+    ['Notes/Score.md', 'Notes/notula-score.svg'],
+    ['../Notes/Score.md', 'notula-score.svg'],
+    ['Score.md', 'notula-score.svg'],
+    [undefined, 'notula-12345.svg'],
+  ])('selects a safe fallback path for a minimal vault when the note is %s', async (source, path) => {
+    vi.spyOn(Date, 'now').mockReturnValue(12345);
     const create = vi.fn(async () => {});
-    await saveExportFile(document, '<svg/>', source, true, { vault: {
-      config: { attachmentFolderPath: folder }, create,
-    } }, vi.fn());
+    await saveExportFile(document, '<svg/>', source, true, { vault: { create } }, vi.fn());
     expect(create).toHaveBeenCalledExactlyOnceWith(path, '<svg/>');
   });
 
-  it('creates missing note-relative attachment folders', async () => {
+  it('creates missing folders along the source note path', async () => {
     const folder = 'Notes/Exports/Scores';
     const entries = new Set(['Notes']);
     const createFolder = vi.fn(async (path: string) => { entries.add(path); });
     const create = vi.fn(async () => {});
     const vault = {
-      config: { attachmentFolderPath: './Exports/Scores' },
       getAbstractFileByPath: (path: string) => entries.has(path),
       createFolder, create,
     };
 
-    await saveExportFile(document, '<svg/>', 'Notes/Score.md', true, { vault }, vi.fn());
+    await saveExportFile(document, '<svg/>', folder + '/Score.md', true, { vault }, vi.fn());
     expect(createFolder.mock.calls).toEqual([['Notes/Exports'], [folder]]);
     expect(create).toHaveBeenCalledExactlyOnceWith(folder + '/notula-score.svg', '<svg/>');
   });
@@ -469,6 +469,41 @@ describe('Obsidian integration', () => {
       .find(item => item.textContent === label)!.click();
   }
 
+  it.each(['block', 'plugin'])('clears outstanding desktop download timers on %s unload', async unload => {
+    const timers = new Set<number>();
+    let nextTimer = 0;
+    const schedule = vi.spyOn(timerView, 'setTimeout').mockImplementation(() => {
+      const id = ++nextTimer;
+      timers.add(id);
+      return id;
+    });
+    vi.spyOn(timerView, 'clearTimeout').mockImplementation(timer => {
+      if (typeof timer === 'number') timers.delete(timer);
+    });
+    const createUrl = vi.spyOn(view.URL, 'createObjectURL')
+      .mockReturnValueOnce('blob:download-first').mockReturnValueOnce('blob:download-second');
+    const revoke = vi.spyOn(view.URL, 'revokeObjectURL').mockImplementation(() => {});
+    const click = vi.spyOn(view.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const { plugin, ready, mount, children, create } = launch(undefined, vi.fn(), undefined, false);
+    await ready;
+    const el = mount();
+    chooseExport(el, 'Save SVG');
+    chooseExport(el, 'Save SVG');
+    expect(click).toHaveBeenCalledTimes(2);
+    expect(createUrl).toHaveBeenCalledTimes(2);
+    expect(create).not.toHaveBeenCalled();
+    expect(schedule.mock.calls).toEqual([[expect.any(Function), 10_000], [expect.any(Function), 10_000]]);
+    expect(timers.size).toBe(2);
+    expect(revoke).not.toHaveBeenCalled();
+
+    if (unload === 'plugin') plugin.onunload();
+    else children[0]!.unload();
+    expect(timers.size).toBe(0);
+    expect(revoke.mock.calls).toEqual([['blob:download-first'], ['blob:download-second']]);
+    if (unload === 'block') plugin.onunload();
+    expect(revoke).toHaveBeenCalledTimes(2);
+  });
+
   it('replaces a pending PNG decode with the latest save and delivers only that image', async () => {
     const png = samplePng();
     const { images, createUrl, revoke, encode } = mockRaster(png, false, 'decode');
@@ -490,7 +525,7 @@ describe('Obsidian integration', () => {
     expect(encode).not.toHaveBeenCalled();
 
     images[1]!.onload!();
-    await vi.waitFor(() => expect(notice).toHaveBeenCalledExactlyOnceWith('Saved Images/notula-export-test.png'));
+    await vi.waitFor(() => expect(notice).toHaveBeenCalledExactlyOnceWith('Saved Images/notula-export-test.png.'));
     expect(encode).toHaveBeenCalledOnce();
     expect(getAvailablePathForAttachment).toHaveBeenCalledOnce();
     expect(createBinary).toHaveBeenCalledExactlyOnceWith('Images/notula-export-test.png', expect.any(ArrayBuffer));
@@ -671,7 +706,7 @@ describe('Obsidian integration', () => {
     const el = mount();
     const stage = el.querySelector<HTMLElement>('.notula-obsidian-stage')!;
     const initialSvg = stage.querySelector('svg');
-    el.querySelector<HTMLButtonElement>('[aria-label="Switch to Panorama view"]')!.click();
+    el.querySelector<HTMLButtonElement>('[aria-label="Switch to panorama view"]')!.click();
     el.querySelector<HTMLButtonElement>('[aria-label="Zoom in"]')!.click();
     const liveSvg = stage.querySelector('svg')!;
     expect(stage.classList.contains('is-panorama')).toBe(true);
@@ -685,7 +720,7 @@ describe('Obsidian integration', () => {
     expect(Number(saved.getAttribute('width'))).toBe(Number(liveSvg.getAttribute('width')) + 40);
     expect(saved.querySelectorAll('path').length).toBeGreaterThan(0);
     expect(saved.querySelector('rect')?.getAttribute('fill')).not.toBe('#ffffff');
-    expect(notice).toHaveBeenCalledWith('Saved Images/notula-export-test.svg');
+    expect(notice).toHaveBeenCalledWith('Saved Images/notula-export-test.svg.');
     plugin.onunload();
   });
 });
@@ -704,6 +739,7 @@ describe('export artifact guardrails', () => {
         if (!/\.(?:[cm]?[jt]sx?|html)$/.test(file)) continue;
         const source = readFileSync(join(dir, file), 'utf8');
         expect(source, root + '/' + file).not.toMatch(/\binnerHTML\b|\beval\s*\(|\bObject\s*\.\s*hasOwn\b/);
+      if (root === 'examples') expect(source, root + '/' + file).not.toMatch(/\bvault\s*\.\s*config\b|\battachmentFolderPath\b/);
       }
     }
   });

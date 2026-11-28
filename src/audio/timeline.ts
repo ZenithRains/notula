@@ -1,6 +1,6 @@
 import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, STEADY_DYNAMIC_VELOCITIES, isSforzando, pushMapArray } from '../shared.js';
 import { cmp, toNumber, tryAdd, ZERO, type Rational } from '../core/rational.js';
-import { clampFinite } from '../core/number.js';
+import { clamp, clampFinite } from '../core/number.js';
 import type { PitchLetter } from '../dsl/ast.js';
 import type {
   ArticulationIR,
@@ -205,7 +205,6 @@ interface PedalInterval {
 
 const EPS = 1e-12;
 const TINY = 1e-9;
-const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 const clampBpm = (bpm: number): number => clamp(bpm, 10, 600);
 
 function groupByMeasure<T extends { readonly measureIndex: number; readonly beatStart: Rational }>(
@@ -401,7 +400,7 @@ function buildOrnamentSlices(
   if (kind === 'trill') {
     if (dur < 0.12) return fallback;
     const upper = diatonicNeighborMidi(pitch, fifths, 1);
-    const stepSec = Math.min(0.085, Math.max(0.055, beatSec / 8));
+    const stepSec = clamp(beatSec / 8, 0.055, 0.085);
     durs = [];
     let rem = dur;
     while (rem > 1e-9 && durs.length < 256) {
@@ -863,7 +862,7 @@ export function buildPlaybackTimeline(
         let beatSustainVel: number | undefined = undefined;
         if (sliceDynamic) {
           if (isSforzando(sliceDynamic.kind)) {
-            beatAttackVel = Math.min(1.0, Math.max(0.92, contourAtBeat + 0.22));
+            beatAttackVel = clamp(contourAtBeat + 0.22, 0.92, 1);
             beatSustainVel = activeHp !== null ? contourAtBeat : undefined;
           } else if (sliceDynamic.kind === 'fp') {
             beatAttackVel = 0.88;

@@ -1,6 +1,7 @@
 import { MockElement, mockDocument, readSvgTree, SVG_NS } from './helpers/dom.js';
 import { describe, expect, it, vi } from 'vitest';
-import { createNotulaObsidianPluginClass, type ObsidianChildLike } from '../src/integrations/obsidian.js';
+import type { ObsidianChildLike } from '../src/integrations/obsidian.js';
+import { BRAVURA_METRICS } from '../src/metrics/bravura-metrics.js';
 import {
   MockMarkdownRenderChild, MockObsidianPlugin, mockMarkdownContext, mockObsidianModule, mockObsidianAudio, settingsRows,
 } from './helpers/obsidian.js';
@@ -37,6 +38,7 @@ const DIST_OBSIDIAN_DIR = path.resolve(ROOT_DIR, 'dist-obsidian');
 const ENTRY_INDEX = path.resolve(DIST_LIB_DIR, 'index.js');
 const ENTRY_AUDIO = path.resolve(DIST_LIB_DIR, 'audio.js');
 const ENTRY_INTEGRATIONS = path.resolve(DIST_LIB_DIR, 'integrations.js');
+const ENTRY_OBSIDIAN = path.resolve(DIST_LIB_DIR, 'obsidian.js');
 
 const HAS_DIST_DIR = fs.existsSync(DIST_LIB_DIR);
 const HAS_DIST_OBSIDIAN = fs.existsSync(DIST_OBSIDIAN_DIR);
@@ -76,6 +78,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(fs.existsSync(ENTRY_INDEX)).toBe(true);
     expect(fs.existsSync(ENTRY_AUDIO)).toBe(true);
     expect(fs.existsSync(ENTRY_INTEGRATIONS)).toBe(true);
+    expect(fs.existsSync(ENTRY_OBSIDIAN)).toBe(true);
     const obsidianDeclaration = fs.readFileSync(path.resolve(DIST_LIB_DIR, 'integrations/obsidian.d.ts'), 'utf8');
     expect(obsidianDeclaration).not.toMatch(/['"]obsidian['"]/);
     const integrationsClosure = collectReachableFiles(ENTRY_INTEGRATIONS);
@@ -86,6 +89,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     for (const file of audioClosure) {
       expect(file).not.toBe(ENTRY_INDEX);
       expect(file).not.toBe(ENTRY_INTEGRATIONS);
+      expect(file).not.toBe(ENTRY_OBSIDIAN);
       const jsCode = fs.readFileSync(file, 'utf8');
       for (const spec of parseStaticSpecifiers(jsCode)) {
         expect(spec).not.toMatch(/layout|bravura-glyph-paths|integrations/);
@@ -138,11 +142,16 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(totalSize.gz).toBeLessThanOrEqual(110 * 1024);
   });
 
-  it('ships offline audio without sampler code or runtime dependencies', () => {
+  it('ships offline audio and the Obsidian adapter without external runtime dependencies', () => {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(ROOT_DIR, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>;
+      exports?: Record<string, { types: string; import: string }>;
     };
     expect(pkg.dependencies ?? {}).toEqual({});
+    expect(pkg.exports?.['./obsidian']).toEqual({
+      types: './dist-lib/integrations/obsidian.d.ts',
+      import: './dist-lib/obsidian.js',
+    });
     for (const name of fs.readdirSync(DIST_LIB_DIR).filter(name => name.endsWith('.js'))) {
       const file = path.resolve(DIST_LIB_DIR, name);
       const js = fs.readFileSync(file, 'utf8');
@@ -159,6 +168,8 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       url.pathToFileURL(ENTRY_INTEGRATIONS).href
     )) as typeof import('../src/integrations/index.js');
     const distAudio = (await import(url.pathToFileURL(ENTRY_AUDIO).href)) as typeof import('../src/audio/index.js');
+    const distObsidian = (await import(url.pathToFileURL(ENTRY_OBSIDIAN).href)) as typeof import('notula/obsidian');
+    expect(distIndex.BRAVURA_METRICS).toEqual(BRAVURA_METRICS);
 
     // HAST & markdown-it smoke
     const rehype = distIntegrations.createRehypeNotulaPlugin({ standalone: true })();
@@ -204,12 +215,19 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(tl.events.length).toBe(4);
     expect(distIndex.emitSvgHast(compiled.layout, { standalone: true }).tagName).toBe('svg');
     expect(distIndex.compileMicroHast('Bb \\note 8', { standalone: true }).tagName).toBe('svg');
+    const withoutTimeOrBar = distIndex.compile('c1', {
+      hideTimeSig: true, suppressFinalImplicitBarline: true,
+    });
+    expect(withoutTimeOrBar.layout.items.some(item => item.role === 'timeSig' || item.role === 'barline'))
+      .toBe(false);
 
     // Obsidian plugin smoke (per-block child cleanup + stage-only resize preserving Play/Stop button)
-    const NotulaObsidianPlugin = createNotulaObsidianPluginClass(MockObsidianPlugin, mockObsidianModule);
+    expect(distObsidian.parseNotulaBlockHeader('% notula: zoom=1.5 view=panorama audio=off\nc4'))
+      .toEqual({ zoom: 1.5, view: 'panorama', audio: 'off' });
+    const NotulaObsidianPlugin = distObsidian.createNotulaObsidianPluginClass(MockObsidianPlugin, mockObsidianModule);
     const origDocument = (globalThis as { document?: unknown }).document;
     const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
-    const origWindow = (globalThis as { window?: unknown }).window;
+    const origWebkitAudioContext = (globalThis as { webkitAudioContext?: unknown }).webkitAudioContext;
     const makeMockEl = (width = 600) => new MockElement('div', '', '', width);
     type ResizeEntry = { target: MockElement; contentRect: { width: number } };
     const obsRecords: Array<{
@@ -235,22 +253,24 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       }
     };
     let closedContexts = 0;
-    (globalThis as { window: unknown }).window = {
-      AudioContext: class {
-        state = 'suspended';
-        currentTime = 0;
-        resume() { return new Promise<void>(() => {}); }
-        close() {
-          this.state = 'closed';
-          closedContexts += 1;
-          return Promise.resolve();
-        }
-      },
+    (globalThis as { webkitAudioContext?: unknown }).webkitAudioContext = class {
+      state = 'suspended';
+      currentTime = 0;
+      resume() { return new Promise<void>(() => {}); }
+      close() {
+        this.state = 'closed';
+        closedContexts += 1;
+        return Promise.resolve();
+      }
     };
     try {
       vi.useFakeTimers();
       const obsPlugin = new NotulaObsidianPlugin();
       await obsPlugin.onload();
+      const settingsTab = obsPlugin.settingsTabs[0]!;
+      settingsTab.display();
+      expect(settingsRows.get(settingsTab.containerEl)?.find(row => row.name === 'Sound source')?.description)
+        .toMatch(/samples on Play.*Built-in synth \(offline\)/);
       const registeredHandler = obsPlugin.codeProcessors.get('notula');
       const blockEl = makeMockEl(0);
       const childrenAdded: ObsidianChildLike[] = [];
@@ -318,7 +338,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       vi.useRealTimers();
       (globalThis as { document?: unknown }).document = origDocument;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
-      (globalThis as { window?: unknown }).window = origWindow;
+      (globalThis as { webkitAudioContext?: unknown }).webkitAudioContext = origWebkitAudioContext;
     }
 
     // 16-bar Grand Staff reflow benchmark with active cross-system hairpins (< 250 ms)
@@ -400,6 +420,8 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     expect(reqSpecifiers).toEqual(['obsidian']);
     expect(code).not.toMatch(/\bimport\s*\(/);
     expect(code).not.toMatch(/innerHTML|\beval\s*\(/);
+    expect(code).not.toMatch(/\bvault\s*\.\s*config\b|\battachmentFolderPath\b/);
+    expect(code).not.toMatch(/\bconsole\s*\.\s*(?:warn|log)\b/);
     expect(code).toContain('Copyright (c) 2026 danigb');
 
     class MockPlugin extends MockObsidianPlugin {
@@ -453,11 +475,11 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       tab.display();
       const rows = settingsRows.get(tab.containerEl)!;
       expect(rows.map(row => row.name))
-        .toEqual(['Default Zoom', 'Default View', 'Default Speed', 'Default Sound', 'Export theme']);
+        .toEqual(['Default zoom', 'Default view', 'Default playback speed', 'Sound source', 'Export theme']);
       expect(rows[4]?.value).toBe('print-light');
       expect(rows[3]).toMatchObject({
         value: 'smplr',
-        description: expect.stringMatching(/default.*smpldsnds\.github\.io.*press Play.*2\.5 seconds.*Built-in Synth \(Offline\)/),
+        description: 'Grand piano (smplr) is the default. It downloads public-domain Steinway samples from smpldsnds.github.io only when you press Play. If loading fails or takes about 2.5 seconds, playback uses Built-in synth (offline).',
       });
 
       const blockEl = makeEl('div', '', '', 600);

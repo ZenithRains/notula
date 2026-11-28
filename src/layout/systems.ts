@@ -1,3 +1,4 @@
+import { clamp } from '../core/number.js';
 import { pushMapArray } from '../shared.js';
 import {
   cmp,
@@ -14,7 +15,7 @@ function safeSubDur(a: Rational, b: Rational): Rational {
   if (diff && diff.num > 0) return diff;
   const numDiff = toNumber(a) - toNumber(b);
   if (Number.isFinite(numDiff) && numDiff > 0) {
-    const num = Math.max(1, Math.min(4096, Math.round(numDiff * 1024)));
+    const num = clamp(Math.round(numDiff * 1024), 1, 4096);
     return rational(num, 1024);
   }
   return rational(1, 8);
@@ -117,6 +118,7 @@ import { layoutTuplets } from './tuplets.js';
 import {
   shiftItem,
   makeGlyphBox,
+  makeLine,
   type BBox,
   type ColumnLayout,
   type DebugColumnInfo,
@@ -236,27 +238,6 @@ function measureItemsExtent(
     if (item.role === 'slur') minX = Math.min(minX, b.minX);
   }
   return { totalWidth, minX, minY, maxY };
-}
-
-function makeSysLine(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  thickness: number,
-  role: LineShape['role'],
-  dashArray?: readonly [number, number]
-): LineShape {
-  return {
-    kind: 'line',
-    x1,
-    y1,
-    x2,
-    y2,
-    thickness,
-    role,
-    ...(dashArray ? { dashArray } : {}),
-  };
 }
 
 function maxGlyphMaxX(
@@ -388,7 +369,7 @@ function measureEndFromEvents(m: MeasureIR): Rational {
     } else {
       const approx = toNumber(ev.beatStart) + toNumber(ev.duration);
       if (Number.isFinite(approx) && approx > toNumber(maxEnd)) {
-        const clampedNum = Math.max(1, Math.min(4096, Math.round(approx * 256)));
+        const clampedNum = clamp(Math.round(approx * 256), 1, 4096);
         maxEnd = rational(clampedNum, 256);
       }
     }
@@ -2078,7 +2059,7 @@ function layoutSystemVoltas(
 
     for (const sl of slices) {
       const pushVolta = (x1: number, y1: number, x2: number, y2: number): number =>
-        out.push(makeSysLine(x1, y1, x2, y2, thickness, 'voltaBracket'));
+        out.push(makeLine(x1, y1, x2, y2, thickness, 'voltaBracket'));
       pushVolta(sl.startX, sharedRoofY, sl.endX, sharedRoofY);
 
       const pushHook = (hx: number): number =>
@@ -2236,7 +2217,7 @@ function layoutSystemOttavas(
       const dashStartX = labelMaxX + OTTAVA_CONSTANTS.labelToLineGap;
       if (endX - dashStartX >= OTTAVA_CONSTANTS.minDashSpan) {
         placedForSpan.push(
-          makeSysLine(dashStartX, lineY, endX, lineY, thickness, 'ottavaBracket', OTTAVA_CONSTANTS.dashArray)
+          makeLine(dashStartX, lineY, endX, lineY, thickness, 'ottavaBracket', OTTAVA_CONSTANTS.dashArray)
         );
         if (sysIdx === sysB) {
           const hookX = endX - thickness / 2;
@@ -2244,7 +2225,7 @@ function layoutSystemOttavas(
             ott.shift === 1
               ? lineY - OTTAVA_CONSTANTS.hookLength
               : lineY + OTTAVA_CONSTANTS.hookLength;
-          placedForSpan.push(makeSysLine(hookX, lineY, hookX, hookEndY, thickness, 'ottavaBracket'));
+          placedForSpan.push(makeLine(hookX, lineY, hookX, hookEndY, thickness, 'ottavaBracket'));
         }
       }
     }
@@ -2267,15 +2248,15 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
   const suppressFinalImplicitBarline = options.suppressFinalImplicitBarline ?? isCompact;
   const systemGap =
     options.systemGap !== undefined && Number.isFinite(options.systemGap) && options.systemGap > 0
-      ? Math.max(1.0, Math.min(20.0, options.systemGap))
+      ? clamp(options.systemGap, 1, 20)
       : SYSTEM_CONSTANTS.defaultSystemGap;
   const maxWidth =
     options.maxWidth !== undefined && Number.isFinite(options.maxWidth) && options.maxWidth > 0
-      ? Math.max(16, Math.min(600, options.maxWidth))
+      ? clamp(options.maxWidth, 16, 600)
       : undefined;
   const targetWidth =
     options.targetWidth !== undefined && Number.isFinite(options.targetWidth) && options.targetWidth > 0
-      ? Math.max(12, Math.min(600, options.targetWidth))
+      ? clamp(options.targetWidth, 12, 600)
       : undefined;
 
   const dMin = resolveScoreDMin(ir.minEventDuration);
@@ -2532,7 +2513,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       }
 
       const staffLines: LayoutItem[] = [-2, -1, 0, 1, 2].map((y) =>
-        makeSysLine(staffStartX, y, sys.staffRightX, y, staffThickness, 'staffLine')
+        makeLine(staffStartX, y, sys.staffRightX, y, staffThickness, 'staffLine')
       );
 
       // Per-staff barlines only when single staff or unjoined stacked staves
@@ -2859,7 +2840,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         const startAnchorX = resolveHpAnchor(hp.startEventId, ihp.startDynEventId, ihp.startShared, hp.placement, startLoc);
         const endAnchorX = resolveHpAnchor(hp.endEventId, ihp.endDynEventId, ihp.endShared, hp.placement, endLoc);
         const seamFrac = (seamIdx: number): number => {
-          const crescFrac = Math.max(0.35, Math.min(0.65, seamIdx / (sysB - sysA + 1)));
+          const crescFrac = clamp(seamIdx / (sysB - sysA + 1), 0.35, 0.65);
           return hp.kind === 'cresc' ? crescFrac : 1 - crescFrac;
         };
         const preInX = sys.preambleInkRightByStaff[sIdx]! + CROSS_SYSTEM_CONSTANTS.incomingEdgePad + hairpinCapR;
@@ -3023,7 +3004,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       const yTop = localStaffOffsets[0]! + 2.0 + staffThickness / 2;
       const yBot = localStaffOffsets[staffCount - 1]! - 2.0 - staffThickness / 2;
       const leftConnX = staffStartX + thinThickness / 2;
-      sysItemsLocal.push(makeSysLine(leftConnX, yBot, leftConnX, yTop, thinThickness, 'barline'));
+      sysItemsLocal.push(makeLine(leftConnX, yBot, leftConnX, yTop, thinThickness, 'barline'));
 
       if (ir.groupKind === 'grandStaff') {
         sysItemsLocal.push(
