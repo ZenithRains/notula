@@ -460,7 +460,7 @@ function buildOrnamentSlices(
     const stepSec = Math.min(0.085, Math.max(0.055, beatSec / 8));
     durs = [];
     let rem = dur;
-    while (rem > 1e-9) {
+    while (rem > 1e-9 && durs.length < 256) {
       if (rem <= stepSec + 1e-9) {
         if (durs.length >= 2 && rem < stepSec * 0.5) {
           durs[durs.length - 1]! += rem;
@@ -469,8 +469,10 @@ function buildOrnamentSlices(
         }
         break;
       }
+      const next = rem - stepSec;
+      if (next >= rem) return fallback;
       durs.push(stepSec);
-      rem -= stepSec;
+      rem = next;
     }
     midis = durs.map((_, i) => (i % 2 === 0 ? main : upper));
   } else if (kind === 'prall' || kind === 'mordent') {

@@ -566,6 +566,7 @@ let player = builtInPlayer;
 let grandPlayer: NotulaPlayer | undefined;
 let grandContext: AudioContext | undefined;
 let grandBackend: Promise<AudioVoiceBackend | undefined> | undefined;
+let grandLoad: AbortController | undefined;
 let grandLoadFailed = false;
 let playbackRequest = 0;
 let pendingPlayback = false;
@@ -587,6 +588,7 @@ function isPanorama(): boolean {
 
 function stopPlaybackUi(): void {
   playbackRequest++;
+  if (pendingPlayback) cancelGrandLoad();
   pendingPlayback = false;
   player.stop();
   activeHighlight?.clear();
@@ -979,6 +981,15 @@ standaloneToggle.addEventListener('change', () => {
 
 bpmInput.addEventListener('input', updateBpmUi);
 
+function cancelGrandLoad(): void {
+  const load = grandLoad;
+  if (!load) return;
+  grandLoad = undefined;
+  grandBackend = undefined;
+  soundStatus.textContent = '';
+  load.abort();
+}
+
 function markGrandLoadFailed(): void {
   grandBackend = undefined;
   grandLoadFailed = true;
@@ -986,7 +997,6 @@ function markGrandLoadFailed(): void {
 }
 
 async function prepareGrandPiano(): Promise<AudioVoiceBackend | undefined> {
-  if (!grandLoadFailed) soundStatus.textContent = 'Loading piano…';
   try {
     if (!grandContext) {
       const AudioCtx = window.AudioContext ??
@@ -1002,7 +1012,11 @@ async function prepareGrandPiano(): Promise<AudioVoiceBackend | undefined> {
     }
     if (grandLoadFailed) return undefined;
     if (grandContext) {
-      grandBackend ??= loadSampledPiano(grandContext, {
+      if (grandBackend) return grandBackend;
+      const load = grandLoad = new AbortController();
+      soundStatus.textContent = 'Loading piano…';
+      grandBackend = loadSampledPiano(grandContext, {
+        signal: load.signal,
         onRuntimeError() {
           const request = playbackRequest;
           // Let the scheduler finish dispatching before disposing it.
@@ -1013,12 +1027,22 @@ async function prepareGrandPiano(): Promise<AudioVoiceBackend | undefined> {
             if (replay) void playFromStart();
           });
         },
-      }).catch(() => undefined);
-      const backend = await grandBackend;
-      if (backend) {
-        if (soundSelect.value === 'smplr') soundStatus.textContent = '';
+      }).then(backend => {
+        if (load.signal.aborted) {
+          backend.dispose?.();
+          return undefined;
+        }
+        grandLoad = undefined;
+        soundStatus.textContent = '';
         return backend;
-      }
+      }).catch(() => {
+        if (!load.signal.aborted) {
+          grandLoad = undefined;
+          markGrandLoadFailed();
+        }
+        return undefined;
+      });
+      return grandBackend;
     }
   } catch {
     // Context creation can also fail on browsers with audio disabled.
@@ -1041,14 +1065,18 @@ async function playFromStart(): Promise<void> {
   const rawBpm = bpmInput.value.trim();
   const parsedBpm = rawBpm === '' ? undefined : Number(rawBpm);
   const bpm = parsedBpm !== undefined && Number.isFinite(parsedBpm) ? parsedBpm : undefined;
-  const timeline = player.play(lastCompiledRes.ir, {
-    backend,
-    bpm,
-    playbackRate: Number(speedSelect.value) || 1,
-    onActiveEvents,
-    onEnd: stopPlaybackUi,
-  });
-  if (player.isPlaying()) playbackTimeline = timeline;
+  try {
+    const timeline = player.play(lastCompiledRes.ir, {
+      backend,
+      bpm,
+      playbackRate: Number(speedSelect.value) || 1,
+      onActiveEvents,
+      onEnd: stopPlaybackUi,
+    });
+    if (player.isPlaying()) playbackTimeline = timeline;
+  } catch {
+    stopPlaybackUi();
+  }
 }
 
 playBtn.addEventListener('click', () => {
@@ -1062,6 +1090,7 @@ speedSelect.addEventListener('change', () => {
 
 soundSelect.addEventListener('change', () => {
   stopPlaybackUi();
+  cancelGrandLoad();
   if (soundSelect.value === 'smplr') {
     grandLoadFailed = false;
     void prepareGrandPiano();

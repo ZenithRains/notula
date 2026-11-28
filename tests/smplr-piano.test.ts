@@ -20,7 +20,8 @@ it('aborts an unresolved module import without constructing any audio nodes', as
   expect(loadModule).toHaveBeenCalledOnce();
 });
 
-it('aborts sample requests and immediately disposes a partially loaded instrument', async () => {
+it.each(['AbortError', 'TimeoutError'])('cleans up a partially loaded instrument on %s', async errorName => {
+  vi.useFakeTimers();
   const controller = new AbortController();
   const requests: AbortSignal[] = [];
   let firstRequest!: () => void;
@@ -56,15 +57,23 @@ it('aborts sample requests and immediately disposes a partially loaded instrumen
   });
   try {
     const loading = createSampledPianoBackend({ ctx: ctx as unknown as AudioContext, signal: controller.signal, loadModule });
-    const rejected = expect(loading).rejects.toMatchObject({ name: 'AbortError' });
+    const rejected = expect(loading).rejects.toMatchObject({ name: errorName });
     await requested;
     expect(requests.some(signal => !signal.aborted)).toBe(true);
-    controller.abort();
+    if (errorName === 'AbortError') {
+      controller.abort();
+    } else {
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(dispose).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+    }
     expect(requests.every(signal => signal.aborted)).toBe(true);
     expect(dispose).toHaveBeenCalledOnce();
     expect(disconnectOutput).toHaveBeenCalledOnce();
     await rejected;
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   }
 });

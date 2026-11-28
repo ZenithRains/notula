@@ -60,6 +60,7 @@
     "build": "vite build",
     "build:lib": "node -e \"require('node:fs').rmSync('dist-lib', { recursive: true, force: true })\" && tsc -p tsconfig.lib.json && vite build --config vite.lib.config.ts",
     "build:obsidian": "node scripts/build-obsidian.mjs",
+    "prepack": "npm run build:lib",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

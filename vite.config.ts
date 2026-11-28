@@ -1,4 +1,4 @@
-import { copyFileSync, realpathSync } from 'node:fs';
+import { copyFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { searchForWorkspaceRoot } from 'vite';
@@ -9,6 +9,7 @@ export default defineConfig(({ mode }) => ({
     name: 'playground-license-notices',
     apply: 'build',
     closeBundle() {
+      mkdirSync(resolve('dist'), { recursive: true });
       for (const filename of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
         copyFileSync(resolve(filename), resolve('dist', filename));
       }

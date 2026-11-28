@@ -527,16 +527,16 @@ export function parse(source: string): AstDocument {
       } else if (ALL_ORNAMENTS.has(name as OrnamentKind)) {
         if (isRestOrSpacer) pushHostError(`Ornament "${name}" invalid on ${hostKind}`, sp);
         else ornaments.push({ kind: name as OrnamentKind, placement, span: sp });
-      } else if (name in PEDAL_MAP) {
+      } else if (hasOwn(PEDAL_MAP, name)) {
         warnPlacement('PARSE_INVALID_PEDAL_PLACEMENT', sp);
         pedals.push({ kind: PEDAL_MAP[name]!, span: sp });
-      } else if (name in ARPEGGIO_MAP) {
+      } else if (hasOwn(ARPEGGIO_MAP, name)) {
         if (isRestOrSpacer) pushHostError(`Arpeggio invalid on ${hostKind}`, sp);
         else {
           arpeggios.push({ kind: ARPEGGIO_MAP[name]!, span: sp });
           warnPlacement('PARSE_INVALID_ARPEGGIO_PLACEMENT', sp);
         }
-      } else if (name in BREATH_MAP) {
+      } else if (hasOwn(BREATH_MAP, name)) {
         if (hostKind === 'spacer') warn('PARSE_INVALID_BREATH_PLACEMENT', 'Breath invalid on spacer', sp);
         else {
           breathMarks.push({ kind: BREATH_MAP[name]!, span: sp });
@@ -584,7 +584,7 @@ export function parse(source: string): AstDocument {
 
     while (true) {
       const t = peek();
-      if (t.type in TOKEN_HOST_LABELS) {
+      if (hasOwn(TOKEN_HOST_LABELS, t.type)) {
         const tok = next();
         endSpan = tok.span;
         if (isRestOrSpacer) {
@@ -661,7 +661,7 @@ export function parse(source: string): AstDocument {
             `\\${arg.name} cannot use "-" placement prefix`,
             mergeSpan(opTok.span, endSpan)
           );
-        } else if (arg.type === 'command' && (arg.name in BREATH_MAP || arg.name === 'tremolo' || arg.name === 'ch')) {
+        } else if (arg.type === 'command' && (hasOwn(BREATH_MAP, arg.name) || arg.name === 'tremolo' || arg.name === 'ch')) {
           runCmdPostfix(arg.name === 'ch' ? 'below' : 'auto', opTok.span);
         } else {
           err('PARSE_INVALID_POSTFIX', 'Invalid "-" postfix', opTok.span);
@@ -1235,8 +1235,8 @@ export function parse(source: string): AstDocument {
       }
 
       default: {
-        const argType = ORPHAN_ARG_TYPE[cmd.name];
         if (isPostfixCmd(cmd.name)) {
+          const argType = hasOwn(ORPHAN_ARG_TYPE, cmd.name) ? ORPHAN_ARG_TYPE[cmd.name] : undefined;
           const sp = argType && peek().type === argType ? mergeSpan(cmd.span, next().span) : cmd.span;
           err('PARSE_ORPHAN_POSTFIX', `Orphan \\${cmd.name}`, sp);
         } else {

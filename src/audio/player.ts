@@ -280,8 +280,10 @@ export class NotulaPlayer {
 
         this.pollTimer = globalThis.setInterval(() => {
           if (!this.playing || this.sessionId !== mySession) return;
-          if (ctx.state !== 'running') return;
-          tick();
+          if (ctx.state === 'closed') {
+            this.stopInternal(true);
+            if (this.sessionId === mySession + 1) options.onEnd?.();
+          } else if (ctx.state === 'running') tick();
         }, 40);
 
         tick();

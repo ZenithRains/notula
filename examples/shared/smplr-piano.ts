@@ -25,15 +25,19 @@ export async function createSampledPianoBackend({
   let rejectCancellation!: (error: DOMException) => void;
   const cancelled = new Promise<never>((_, reject) => { rejectCancellation = reject; });
   let disposePartial: (() => void) | undefined;
-  const abortLoad = () => {
-    rejectCancellation(abortError());
+  const cancelLoad = (error: DOMException) => {
+    rejectCancellation(error);
     requests.abort();
     try {
       disposePartial?.();
     } catch {
-      // Preserve AbortError if the instrument also fails during cleanup.
+      // Preserve the cancellation error if the instrument also fails during cleanup.
     }
   };
+  const abortLoad = () => cancelLoad(abortError());
+  const timeout = setTimeout(() => {
+    cancelLoad(new DOMException('Piano sample loading timed out', 'TimeoutError'));
+  }, 12_000);
   signal?.addEventListener('abort', abortLoad, { once: true });
 
   try {
@@ -149,6 +153,7 @@ export async function createSampledPianoBackend({
       dispose,
     };
   } finally {
+    clearTimeout(timeout);
     signal?.removeEventListener('abort', abortLoad);
   }
 }

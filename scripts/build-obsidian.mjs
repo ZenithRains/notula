@@ -17,6 +17,7 @@ if (!smplrLicense) throw new Error('Missing smplr MIT license in THIRD_PARTY_NOT
 
 await build({
   root: ROOT_DIR,
+  configFile: false,
   logLevel: 'warn',
   build: {
     outDir: OUT_DIR,

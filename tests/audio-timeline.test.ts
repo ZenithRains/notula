@@ -1861,6 +1861,22 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
     expect(lastRem.startSec + lastRem.durationSec).toBeCloseTo(60 / 132, 9);
   });
 
+  it('bounds trill expansion on a long nested tuplet and preserves the note end', () => {
+    const score = String.raw`\cadenzaOn \tuplet 2/64 { \tuplet 2/1024 { c'1\trill } }`;
+    const timeline = buildPlaybackTimeline(analyze(parse(score)), { bpm: 120 });
+    expect(timeline.events).toHaveLength(256);
+    const last = timeline.events.at(-1)!;
+    expect(last.startSec + last.durationSec).toBeCloseTo(32_768, 6);
+  });
+
+  it('plays the principal note when a trill step is below float64 precision', () => {
+    const score = '\\cadenzaOn ' + '\\tuplet 2/1024 { '.repeat(5)
+      + String.raw`\tuplet 2/32 { c'1\trill }` + ' }'.repeat(5);
+    const timeline = buildPlaybackTimeline(analyze(parse(score)), { bpm: 120 });
+    expect(timeline.events).toHaveLength(1);
+    expect(timeline.events[0]).toMatchObject({ midi: 60, startSec: 0, durationSec: 2 ** 50 });
+  });
+
   it('OTT-01: preserves sounding-pitch playback invariance across 8va, 8vb, trills, ties, and Grand Staff', () => {
     // 1. \ottava 1 c'''4 plays sounding C6 (MIDI 84), identical to un-ottava'd c'''4
     const plainHigh = buildPlaybackTimeline(analyze(parse("\\clef treble \\time 4/4 c'''4 r2. |.")), {

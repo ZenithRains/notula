@@ -19,19 +19,45 @@ function audioNode() {
   return { connect: vi.fn(), disconnect: vi.fn() };
 }
 
-it.each([
-  { scenario: 'all samples fail to decode', allowOneSample: false, score: "c'4 |." },
-  { scenario: 'an immediate note has no decoded sample', allowOneSample: true, score: "c'4 |." },
-  { scenario: 'a queued note has no decoded sample', allowOneSample: true, score: "r4 c'4 |." },
-])('plays the built-in synth when $scenario', async ({ allowOneSample, score }) => {
+function mountPlayground() {
   const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../index.html'), 'utf8');
   const page = new DOMParser().parseFromString(html.replace(/<link\b[^>]*>/g, ''), 'text/html');
   document.body.replaceChildren(...Array.from(page.body.children));
-  const play = document.querySelector<HTMLButtonElement>('#playBtn')!;
-  const sound = document.querySelector<HTMLSelectElement>('#soundSelect')!;
-  const status = document.querySelector('#soundStatus')!;
-  const dsl = document.querySelector<HTMLTextAreaElement>('#dslInput')!;
-  const speed = document.querySelector<HTMLSelectElement>('#speedSelect')!;
+  return {
+    play: document.querySelector<HTMLButtonElement>('#playBtn')!,
+    sound: document.querySelector<HTMLSelectElement>('#soundSelect')!,
+    status: document.querySelector('#soundStatus')!,
+    dsl: document.querySelector<HTMLTextAreaElement>('#dslInput')!,
+    speed: document.querySelector<HTMLSelectElement>('#speedSelect')!,
+  };
+}
+
+it('resets the Play button when AudioContext construction throws', async () => {
+  const { play } = mountPlayground();
+  vi.resetModules();
+  vi.stubGlobal('AudioContext', class {
+    constructor() { throw new Error('Audio disabled'); }
+  });
+  try {
+    await import('../playground/main.js');
+    play.click();
+    expect(play.textContent).toBe('▶ Play');
+    expect(play.classList.contains('playing')).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+  }
+});
+
+it.each([
+  { scenario: 'falls back when all samples fail to decode', allowOneSample: false, score: "c'4 |." },
+  { scenario: 'falls back when an immediate note has no decoded sample', allowOneSample: true, score: "c'4 |." },
+  { scenario: 'falls back when a queued note has no decoded sample', allowOneSample: true, score: "r4 c'4 |." },
+  { scenario: 'falls back when sample loading times out', stall: 'timeout' },
+  { scenario: 'cancels sample loading when Stop is clicked', stall: 'stop' },
+  { scenario: 'cancels sample preloading when built-in is selected', stall: 'switch' },
+])('$scenario', async ({ allowOneSample, score = "c'4 |.", stall }) => {
+  const { play, sound, status, dsl, speed } = mountPlayground();
   const createOscillator = vi.fn(() => ({
     ...audioNode(), frequency: audioParam(), start: vi.fn(), stop: vi.fn(),
   }));
@@ -60,12 +86,16 @@ it.each([
   vi.resetModules();
   vi.useFakeTimers();
   vi.stubGlobal('AudioContext', TestContext);
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
-    ok: true,
-    status: 200,
-    // Keep one valid bass sample that cannot serve the C in the score.
-    arrayBuffer: async () => Uint8Array.of(Number(allowOneSample && url.includes('PP%20B-1.'))).buffer,
-  })));
+  const fetchSample = vi.fn(async (url: string, _options: { signal: AbortSignal }) => {
+    if (stall) return new Promise<never>(() => {});
+    return {
+      ok: true,
+      status: 200,
+      // Keep one valid bass sample that cannot serve the C in the score.
+      arrayBuffer: async () => Uint8Array.of(Number(allowOneSample && url.includes('PP%20B-1.'))).buffer,
+    };
+  });
+  vi.stubGlobal('fetch', fetchSample);
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try {
     await import('../playground/main.js');
@@ -78,10 +108,29 @@ it.each([
     sound.dispatchEvent(new Event('change'));
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
-    expect(context!.decodeAudioData).toHaveBeenCalled();
-    expect(status.textContent).toBe(allowOneSample ? '' : 'Offline fallback');
-    play.click();
-    await vi.advanceTimersByTimeAsync(0);
+    if (stall) {
+      expect(status.textContent).toBe('Loading piano…');
+      expect(fetchSample).toHaveBeenCalled();
+      if (stall !== 'switch') play.click();
+      if (stall === 'stop') play.click();
+      if (stall === 'switch') {
+        sound.value = 'builtin';
+        sound.dispatchEvent(new Event('change'));
+      }
+      await vi.advanceTimersByTimeAsync(stall === 'timeout' ? 12_000 : 0);
+      expect(fetchSample.mock.calls.every(([, { signal }]) => signal.aborted)).toBe(true);
+      if (stall !== 'timeout') {
+        expect(play.textContent).toBe('▶ Play');
+        expect(status.textContent).toBe('');
+        expect(createOscillator).not.toHaveBeenCalled();
+        return;
+      }
+    } else {
+      expect(context!.decodeAudioData).toHaveBeenCalled();
+      expect(status.textContent).toBe(allowOneSample ? '' : 'Offline fallback');
+      play.click();
+      await vi.advanceTimersByTimeAsync(0);
+    }
     if (score.startsWith('r')) {
       expect(createOscillator).not.toHaveBeenCalled();
       expect(play.classList.contains('playing')).toBe(true);

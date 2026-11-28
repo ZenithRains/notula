@@ -122,9 +122,13 @@ function validView(value: unknown): ScoreView | undefined {
 }
 
 export function parseNotulaBlockHeader(source: string): NotulaBlockHeader {
-  const firstLine = source.trimStart().split(/\r\n?|\n/, 1)[0]!.trim();
-  const directives = /^%\s*notula\s*:\s*(.+)$/i.exec(firstLine)?.[1];
+  const head = source.slice(0, 1024).trimStart();
+  const lineEnd = head.search(/[\r\n]/);
   const header: NotulaBlockHeader = {};
+  // Ignore a header whose first line is cut off by the scan limit.
+  if (lineEnd < 0 && source.length > 1024 && !/[\r\n]/.test(source.charAt(1024))) return header;
+  const firstLine = lineEnd < 0 ? head : head.slice(0, lineEnd);
+  const directives = /^%\s*notula\s*:\s*([^\r\n]+)/i.exec(firstLine)?.[1];
   if (!directives) return header;
   for (const token of directives.toLowerCase().split(/\s+/)) {
     const pair = /^([a-z]+)=(.+)$/.exec(token);
