@@ -181,4 +181,128 @@ describe('Tuplets, Cadenza, Grace Notes, Repeat Barlines, Relative, and !/? (spe
       }
     }
   });
+
+  it('clears stems, noteheads, and hook tips on unbeamed tuplets across contours and two-voice directions (0.001 sp)', () => {
+    const assertUnbeamedTupletsClean = (source: string, expectedTupletCount: number, expectedDir: 1 | -1) => {
+      const ir = analyze(parse(source));
+      expect(ir.diagnostics).toHaveLength(0);
+      const tree = layoutScore(ir, { metrics: BRAVURA_METRICS });
+
+      const digits = tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'tupletDigit'
+      );
+      const brackets = tree.items.filter(
+        (i): i is LineShape => i.kind === 'line' && i.role === 'tupletBracket'
+      );
+      const heads = tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'notehead'
+      );
+      const stems = tree.items.filter(
+        (i): i is LineShape => i.kind === 'line' && i.role === 'stem'
+      );
+      const ledgers = tree.items.filter(
+        (i): i is LineShape => i.kind === 'line' && i.role === 'ledgerLine'
+      );
+      const rests = tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'rest'
+      );
+
+      expect(digits).toHaveLength(expectedTupletCount);
+      expect(brackets).toHaveLength(expectedTupletCount * 4);
+
+      const obstacles = [
+        ...heads.map((h) => h.bbox),
+        ...rests.map((r) => r.bbox),
+        ...stems.map((s) => ({
+          minX: Math.min(s.x1, s.x2) - s.thickness / 2,
+          maxX: Math.max(s.x1, s.x2) + s.thickness / 2,
+          minY: Math.min(s.y1, s.y2) - s.thickness / 2,
+          maxY: Math.max(s.y1, s.y2) + s.thickness / 2,
+        })),
+        ...ledgers.map((l) => ({
+          minX: Math.min(l.x1, l.x2) - l.thickness / 2,
+          maxX: Math.max(l.x1, l.x2) + l.thickness / 2,
+          minY: Math.min(l.y1, l.y2) - l.thickness / 2,
+          maxY: Math.max(l.y1, l.y2) + l.thickness / 2,
+        })),
+      ];
+
+      for (let t = 0; t < expectedTupletCount; t++) {
+        const digit = digits[t]!;
+        const groupLines = brackets.slice(t * 4, (t + 1) * 4);
+        const leftHook = groupLines[0]!;
+        const rightHook = groupLines[3]!;
+        expect(Math.abs(leftHook.x1 - leftHook.x2)).toBeLessThan(0.001);
+        expect(Math.abs(rightHook.x1 - rightHook.x2)).toBeLessThan(0.001);
+
+        // 1. Numeral bbox clears every horizontally overlapping head/stem/ledger/rest (> 0.25 sp),
+        //    including near stems inside the numeral cutout window without floating absurdly far (< 4.5 sp).
+        const overlappingMid = obstacles.filter(
+          (o) => o.maxX >= digit.bbox.minX - 0.3 && o.minX <= digit.bbox.maxX + 0.3
+        );
+        expect(overlappingMid.length).toBeGreaterThan(0);
+        if (expectedDir === 1) {
+          const maxMemberY = Math.max(...overlappingMid.map((o) => o.maxY));
+          expect(Number((digit.bbox.minY - maxMemberY).toFixed(3))).toBeGreaterThan(0.25);
+          expect(Number((digit.bbox.minY - maxMemberY).toFixed(3))).toBeLessThan(4.5);
+        } else {
+          const minMemberY = Math.min(...overlappingMid.map((o) => o.minY));
+          expect(Number((minMemberY - digit.bbox.maxY).toFixed(3))).toBeGreaterThan(0.25);
+          expect(Number((minMemberY - digit.bbox.maxY).toFixed(3))).toBeLessThan(4.5);
+        }
+
+        // 2. Both left and right hook tips clear stems & heads at bracket ends (>= 0.35 sp)
+        for (const hook of [leftHook, rightHook]) {
+          const nearHook = obstacles.filter(
+            (o) =>
+              o.maxX >= hook.x1 - hook.thickness / 2 - 0.3 &&
+              o.minX <= hook.x1 + hook.thickness / 2 + 0.3
+          );
+          expect(nearHook.length).toBeGreaterThan(0);
+          if (expectedDir === 1) {
+            const hookTipY = Math.min(hook.y1, hook.y2) - hook.thickness / 2;
+            const relevant = nearHook.filter((o) => o.minY < Math.max(hook.y1, hook.y2));
+            const maxEndY = Math.max(...relevant.map((o) => o.maxY));
+            expect(Number((hookTipY - maxEndY).toFixed(3))).toBeGreaterThanOrEqual(0.35);
+          } else {
+            const hookTipY = Math.max(hook.y1, hook.y2) + hook.thickness / 2;
+            const relevant = nearHook.filter((o) => o.maxY > Math.min(hook.y1, hook.y2));
+            const minEndY = Math.min(...relevant.map((o) => o.minY));
+            expect(Number((minEndY - hookTipY).toFixed(3))).toBeGreaterThanOrEqual(0.35);
+          }
+        }
+      }
+    };
+
+    // Exact GPT repro: Labyrinth of Shadows m. 10 (ascending + descending two-voice triplets)
+    assertUnbeamedTupletsClean(
+      "\\clef treble \\key d \\minor \\time 4/4 << { \\tuplet 3/2 { <f'' a''>4\\ff <a'' c'''>4 <c''' f'''>4 } \\tuplet 3/2 { <bes'' e'''>4 <a'' d'''>4 <g'' cis'''>4 } | } \\\\ { c''8[ f'' e'' d''] cis''8[ d'' e'' g''] | } >>",
+      2,
+      1
+    );
+
+    // Downward two-voice quarter-note triplets (hooks on first stem left side)
+    assertUnbeamedTupletsClean(
+      "\\clef treble \\key d \\minor \\time 4/4 << { a''8[ g'' f'' e''] d''8[ e'' f'' a''] | } \\\\ { \\tuplet 3/2 { <f' a'>4 <d' g'>4 <c' e'>4 } \\tuplet 3/2 { <b d'>4 <c' e'>4 <d' g'>4 } | } >>",
+      2,
+      -1
+    );
+
+    // Arch-contour triplets (middle note spikes well above/below outer notes, testing numeral & hook clearance)
+    assertUnbeamedTupletsClean("\\clef treble \\time 4/4 \\tuplet 3/2 { c'4 c'''4 c'4 } r2", 1, 1);
+    assertUnbeamedTupletsClean("\\clef treble \\time 4/4 \\tuplet 3/2 { f''4 b'4 f''4 } r2", 1, -1);
+
+    // Mixed rest + chord/note unbeamed triplets (all-downward and upward mixed-stem)
+    assertUnbeamedTupletsClean("\\clef treble \\time 4/4 \\tuplet 3/2 { r4 <c'' e''>4 d''4 } \\tuplet 3/2 { c''4 r4 e''4 } |", 2, -1);
+    assertUnbeamedTupletsClean("\\clef treble \\time 4/4 \\tuplet 3/2 { r4 <f' a'>4 g'4 } \\tuplet 3/2 { e'4 r4 <c'' e''>4 } |", 2, 1);
+
+    // Standard beamed triplet preserves exactBeamMatch (no bracket emitted)
+    const beamed = layoutScore(analyze(parse("\\clef treble \\time 4/4 \\tuplet 3/2 { c''8 d'' e'' } r4 r2")), {
+      metrics: BRAVURA_METRICS,
+    });
+    expect(beamed.items.some((i) => i.kind === 'line' && i.role === 'tupletBracket')).toBe(false);
+    const beamPoly = beamed.items.find((i) => i.kind === 'polygon' && i.role === 'beam');
+    const beamedDigit = beamed.items.find((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'tupletDigit');
+    expect(beamPoly && beamedDigit).toBeTruthy();
+  });
 });
