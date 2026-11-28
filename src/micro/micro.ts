@@ -13,8 +13,8 @@ import {
 import { DYNAMIC_GLYPH_MAP, ORNAMENT_GLYPH_MAP } from '../layout/articulations.js';
 import { CLEF_SPECS } from '../layout/staff.js';
 import {
+  shiftItem,
   makeGlyphBox,
-  shiftItemX,
   type GlyphBox,
   type LayoutItem,
   type LayoutTree,
@@ -239,7 +239,7 @@ function compileMicroCore(
       }
 
       const pushShiftedBuilt = (built: { readonly items: readonly LayoutItem[]; readonly width: number }): void => {
-        for (const it of built.items) pushItem(shiftItemX(it, cursorX));
+        for (const it of built.items) pushItem(shiftItem(it, 'x', cursorX));
         cursorX += built.width;
       };
 
@@ -371,7 +371,7 @@ function compileMicroCore(
         textRole: 'microText',
         boldRoot: false,
       });
-      for (const it of built.items) pushItem(shiftItemX(it, cursorX));
+      for (const it of built.items) pushItem(shiftItem(it, 'x', cursorX));
       cursorX += built.width;
       continue;
     }

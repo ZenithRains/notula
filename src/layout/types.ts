@@ -314,154 +314,36 @@ export function makeGlyphBox(
   };
 }
 
+export function shiftItem<T extends LayoutItem>(item: T, axis: 'x' | 'y', delta: number): T {
+  const move = (point: Point): Point => ({ ...point, [axis]: point[axis] + delta });
+  const moveCurve = ([a, b, c, d]: readonly [Point, Point, Point, Point]) =>
+    [move(a), move(b), move(c), move(d)] as const;
+  const moveBox = (bbox: BBox): BBox => axis === 'x'
+    ? { ...bbox, minX: bbox.minX + delta, maxX: bbox.maxX + delta }
+    : { ...bbox, minY: bbox.minY + delta, maxY: bbox.maxY + delta };
+  switch (item.kind) {
+    case 'glyph':
+    case 'text':
+      return { ...item, [axis]: item[axis] + delta, bbox: moveBox(item.bbox) };
+    case 'line':
+      return axis === 'x'
+        ? { ...item, x1: item.x1 + delta, x2: item.x2 + delta }
+        : { ...item, y1: item.y1 + delta, y2: item.y2 + delta };
+    case 'polygon':
+      return { ...item, points: item.points.map(move) };
+    case 'brace':
+      return { ...item, topOuter: moveCurve(item.topOuter), topInner: moveCurve(item.topInner),
+        botOuter: moveCurve(item.botOuter), botInner: moveCurve(item.botInner), bbox: moveBox(item.bbox) };
+    default:
+      return { ...item, outer: moveCurve(item.outer), inner: moveCurve(item.inner) };
+  }
+}
+
+// Keep the public axis-specific entry points for existing callers.
 export function shiftItemX<T extends LayoutItem>(item: T, dx: number): T {
-  if (item.kind === 'glyph') {
-    return {
-      ...item,
-      x: item.x + dx,
-      bbox: {
-        minX: item.bbox.minX + dx,
-        minY: item.bbox.minY,
-        maxX: item.bbox.maxX + dx,
-        maxY: item.bbox.maxY,
-      },
-    };
-  }
-  if (item.kind === 'text') {
-    return {
-      ...item,
-      x: item.x + dx,
-      bbox: {
-        minX: item.bbox.minX + dx,
-        minY: item.bbox.minY,
-        maxX: item.bbox.maxX + dx,
-        maxY: item.bbox.maxY,
-      },
-    };
-  }
-  if (item.kind === 'line') {
-    return {
-      ...item,
-      x1: item.x1 + dx,
-      x2: item.x2 + dx,
-    };
-  }
-  if (item.kind === 'polygon') {
-    return {
-      ...item,
-      points: item.points.map((pt) => ({ x: pt.x + dx, y: pt.y })),
-    };
-  }
-  if (item.kind === 'brace') {
-    const shift4 = (pts: readonly [Point, Point, Point, Point]): readonly [Point, Point, Point, Point] => [
-      { x: pts[0].x + dx, y: pts[0].y },
-      { x: pts[1].x + dx, y: pts[1].y },
-      { x: pts[2].x + dx, y: pts[2].y },
-      { x: pts[3].x + dx, y: pts[3].y },
-    ];
-    return {
-      ...item,
-      topOuter: shift4(item.topOuter),
-      topInner: shift4(item.topInner),
-      botOuter: shift4(item.botOuter),
-      botInner: shift4(item.botInner),
-      bbox: {
-        minX: item.bbox.minX + dx,
-        minY: item.bbox.minY,
-        maxX: item.bbox.maxX + dx,
-        maxY: item.bbox.maxY,
-      },
-    };
-  }
-  return {
-    ...item,
-    outer: [
-      { x: item.outer[0].x + dx, y: item.outer[0].y },
-      { x: item.outer[1].x + dx, y: item.outer[1].y },
-      { x: item.outer[2].x + dx, y: item.outer[2].y },
-      { x: item.outer[3].x + dx, y: item.outer[3].y },
-    ],
-    inner: [
-      { x: item.inner[0].x + dx, y: item.inner[0].y },
-      { x: item.inner[1].x + dx, y: item.inner[1].y },
-      { x: item.inner[2].x + dx, y: item.inner[2].y },
-      { x: item.inner[3].x + dx, y: item.inner[3].y },
-    ],
-  };
+  return shiftItem(item, 'x', dx);
 }
 
 export function shiftItemY<T extends LayoutItem>(item: T, dy: number): T {
-  if (item.kind === 'glyph') {
-    return {
-      ...item,
-      y: item.y + dy,
-      bbox: {
-        minX: item.bbox.minX,
-        minY: item.bbox.minY + dy,
-        maxX: item.bbox.maxX,
-        maxY: item.bbox.maxY + dy,
-      },
-    };
-  }
-  if (item.kind === 'text') {
-    return {
-      ...item,
-      y: item.y + dy,
-      bbox: {
-        minX: item.bbox.minX,
-        minY: item.bbox.minY + dy,
-        maxX: item.bbox.maxX,
-        maxY: item.bbox.maxY + dy,
-      },
-    };
-  }
-  if (item.kind === 'line') {
-    return {
-      ...item,
-      y1: item.y1 + dy,
-      y2: item.y2 + dy,
-    };
-  }
-  if (item.kind === 'polygon') {
-    return {
-      ...item,
-      points: item.points.map((pt) => ({ x: pt.x, y: pt.y + dy })),
-    };
-  }
-  if (item.kind === 'brace') {
-    const shift4 = (pts: readonly [Point, Point, Point, Point]): readonly [Point, Point, Point, Point] => [
-      { x: pts[0].x, y: pts[0].y + dy },
-      { x: pts[1].x, y: pts[1].y + dy },
-      { x: pts[2].x, y: pts[2].y + dy },
-      { x: pts[3].x, y: pts[3].y + dy },
-    ];
-    return {
-      ...item,
-      topOuter: shift4(item.topOuter),
-      topInner: shift4(item.topInner),
-      botOuter: shift4(item.botOuter),
-      botInner: shift4(item.botInner),
-      bbox: {
-        minX: item.bbox.minX,
-        minY: item.bbox.minY + dy,
-        maxX: item.bbox.maxX,
-        maxY: item.bbox.maxY + dy,
-      },
-    };
-  }
-  return {
-    ...item,
-    outer: [
-      { x: item.outer[0].x, y: item.outer[0].y + dy },
-      { x: item.outer[1].x, y: item.outer[1].y + dy },
-      { x: item.outer[2].x, y: item.outer[2].y + dy },
-      { x: item.outer[3].x, y: item.outer[3].y + dy },
-    ],
-    inner: [
-      { x: item.inner[0].x, y: item.inner[0].y + dy },
-      { x: item.inner[1].x, y: item.inner[1].y + dy },
-      { x: item.inner[2].x, y: item.inner[2].y + dy },
-      { x: item.inner[3].x, y: item.inner[3].y + dy },
-    ],
-  };
+  return shiftItem(item, 'y', dy);
 }

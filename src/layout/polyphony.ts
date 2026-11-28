@@ -5,8 +5,7 @@ import { getItemBBox } from './annotations.js';
 import { GRACE_CONSTANTS } from './grace.js';
 import { ARPEGGIO_CONSTANTS, BREATH_CONSTANTS, PAREN_CONSTANTS } from './stems-chords.js';
 import {
-  shiftItemX,
-  shiftItemY,
+  shiftItem,
   type BBox,
   type BraceShape,
   type ColumnLayout,
@@ -24,9 +23,9 @@ function headShapeCategory(den: BaseDurationDen): 'whole' | 'half' | 'black' {
 }
 
 const mapShiftX = <T extends LayoutItem>(arr: readonly T[], dx: number): T[] =>
-  arr.map((it) => shiftItemX(it, dx));
+  arr.map((it) => shiftItem(it, 'x', dx));
 const optShiftX = <T extends LayoutItem>(it: T | null, dx: number): T | null =>
-  it ? shiftItemX(it, dx) : null;
+  it ? shiftItem(it, 'x', dx) : null;
 
 export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
   if (Math.abs(dx) < 1e-9) return col;
@@ -35,12 +34,12 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
     heads: col.heads.map((h) => ({
       ...h,
       dx: h.dx + dx,
-      glyph: shiftItemX(h.glyph, dx),
+      glyph: shiftItem(h.glyph, 'x', dx),
       ...(h.parentheses
         ? {
             parentheses: [
-              shiftItemX(h.parentheses[0], dx),
-              shiftItemX(h.parentheses[1], dx),
+              shiftItem(h.parentheses[0], 'x', dx),
+              shiftItem(h.parentheses[1], 'x', dx),
             ] as const,
           }
         : {}),
@@ -363,7 +362,7 @@ function resolveCrossVoiceDots(
         takenSteps.add(targetStep);
         resolvedStepFor.set(origStep, targetStep);
       }
-      newV2Dots.push(targetStep === origStep ? dot : shiftItemY(dot, targetStep * 0.5 - dot.y));
+      newV2Dots.push(targetStep === origStep ? dot : shiftItem(dot, 'y', targetStep * 0.5 - dot.y));
     }
     v2Dots = newV2Dots;
   }
@@ -405,7 +404,7 @@ function resolveCrossVoiceBreathMarks(
         : BREATH_CONSTANTS.commaGap;
     let bg = col.breathGlyph;
     if (Number.isFinite(maxRight) && bg.bbox.minX < maxRight + gap - 1e-6) {
-      bg = shiftItemX(bg, maxRight + gap - bg.bbox.minX);
+      bg = shiftItem(bg, 'x', maxRight + gap - bg.bbox.minX);
     }
     return recomputeColumnExtents({ ...col, breathGlyph: bg });
   };
@@ -451,7 +450,7 @@ function resolveRestCollision(
     const oppBoxes = collectBoxes(opp);
     let r = col.restGlyph;
     for (let iter = 0; iter < 5 && oppBoxes.some((ob) => boxesOverlap2D(r.bbox, ob, 0.15, 0.3)); iter++) {
-      r = shiftItemY(r, dir);
+      r = shiftItem(r, 'y', dir);
     }
     const rLedgers =
       col.event.baseDen <= 2 && dir * r.y >= 3.0 ? [buildRestLedgerLine(r, metrics)] : [];
@@ -459,7 +458,7 @@ function resolveRestCollision(
     return recomputeColumnExtents({
       ...col,
       restGlyph: r,
-      dots: col.dots.map((d) => shiftItemY(d, dy)),
+      dots: col.dots.map((d) => shiftItem(d, 'y', dy)),
       ledgerLines: rLedgers,
     });
   };
@@ -729,5 +728,51 @@ export function buildGrandStaffBrace(xRight: number, yTop: number, yBot: number)
       minY: yBot,
       maxY: yTop,
     },
+  };
+}
+
+export function resolveVisualStaffCollisions(cols: readonly ColumnLayout[], metrics: SmuflMetrics): ColumnLayout[] {
+  const placed = [...cols];
+  let up = cols.findIndex((col) => col.stemDir === 'up');
+  let down = cols.findIndex((col) => col.stemDir === 'down');
+  if ((up < 0 || down < 0) && cols.length > 1 && cols.slice(0, 2).some((col) => col.restGlyph)) {
+    up = 0;
+    down = 1;
+  }
+  let right = -Infinity;
+  if (up >= 0 && down >= 0) {
+    const pair = resolveVoicePairCollision(cols[up]!, cols[down]!, metrics);
+    placed[up] = pair.v1;
+    placed[down] = pair.v2;
+    right = Math.max(pair.v1.rightExtent, pair.v2.rightExtent);
+  }
+  for (let i = 0; i < placed.length; i++) {
+    if (up >= 0 && down >= 0 && (i === up || i === down)) continue;
+    const col = placed[i]!;
+    const dx = Math.max(0, right + 0.25 - col.leftExtent);
+    placed[i] = shiftColumnLocalX(col, dx);
+    right = placed[i]!.rightExtent;
+  }
+  return placed;
+}
+
+/** Express link geometry in another staff's coordinate frame. */
+export function shiftColumnForLink(col: ColumnLayout, dy: number): ColumnLayout {
+  const move = <T extends LayoutItem>(item: T) => shiftItem(item, 'y', dy);
+  return {
+    ...col,
+    heads: col.heads.map((h) => ({
+      ...h, y: h.y + dy, glyph: move(h.glyph),
+      ...(h.parentheses ? { parentheses: [move(h.parentheses[0]), move(h.parentheses[1])] as const } : {}),
+    })),
+    accidentals: col.accidentals.map(move),
+    dots: col.dots.map(move),
+    ledgerLines: col.ledgerLines.map(move),
+    restGlyph: col.restGlyph && move(col.restGlyph),
+    breathGlyph: col.breathGlyph && move(col.breathGlyph),
+    tremoloGlyph: col.tremoloGlyph && move(col.tremoloGlyph),
+    graceItems: col.graceItems.map(move),
+    unBeamedStem: col.unBeamedStem && move(col.unBeamedStem),
+    unBeamedFlag: col.unBeamedFlag && move(col.unBeamedFlag),
   };
 }

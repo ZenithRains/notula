@@ -3,9 +3,8 @@ import type { AnalysisBracketIR, ScaleDegreeIR, TempoMarkIR } from '../ir/types.
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { cubicPoint } from './ties-slurs.js';
 import {
+  shiftItem,
   makeGlyphBox,
-  shiftItemX,
-  shiftItemY,
   type BBox,
   type BelowLabelSpec,
   type BezierCurveShape,
@@ -252,8 +251,8 @@ function pushShiftedItems(
   acc?: MutBBox
 ): void {
   for (const it of src) {
-    let moved = dx !== 0 ? shiftItemX(it, dx) : it;
-    if (dy !== 0) moved = shiftItemY(moved, dy);
+    let moved = dx !== 0 ? shiftItem(it, 'x', dx) : it;
+    if (dy !== 0) moved = shiftItem(moved, 'y', dy);
     dest.push(moved);
     if (acc) {
       mergeBBox(acc, getItemBBox(moved));
@@ -474,7 +473,7 @@ export function buildScaleDegreeLocalItems(
   const rawBox = itemsUnionBBox(rawItems);
 
   const shiftX = rawBox.minX !== 0 ? -rawBox.minX : 0;
-  const items = shiftX !== 0 ? rawItems.map((it) => shiftItemX(it, shiftX)) : rawItems;
+  const items = shiftX !== 0 ? rawItems.map((it) => shiftItem(it, 'x', shiftX)) : rawItems;
 
   return {
     items,
@@ -641,7 +640,7 @@ export function buildChordSymbolLocalSpec(
     color,
     highlightTag,
   });
-  const items = headCenterRelX !== 0 ? built.items.map((it) => shiftItemX(it, headCenterRelX)) : built.items;
+  const items = headCenterRelX !== 0 ? built.items.map((it) => shiftItem(it, 'x', headCenterRelX)) : built.items;
   return {
     items,
     minX: built.minX + headCenterRelX,
@@ -838,12 +837,21 @@ export function layoutTextAnnotations(
   colFingeringBounds: ReadonlyMap<string, { minY: number; maxY: number }>,
   palette: Readonly<Record<string, string>> | undefined,
   metrics: SmuflMetrics,
-  minXBound = 0
+  minXBound = 0,
+  gapItems: readonly (LineShape | PolygonShape)[] = []
 ): { belowItems: LayoutItem[]; aboveItems: LayoutItem[] } {
   const belowItems: LayoutItem[] = [];
   const aboveItems: LayoutItem[] = [];
 
   const allBoxes = collectNonStaffBoxes(existingItems);
+  const gapBoxes = gapItems.map((item) => {
+    if (item.kind !== 'line') return getItemBBox(item);
+    const half = item.thickness / 2;
+    return {
+      minX: item.x1 - half, maxX: item.x1 + half,
+      minY: Math.min(item.y1, item.y2), maxY: Math.max(item.y1, item.y2),
+    };
+  });
 
   // Unified system-wide harmonic baseline (PED-04)
   let globalLowestInkY = -2.2;
@@ -865,7 +873,8 @@ export function layoutTextAnnotations(
     const clampDx = absMinX < minXBound ? minXBound - absMinX : 0;
     const xMin = col.belowLabelLocal.minX + x + clampDx;
     const xMax = col.belowLabelLocal.maxX + x + clampDx;
-    let rowY = yBelow;
+    const gapFloor = overlapYRangeAtX(gapBoxes, xMin, xMax).minY;
+    let rowY = Math.min(yBelow, gapFloor - PEDAGOGY_CONSTANTS.belowGap - col.belowLabelLocal.maxY);
     for (const prev of placedBelowBoxes) {
       if (xMax + 0.2 >= prev.minX && xMin <= prev.maxX + 0.2) {
         rowY = Math.min(rowY, prev.minY - 0.35 - col.belowLabelLocal.maxY);
@@ -881,8 +890,9 @@ export function layoutTextAnnotations(
   const staffTopInkY = 2.0 + metrics.engravingDefaults.staffLineThickness / 2;
   const computeAboveMinY = (xMin: number, xMax: number, eventId: string, floorMaxY = 2.0): number => {
     const env = overlapYRangeAtX(allBoxes, xMin, xMax, -2.0, floorMaxY);
+    const gapTop = overlapYRangeAtX(gapBoxes, xMin, xMax).maxY;
     const fingTop = colFingeringBounds.get(eventId)?.maxY ?? -Infinity;
-    let baseMinY = Math.max(env.maxY, fingTop, floorMaxY) + PEDAGOGY_CONSTANTS.aboveGap;
+    let baseMinY = Math.max(env.maxY, gapTop, fingTop) + PEDAGOGY_CONSTANTS.aboveGap;
 
     for (const prev of placedAboveBoxes) {
       if (xMax + 0.2 >= prev.minX && xMin <= prev.maxX + 0.2) {

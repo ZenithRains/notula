@@ -14,7 +14,7 @@ import { PREAMBLE_CONSTANTS, buildSynchronizedPreamble } from '../../src/layout/
 import { buildBarlineShapes } from '../../src/layout/spacing.js';
 import { OTTAVA_CONSTANTS } from '../../src/layout/systems.js';
 import { sanitizeFinite } from '../../src/svg/emitter.js';
-import { CROSS_SYSTEM_CONSTANTS, TIE_SLUR_CONSTANTS } from '../../src/layout/ties-slurs.js';
+import { CROSS_SYSTEM_CONSTANTS, TIE_SLUR_CONSTANTS, cubicPoint } from '../../src/layout/ties-slurs.js';
 
 export interface InvariantViolation {
   level: 'P0' | 'P1';
@@ -289,7 +289,9 @@ function checkNotationCollisions(systems: SystemItems[], res: CompileResult, rep
     return aa !== undefined && bb !== undefined && aa.key === bb.key && aa.voice !== bb.voice;
   };
 
-  for (const { bounds, items } of systems) {
+  const crossStemIds = new Set(res.ir.staves.flatMap((staff) => staff.measures.flatMap((measure) =>
+    measure.beamGroups.flatMap((group) => group.crossStaff ? group.eventIds : []))));
+  for (const { bounds, items, units } of systems) {
     const dots = items.filter(({ item }) => item.role === 'dot');
     const heads = items.filter(({ item }) => item.role === 'notehead');
     const tupletObstacles = items.filter(({ item }) => item.role === 'beam' || item.role === 'tupletBracket');
@@ -328,6 +330,44 @@ function checkNotationCollisions(systems: SystemItems[], res: CompileResult, rep
         }
       } else if (a.item.role === 'tupletDigit') {
         for (const obstacle of tupletObstacles) checkOverlap(a, obstacle, 'TUPLET_DIGIT_OVERLAP');
+      }
+    }
+    // Cross-staff beam polygons precede the local staff items in each system.
+    const gapBeams = items.slice(0, items.findIndex(({ item }) => item.role !== 'beam'));
+    if (crossStemIds.size === 0 || gapBeams.length === 0) continue;
+    const gapStems = items.flatMap(({ item }) => {
+      if (item.kind !== 'line' || item.role !== 'stem' || !crossStemIds.has(item.sourceId!)) return [];
+      const half = item.thickness / 2;
+      return [{ item, box: {
+        minX: item.x1 - half, maxX: item.x1 + half,
+        minY: Math.min(item.y1, item.y2), maxY: Math.max(item.y1, item.y2),
+      } }];
+    });
+    const dynamics = items.filter(({ item }) => item.role === 'dynamic');
+    dynamics.forEach((dynamic, i) => {
+      for (const other of dynamics.slice(i + 1)) checkOverlap(dynamic, other, 'CROSS_STAFF_DYNAMIC_OVERLAP');
+    });
+    const gapInk = [...gapStems, ...gapBeams];
+    for (const { kind, pieces } of units) {
+      if (['analysisAbove', 'analysisBelow', 'chordSymbol', 'degree', 'romanRoot'].includes(kind)) {
+        for (const piece of pieces) {
+          for (const obstacle of gapInk) {
+            checkOverlap(piece, obstacle, 'CROSS_STAFF_ANNOTATION_OVERLAP');
+          }
+        }
+      }
+    }
+    for (const tie of items) {
+      if (tie.item.kind !== 'bezierPath' || tie.item.role !== 'tie') continue;
+      const { outer, inner } = tie.item;
+      for (let i = 0; i < 64; i++) {
+        const points = [cubicPoint(...outer, i / 64), cubicPoint(...inner, i / 64),
+          cubicPoint(...outer, (i + 1) / 64), cubicPoint(...inner, (i + 1) / 64)];
+        const box = {
+          minX: Math.min(...points.map((p) => p.x)), maxX: Math.max(...points.map((p) => p.x)),
+          minY: Math.min(...points.map((p) => p.y)), maxY: Math.max(...points.map((p) => p.y)),
+        };
+        for (const beam of gapBeams) checkOverlap({ item: tie.item, box }, beam, 'CROSS_STAFF_TIE_BEAM_OVERLAP');
       }
     }
   }
@@ -383,12 +423,18 @@ function checkClosure(res: CompileResult, systems: SystemItems[], options: Rende
   systems.forEach(({ bounds }, i) => bounds.measureIndices.forEach(measure => byMeasure.set(measure, i)));
   const columns = new Map(res.layout.debug.columns.map(col => [col.eventId, col]));
   const eventSystems = new Map<string, number>();
+  const visualStaves = new Map<string, number>();
   for (const staff of res.ir.staves) {
     for (const measure of staff.measures) {
       const i = byMeasure.get(measure.index);
       if (i === undefined) continue;
       for (const voice of measure.voices) {
-        for (const event of voice.events) eventSystems.set(event.id, i);
+        for (const event of voice.events) {
+          eventSystems.set(event.id, i);
+          if (event.kind === 'notes' && event.visualStaffIndex !== undefined) {
+            visualStaves.set(event.id, event.visualStaffIndex);
+          }
+        }
       }
     }
   }
@@ -491,7 +537,7 @@ function checkClosure(res: CompileResult, systems: SystemItems[], options: Rende
     const choices = curveRequests.map(({ role, staffIndex, outgoing, eventId }) => {
       const col = columns.get(eventId);
       if (!col) return [];
-      const seam = outgoing ? seams().outgoing : seams().incoming[staffIndex]!;
+      const seam = outgoing ? seams().outgoing : seams().incoming[visualStaves.get(eventId) ?? staffIndex]!;
       const open = outgoing ? 3 : 0;
       const attached = outgoing ? 0 : 3;
       const halfThickness = metrics.engravingDefaults.slurEndpointThickness / 2;

@@ -116,6 +116,7 @@ export interface GraceEventIR {
 export type VoiceStemRole = 'neutral' | 'up' | 'down';
 
 export interface NoteOrChordEventIR {
+  readonly visualStaffIndex?: 0 | 1;
   readonly kind: 'notes';
   readonly id: string;
   readonly notes: readonly PitchIR[];
@@ -179,6 +180,7 @@ export interface SpacerEventIR {
 export type MeasureEventIR = NoteOrChordEventIR | RestEventIR | SpacerEventIR;
 
 export interface BeamGroupIR {
+  readonly crossStaff?: boolean;
   readonly eventIds: readonly string[];
   readonly manual: boolean;
 }

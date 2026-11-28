@@ -27,7 +27,7 @@ export default defineConfig({
         const out = await terserMinify(code, {
           module: true,
           ecma: 2020,
-          compress: { passes: 3 },
+          compress: { passes: 3, hoist_funs: true },
           mangle: true,
           format: { comments: false },
           sourceMap: true,

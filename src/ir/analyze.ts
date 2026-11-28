@@ -1,3 +1,4 @@
+import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, pushMapArray } from '../shared.js';
 import {
   add,
   cmp,
@@ -75,14 +76,6 @@ const ZERO_SPAN: Span = {
 };
 function pushDiag(list: Diagnostic[], severity: 'error' | 'warning', code: string, message: string, span: Span): void { list.push({ severity, code, message, span }); }
 function warnD(list: Diagnostic[], code: string, message: string, span: Span): void { pushDiag(list, 'warning', code, message, span); }
-function appendToMapArray<K, V>(map: Map<K, V[]>, key: K, val: V): void {
-  let list = map.get(key);
-  if (!list) {
-    list = [];
-    map.set(key, list);
-  }
-  list.push(val);
-}
 function stripByEventId(list: Array<{ readonly eventId: string }>, dropIds: ReadonlySet<string>): void {
   if (dropIds.size === 0) return;
   for (let i = list.length - 1; i >= 0; i -= 1) {
@@ -99,7 +92,7 @@ const sameKey = (a: KeySignatureIR, b: KeySignatureIR): boolean =>
   a.fifths === b.fifths && a.mode === b.mode;
 function indexByEventId<T extends { readonly eventId: string }>(items: readonly T[]): Map<string, T[]> {
   const map = new Map<string, T[]>();
-  for (const item of items) appendToMapArray(map, item.eventId, item);
+  for (const item of items) pushMapArray(map, item.eventId, item);
   return map;
 }
 
@@ -148,25 +141,7 @@ export const MIN_RELATIVE_OCTAVE = -2;
 export const MAX_RELATIVE_OCTAVE = 9;
 const MAX_BEAT_BOUNDARIES = 128;
 
-const LETTER_INDEX: Record<PitchLetter, number> = {
-  c: 0,
-  d: 1,
-  e: 2,
-  f: 3,
-  g: 4,
-  a: 5,
-  b: 6,
-};
 
-const LETTER_SEMITONE: Record<PitchLetter, number> = {
-  c: 0,
-  d: 2,
-  e: 4,
-  f: 5,
-  g: 7,
-  a: 9,
-  b: 11,
-};
 
 const MAJOR_BASE_FIFTHS: Record<PitchLetter, number> = {
   f: -1,
@@ -178,8 +153,6 @@ const MAJOR_BASE_FIFTHS: Record<PitchLetter, number> = {
   b: 5,
 };
 
-const SHARP_ORDER: readonly PitchLetter[] = ['f', 'c', 'g', 'd', 'a', 'e', 'b'];
-const FLAT_ORDER: readonly PitchLetter[] = ['b', 'e', 'a', 'd', 'g', 'c', 'f'];
 
 const BARLINE_RANK: Readonly<Record<BarlineKind, number>> = {
   '|': 1,
@@ -805,7 +778,7 @@ function computeMeasureBeams(
       continue;
     }
     const shiftedPos = tryAdd(ev.beatStart, beatOffset) ?? ev.beatStart;
-    appendToMapArray(beatBuckets, beatIndexAt(shiftedPos), i);
+    pushMapArray(beatBuckets, beatIndexAt(shiftedPos), i);
   }
 
   if (cadenzaIndices.length > 0) {
@@ -900,8 +873,7 @@ function stepPitchAcc(
 }
 
 function reconcilePolyphonyAccidentals(
-  v1: MeasureEventIR[],
-  v2: MeasureEventIR[],
+  voices: readonly MeasureEventIR[][],
   fifths: number,
   pitchMeta: WeakMap<PitchIR, PitchAccMeta>
 ): void {
@@ -909,10 +881,9 @@ function reconcilePolyphonyAccidentals(
   const barState = new Map<number, number>();
   const courtesy = new Map<number, Alteration>();
   const items: Array<{ arr: MeasureEventIR[]; idx: number; ev: NoteOrChordEventIR; v: number }> = [];
-  const collect = (arr: MeasureEventIR[], v: number) =>
-    arr.forEach((ev, idx) => ev.kind === 'notes' && items.push({ arr, idx, ev, v }));
-  collect(v1, 0);
-  collect(v2, 1);
+  voices.forEach((arr, v) =>
+    arr.forEach((ev, idx) => ev.kind === 'notes' && items.push({ arr, idx, ev, v }))
+  );
   if (items.length === 0) return;
   items.sort((a, b) => cmp(a.ev.beatStart, b.ev.beatStart) || a.v - b.v);
 
@@ -1225,6 +1196,8 @@ interface StaffBudget {
 interface StreamContextConfig {
   readonly staffId: string;
   readonly staffIndex?: number;
+  readonly allowStaffSwitch?: boolean;
+  readonly visualStaffByVoice?: readonly (0 | 1 | undefined)[];
   readonly inPolyphony?: boolean;
   readonly inTuplet?: boolean;
   readonly voiceId: string;
@@ -1267,6 +1240,7 @@ interface StreamContextConfig {
 }
 
 interface VoiceStreamResult {
+  readonly visualStaffByVoice: readonly (0 | 1 | undefined)[];
   readonly measures: MeasureIR[];
   readonly ties: TieLinkIR[];
   readonly slurs: SlurLinkIR[];
@@ -1335,6 +1309,7 @@ function analyzeVoiceStream(
     readonly span: Span;
   }
   let openBracket: OpenBracketState | null = cfg.startOpenBracket ?? null;
+  const visualStaffByVoice = [...(cfg.visualStaffByVoice ?? [])];
   let currentOttava: OttavaShift = cfg.startOttavaShift ?? 0;
   let openOttava: {
     shift: -1 | 1;
@@ -1991,6 +1966,8 @@ function analyzeVoiceStream(
     const sharedBranchCfg = {
       staffId: cfg.staffId,
       staffIndex: cfg.staffIndex,
+      allowStaffSwitch: cfg.allowStaffSwitch,
+      visualStaffByVoice,
       inPolyphony: true,
       inTuplet: cfg.inTuplet || inTuplet,
       startMeasureIndex: baseMeasureIdx,
@@ -2058,6 +2035,8 @@ function analyzeVoiceStream(
       startBarPos: ZERO,
     });
 
+    visualStaffByVoice[0] = sub1.visualStaffByVoice[0];
+    visualStaffByVoice[1] = sub2.visualStaffByVoice[1];
     const warnIfTimeMismatch = (t2: TimeSignatureIR, t1: TimeSignatureIR): void => {
       if (!sameTime(t1, t2)) {
         warn('IR_POLYPHONY_TIME_MISMATCH', `Voice 2 \\time ${t2.numerator}/${t2.denominator} != ${t1.numerator}/${t1.denominator}`, stmt.span);
@@ -2180,7 +2159,7 @@ function analyzeVoiceStream(
         if (conflictRest === v2Full) v2List = v2List.filter((ev) => ev.id !== conflictRest.id);
         else v1List = v1List.filter((ev) => ev.id !== conflictRest.id);
       }
-      reconcilePolyphonyAccidentals(v1List, v2List, refKey.fifths, cfg.counters.pitchMeta);
+      reconcilePolyphonyAccidentals([v1List, v2List], refKey.fifths, cfg.counters.pitchMeta);
       let v1Events: readonly MeasureEventIR[] = v1List;
       let v2Events: readonly MeasureEventIR[] = v2List;
       for (const evs of [v1Events, v2Events]) {
@@ -2574,6 +2553,12 @@ function analyzeVoiceStream(
           break;
         }
 
+        case 'staffSwitch': {
+          if (cfg.allowStaffSwitch) visualStaffByVoice[cfg.voiceIndex] = stmt.visualStaffIndex;
+          else warn('IR_CROSS_STAFF_OUTSIDE_GRAND_STAFF', 'Staff switch requires a two-staff grand staff', stmt.span);
+          break;
+        }
+
         case 'voiceDir': {
           currentStemRole = stmt.dir;
           break;
@@ -2864,7 +2849,9 @@ function analyzeVoiceStream(
           }
           const dynamic = normalizeDynamics(stmt.dynamics, diagnostics);
 
+          const visualStaffIndex = visualStaffByVoice[cfg.voiceIndex];
           const ev: NoteOrChordEventIR = {
+            ...(visualStaffIndex !== undefined ? { visualStaffIndex } : {}),
             kind: 'notes',
             id: evId,
             notes,
@@ -3170,8 +3157,64 @@ function analyzeVoiceStream(
     endExplicitTimeSeen: explicitTimeSeen,
     endCadenzaActive: cadenzaActive,
     endOpenBracket: openBracket,
+    visualStaffByVoice,
     cadenzaEventIds,
   };
+}
+
+/** Replay written accidentals in the visual staff's onset order after signature sync. */
+function reconcileCrossStaff(staves: StaffIR[], pitchMeta: WeakMap<PitchIR, PitchAccMeta>): StaffIR[] {
+  const byId = new Map<string, { ev: MeasureEventIR; measure: number; target: number }>();
+  const affected = new Set<number>();
+  for (const staff of staves) {
+    for (const m of staff.measures) {
+      for (const ev of m.events) {
+        const target = ev.kind === 'notes' ? ev.visualStaffIndex ?? staff.index : staff.index;
+        byId.set(ev.id, { ev, measure: m.index, target });
+        if (target !== staff.index) affected.add(m.index);
+      }
+    }
+  }
+  if (affected.size === 0) return staves;
+
+  const targetOf = (id: string) => byId.get(id)?.target;
+  for (const staff of staves) {
+    for (const tie of staff.ties) {
+      if (targetOf(tie.fromEventId) === targetOf(tie.toEventId)) continue;
+      const entry = byId.get(tie.toEventId);
+      if (!entry) continue;
+      affected.add(entry.measure);
+      const { ev } = entry;
+      if (ev?.kind !== 'notes') continue;
+      const pitch = ev.notes.find((p) => p.diatonicPitch === tie.diatonicPitch && p.alter === tie.alter);
+      if (pitch && pitchMeta.get(pitch) === 'sameBar') pitchMeta.set(pitch, 'crossBar');
+    }
+  }
+
+  const reconciled = new Map<string, MeasureEventIR>();
+  for (const mi of affected) {
+    const measures = staves.map((staff) => staff.measures[mi]!);
+    measures.forEach((m, target) => {
+      const voices = measures.flatMap((source) => source.voices.map((v) =>
+        v.events.filter((ev) => targetOf(ev.id) === target)));
+      reconcilePolyphonyAccidentals(voices, m.key.fifths, pitchMeta);
+      for (const voice of voices) for (const ev of voice) reconciled.set(ev.id, ev);
+    });
+  }
+  const update = (ev: MeasureEventIR) => reconciled.get(ev.id) ?? ev;
+  const markBeam = (group: BeamGroupIR): BeamGroupIR =>
+    new Set(group.eventIds.map(targetOf)).size > 1
+      ? { ...group, crossStaff: true }
+      : group;
+  return staves.map((staff) => ({
+    ...staff,
+    measures: staff.measures.map((m) => affected.has(m.index) ? {
+      ...m,
+      events: m.events.map(update),
+      beamGroups: m.beamGroups.map(markBeam),
+      voices: m.voices.map((v) => ({ ...v, events: v.events.map(update), beamGroups: v.beamGroups.map(markBeam) })),
+    } : m),
+  }));
 }
 
 export function analyze(ast: AstDocument): ScoreIR {
@@ -3216,6 +3259,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     const res = analyzeVoiceStream(st.body, {
       staffId: st.id,
       staffIndex: idx,
+      allowStaffSwitch: groupKind === 'grandStaff' && rawStaves.length === 2,
       voiceId: 'v1',
       voiceIndex: 0,
       initialStemRole: 'neutral',
@@ -3259,7 +3303,7 @@ export function analyze(ast: AstDocument): ScoreIR {
     };
   });
 
-  let staves = analyzed.map((a) => a.staff);
+  let staves: StaffIR[] = analyzed.map((a) => a.staff);
   const rawTopCount = staves[0]?.measures.length ?? 0;
   const authoredMeasures = staves.length > 1 ? staves.map((s) => s.measures) : undefined;
   const staffRawHairpins = analyzed.map((a) => a.res.rawHairpins);
@@ -3344,6 +3388,10 @@ export function analyze(ast: AstDocument): ScoreIR {
       ...s,
       measures: syncedMeasuresByStaff[idx]!,
     }));
+  }
+
+  if (groupKind === 'grandStaff' && staves.length === 2) {
+    staves = reconcileCrossStaff(staves, counters.pitchMeta);
   }
 
   const hasTimedPosAtOrAfter = (mIndex: number, beat: Rational): boolean => {
