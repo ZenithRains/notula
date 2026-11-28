@@ -211,3 +211,5 @@ Engraving references include Elaine Gould’s *Behind Bars*, Ted Ross’s *The A
 Notula is an independent, clean-room implementation released under MIT. The 16 Markdown files in `spec/` set out engraving rules and review criteria. Tests check geometric invariants and run deterministic fuzzing and a repertoire suite that includes an original Bach-style chorale.
 
 Notula is designed for web, Markdown, and teaching examples, from one inline symbol to roughly 16 bars with responsive wrapping. Multi-page publishing and part extraction are outside its scope.
+
+Source code is licensed under [MIT](LICENSE); bundled Bravura glyph metrics and outlines are licensed under SIL OFL 1.1 (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [assets/fonts/OFL.txt](assets/fonts/OFL.txt)). While in `0.x`, minor releases (`0.x.0`) may refine public API defaults or exports; the core music DSL remains backward-compatible unless noted in [CHANGELOG.md](CHANGELOG.md).

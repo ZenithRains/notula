@@ -212,3 +212,5 @@ Obsidian 插件默认使用 **Grand piano (smplr)**，仅在点击 **Play** 时�
 Notula 采用 MIT 许可，核心引擎以净室方式独立实现。`spec/` 下的 16 份 Markdown 文档记录排版规范和审查要求。测试检查其中的几何不变量，并运行确定性模糊测试及包含原创巴赫风格众赞歌的曲目语料测试。
 
 Notula 面向网页、Markdown 与教学材料，支持从单个行内符号到约 16 小节的自适应谱例。多页桌面出版和分谱提取超出项目范围。
+
+源码采用 [MIT](LICENSE) 许可；内嵌 Bravura 字形度量与矢量轮廓遵循 SIL OFL 1.1 许可（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [assets/fonts/OFL.txt](assets/fonts/OFL.txt)）。在 `0.x` 阶段，次版本（`0.x.0`）可能微调公开 API 默认项或导出面；核心乐谱 DSL 保持向后兼容，如有不兼容变更将在 [CHANGELOG.md](CHANGELOG.md) 中明确说明。

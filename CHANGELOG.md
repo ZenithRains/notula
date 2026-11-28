@@ -4,15 +4,19 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-29
+
 ### Added
 
-- Added the `./obsidian` package export for the Obsidian adapter and configured Release Please and monthly grouped development dependency updates.
+- Exported the `./obsidian` subpath (`notula/obsidian`) for the Obsidian plugin adapter, added `tests/docs-sync.test.ts` to keep version and documentation references aligned, and configured Release Please alongside monthly grouped `devDependencies` updates.
 
 ### Changed
 
-- **Breaking (`0.7.0` target):** Defaulted rendering to `standalone: true` (pass `{ standalone: false }` for Bravura font `<text>`), and removed unintended internal math, layout, parser, and integration helpers (`hasOwn`, `rational`, `cmp`, `makeGlyphBox`, `shiftItem*`, `parseFenceParams`, `MAX_PLAYBACK_OCCURRENCES`, etc.) from public `notula`, `notula/audio`, and `notula/integrations` entrypoints.
-- Updated the Obsidian plugin for Community Plugins review requirements, including public APIs for attachment paths and playback network disclosures.
-- Synchronized the syntax, integration, and `llms.txt` guides with the package and added CI checks for doc drift. CI runs timing suites serially with the existing limits.
+- **Breaking:** Defaulted score rendering to `standalone: true` (pass `{ standalone: false }` for Bravura font `<text>`), and removed unintended internal math, layout, parser, and integration helpers (`hasOwn`, `rational`, `cmp`, `makeGlyphBox`, `shiftItem*`, `parseFenceParams`, `MAX_PLAYBACK_OCCURRENCES`, etc.) from public `notula`, `notula/audio`, and `notula/integrations` entrypoints.
+- Updated the Obsidian plugin for Community Plugins review requirements, replacing undocumented internal `vault.config` access with Obsidian's public `getAvailablePathForAttachment` API, applying sentence-case settings labels, stripping bundled `smplr` `console.warn`/`console.log` calls, adding scroll/download timer cleanup on unload, and documenting network sample playback disclosures.
+- Synchronized `llms.txt`, `docs/SYNTAX.md`, `docs/INTEGRATIONS.md`, and `THIRD_PARTY_NOTICES.md` (`130` Bravura glyphs) with current package entrypoints and syntax; split CI timing suites into a serial pass with existing thresholds preserved.
+
+*Note: `0.7.0` is the first public npm release of `notula` and also ships the `0.6.1` unbeamed tuplet bracket collision fix and Obsidian hover-toolbar PNG/SVG export.*
 
 ## [0.6.1] - 2026-11-28
 
