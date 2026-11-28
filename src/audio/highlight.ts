@@ -26,16 +26,10 @@ export function attachPlaybackHighlight(
   for (const el of matched) {
     const rawAttr = el.getAttribute('data-event-id');
     if (!rawAttr) continue;
-    const owners = rawAttr.trim().split(/\s+/);
-    const seen = new Set<string>();
-    for (const ownerId of owners) {
-      if (!ownerId || seen.has(ownerId)) continue;
-      seen.add(ownerId);
+    for (const ownerId of new Set(rawAttr.trim().split(/\s+/))) {
+      if (!ownerId) continue;
       let list = ownerElements.get(ownerId);
-      if (!list) {
-        list = [];
-        ownerElements.set(ownerId, list);
-      }
+      if (!list) ownerElements.set(ownerId, list = []);
       list.push(el);
     }
   }
@@ -68,23 +62,17 @@ export function attachPlaybackHighlight(
     activeElements = nextActive;
   };
 
+  const clear = (): void => update([]);
+
   return {
     update,
-    onActiveEvents(activeEventIds: readonly string[], _elapsedSec: number): void {
-      update(activeEventIds);
-    },
-    onEvent(activeEventIds: readonly string[], _elapsedSec: number): void {
-      update(activeEventIds);
-    },
-    onEnd(): void {
-      update([]);
-    },
-    clear(): void {
-      update([]);
-    },
+    onActiveEvents: update,
+    onEvent: update,
+    onEnd: clear,
+    clear,
     dispose(): void {
       if (disposed) return;
-      update([]);
+      clear();
       ownerElements.clear();
       activeElements.clear();
       disposed = true;

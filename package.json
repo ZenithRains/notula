@@ -1,6 +1,6 @@
 {
   "name": "notula",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "A TypeScript music notation engine for short scores, standalone SVG, and Web Audio playback.",
   "license": "MIT",
   "repository": {

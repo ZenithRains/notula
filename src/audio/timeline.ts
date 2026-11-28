@@ -9,7 +9,6 @@ import type {
   MeasureIR,
   NoteOrChordEventIR,
   OrnamentKind,
-  PedalMarkIR,
   PitchIR,
   ScoreIR,
   TempoMarkIR,
@@ -204,8 +203,18 @@ interface PedalInterval {
   readonly upSec: number;
 }
 
-function clampBpm(bpm: number): number {
-  return Math.max(10, Math.min(600, bpm));
+const EPS = 1e-12;
+const TINY = 1e-9;
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+const clampBpm = (bpm: number): number => clamp(bpm, 10, 600);
+
+function groupByMeasure<T extends { readonly measureIndex: number; readonly beatStart: Rational }>(
+  items: readonly T[]
+): Map<number, T[]> {
+  const byMeasure = new Map<number, T[]>();
+  for (const item of items) pushMapArray(byMeasure, item.measureIndex, item);
+  for (const list of byMeasure.values()) list.sort((a, b) => cmp(a.beatStart, b.beatStart));
+  return byMeasure;
 }
 
 function integrateBeatsFromZero(segs: readonly TempoSegment[], beat: number): number {
@@ -250,16 +259,16 @@ interface ActiveContourHp {
 }
 
 function interpolate(v0: number, v1: number, fraction: number): number {
-  return v0 + (v1 - v0) * Math.max(0, Math.min(1, fraction));
+  return v0 + (v1 - v0) * clamp(fraction, 0, 1);
 }
 
 function evalActiveHp(act: ActiveContourHp, t: number): number {
   const span = act.occ.t1 - act.occ.t0;
-  return span <= 1e-12 ? act.v1 : interpolate(act.v0, act.v1, (t - act.occ.t0) / span);
+  return span <= EPS ? act.v1 : interpolate(act.v0, act.v1, (t - act.occ.t0) / span);
 }
 
 function evalSegmentAt(seg: ContourSegment, t: number): number {
-  if (!Number.isFinite(seg.t1) || seg.t1 <= seg.t0 + 1e-12) return seg.v0;
+  if (!Number.isFinite(seg.t1) || seg.t1 <= seg.t0 + EPS) return seg.v0;
   return interpolate(seg.v0, seg.v1, (t - seg.t0) / (seg.t1 - seg.t0));
 }
 
@@ -267,12 +276,9 @@ function findContourSegmentAt(
   segments: readonly ContourSegment[],
   rawT: number
 ): ContourSegment | null {
-  if (segments.length === 0) return null;
   const t = rawT < 0 ? 0 : rawT;
   for (const seg of segments) {
-    if (t < seg.t1 - 1e-12 || !Number.isFinite(seg.t1)) {
-      return seg;
-    }
+    if (t < seg.t1 - EPS || !Number.isFinite(seg.t1)) return seg;
   }
   return segments[segments.length - 1] ?? null;
 }
@@ -280,8 +286,7 @@ function findContourSegmentAt(
 function sampleContourAt(segments: readonly ContourSegment[], rawT: number): number {
   const seg = findContourSegmentAt(segments, rawT);
   if (!seg) return DEFAULT_VELOCITY;
-  const t = rawT < 0 ? 0 : rawT;
-  return evalSegmentAt(seg, Math.min(seg.t1, Math.max(seg.t0, t)));
+  return evalSegmentAt(seg, clamp(rawT < 0 ? 0 : rawT, seg.t0, seg.t1));
 }
 
 function buildGainContour(
@@ -289,27 +294,22 @@ function buildGainContour(
   evStart: number,
   evEnd: number
 ): GainContourPoint[] | undefined {
-  if (!(evEnd > evStart + 1e-12)) return undefined;
+  if (!(evEnd > evStart + EPS)) return undefined;
   const overlapping: ContourSegment[] = [];
+  let overlapsHairpin = false;
+  let hasChange = false;
   for (const seg of segments) {
-    if (seg.t1 <= evStart + 1e-9) continue;
-    if (seg.t0 >= evEnd - 1e-9) break;
+    if (seg.t1 <= evStart + TINY) continue;
+    if (seg.t0 >= evEnd - TINY) break;
+    if (seg.isHairpin) {
+      overlapsHairpin = true;
+      if (Math.abs(seg.v1 - seg.v0) > TINY) hasChange = true;
+    }
+    const prev = overlapping[overlapping.length - 1];
+    if (prev && Math.abs(seg.v0 - prev.v1) > TINY) hasChange = true;
     overlapping.push(seg);
   }
-  if (overlapping.length === 0) return undefined;
-  const overlapsHairpin = overlapping.some((s) => s.isHairpin);
-  if (!overlapsHairpin) return undefined;
-  const hasSlope = overlapping.some(
-    (s) => s.isHairpin && Math.abs(s.v1 - s.v0) > 1e-9
-  );
-  let hasStep = false;
-  for (let i = 1; i < overlapping.length; i++) {
-    if (Math.abs(overlapping[i]!.v0 - overlapping[i - 1]!.v1) > 1e-9) {
-      hasStep = true;
-      break;
-    }
-  }
-  if (!hasSlope && !hasStep) return undefined;
+  if (!overlapsHairpin || !hasChange) return undefined;
 
   const steadyAtAttack = evalSegmentAt(overlapping[0]!, evStart);
   if (!(steadyAtAttack > 0) || !Number.isFinite(steadyAtAttack)) return undefined;
@@ -317,22 +317,19 @@ function buildGainContour(
   const points: GainContourPoint[] = [{ offsetSec: 0, multiplier: 1 }];
   const totalDur = evEnd - evStart;
   const addPoint = (seg: ContourSegment, time: number, stepOnly: boolean): void => {
-    const offsetSec = Math.min(totalDur, Math.max(0, time - evStart));
+    const offsetSec = clamp(time - evStart, 0, totalDur);
     const multiplier = Math.max(0.01, evalSegmentAt(seg, time) / steadyAtAttack);
     if (!Number.isFinite(offsetSec) || !Number.isFinite(multiplier)) return;
     const prev = points[points.length - 1]!;
-    const sameOffset = Math.abs(offsetSec - prev.offsetSec) <= 1e-9;
-    if (sameOffset ? Math.abs(multiplier - prev.multiplier) > 1e-9 : !stepOnly) {
+    if (Math.abs(offsetSec - prev.offsetSec) <= TINY ? Math.abs(multiplier - prev.multiplier) > TINY : !stepOnly) {
       points.push({ offsetSec, multiplier });
     }
   };
 
   for (const seg of overlapping) {
-    const segStart = Math.max(evStart, seg.t0);
     const segEnd = Math.min(evEnd, seg.t1);
-    if (segEnd <= evStart + 1e-9) continue;
-
-    addPoint(seg, segStart, true);
+    if (segEnd <= evStart + TINY) continue;
+    addPoint(seg, Math.max(evStart, seg.t0), true);
     addPoint(seg, segEnd, false);
   }
 
@@ -349,11 +346,9 @@ function keyAlterForLetter(letter: PitchLetter, fifths: number): number {
 
 function diatonicNeighborMidi(pitch: PitchIR, fifths: number, step: 1 | -1): number {
   const idx = LETTER_INDEX[pitch.letter];
-  const nextIdx = (idx + (step === 1 ? 1 : 6)) % 7;
+  const nextLetter = LETTERS[(idx + (step === 1 ? 1 : 6)) % 7]!;
   const oct = pitch.octave + (step === 1 && idx === 6 ? 1 : step === -1 && idx === 0 ? -1 : 0);
-  const nextLetter = LETTERS[nextIdx]!;
-  const midi = (oct + 1) * 12 + LETTER_SEMITONE[nextLetter] + keyAlterForLetter(nextLetter, fifths);
-  return Math.max(0, Math.min(127, midi));
+  return clamp((oct + 1) * 12 + LETTER_SEMITONE[nextLetter] + keyAlterForLetter(nextLetter, fifths), 0, 127);
 }
 
 function selectHighestPitch(notes: readonly PitchIR[]): PitchIR | null {
@@ -510,16 +505,10 @@ export function buildPlaybackTimeline(
   });
 
   // AUD-06: Precompute piecewise-constant tempo segments per expanded occurrence
-  const temposByMeasure = new Map<number, TempoMarkIR[]>();
-  if (overrideBpm === undefined && ir.tempos && ir.tempos.length > 0) {
-    for (const tm of ir.tempos) {
-      if (tm.quarterBpm === undefined || !Number.isFinite(tm.quarterBpm)) continue;
-      pushMapArray(temposByMeasure, tm.measureIndex, tm);
-    }
-    for (const list of temposByMeasure.values()) {
-      list.sort((a, b) => cmp(a.beatStart, b.beatStart));
-    }
-  }
+  const temposByMeasure =
+    overrideBpm === undefined && ir.tempos?.length
+      ? groupByMeasure(ir.tempos.filter((tm) => tm.quarterBpm !== undefined && Number.isFinite(tm.quarterBpm)))
+      : new Map<number, TempoMarkIR[]>();
 
   let activeQuarterBpm = overrideBpm ?? 100;
   let savedQuarterBpm = activeQuarterBpm;
@@ -1076,19 +1065,19 @@ export function buildPlaybackTimeline(
         if (breathMark !== undefined) {
           const cutSec =
             breathMark === 'caesura'
-              ? Math.min(0.32, Math.max(0.14, terminalMappedDur * 0.4))
-              : Math.min(0.16, Math.max(0.06, terminalMappedDur * 0.22));
-          const breathCap =
-            priorMappedDur + Math.max(MIN_NOTE_DURATION_SEC, terminalMappedDur - cutSec);
-          durationSec = Math.min(durationSec, breathCap);
+              ? clamp(terminalMappedDur * 0.4, 0.14, 0.32)
+              : clamp(terminalMappedDur * 0.22, 0.06, 0.16);
+          durationSec = Math.min(
+            durationSec,
+            priorMappedDur + Math.max(MIN_NOTE_DURATION_SEC, terminalMappedDur - cutSec)
+          );
         }
         const rollIdx = arpeggioRanks ? arpeggioRanks[pIdx]! : 0;
-        const pitchStartSec =
-          arpeggioStepSec > 0 ? hostStartSec + rollIdx * arpeggioStepSec : hostStartSec;
+        const pitchStartSec = hostStartSec + rollIdx * arpeggioStepSec;
         const delayed = pitchStartSec > hostStartSec;
+        const velMult = entry.sustainVel !== undefined ? 1 : attackBoost;
         const velocity = delayed
-          ? Math.max(0, Math.min(1, sampleContourAt(contourSegments, pitchStartSec) *
-              (entry.sustainVel !== undefined ? 1 : attackBoost)))
+          ? clamp(sampleContourAt(contourSegments, pitchStartSec) * velMult, 0, 1)
           : Math.min(1, entry.attackVel * attackBoost);
         const pitchDurSec =
           arpeggioStepSec > 0
@@ -1097,7 +1086,6 @@ export function buildPlaybackTimeline(
 
         const emitSubdividedSlice = (
           midi: number,
-          frequencyHz: number,
           startSec: number,
           durationSec: number,
           isFirst: boolean,
@@ -1107,11 +1095,7 @@ export function buildPlaybackTimeline(
           const subVel = isFirst
             ? velocity
             : hasStaffHairpins
-              ? Math.min(
-                  1.0,
-                  sampleContourAt(contourSegments, startSec) *
-                    (entry.sustainVel !== undefined ? 1 : attackBoost)
-                )
+              ? Math.min(1, sampleContourAt(contourSegments, startSec) * velMult)
               : steadyMult;
           const subContour = hasStaffHairpins
             ? buildGainContour(contourSegments, startSec, startSec + durationSec)
@@ -1121,7 +1105,7 @@ export function buildPlaybackTimeline(
             staffId: staff.id,
             voiceId,
             midi,
-            frequencyHz,
+            frequencyHz: midiToFrequency(midi),
             startSec,
             durationSec,
             velocity: subVel,
@@ -1146,44 +1130,28 @@ export function buildPlaybackTimeline(
           const ornNonFirstVel = delayed ? velocity : entry.sustainVel ?? velocity;
           for (let sIdx = 0; sIdx < slices.length && hasRoom(); sIdx++) {
             const sl = slices[sIdx]!;
-            emitSubdividedSlice(
-              sl.midi,
-              midiToFrequency(sl.midi),
-              sl.startSec,
-              sl.durationSec,
-              sIdx === 0,
-              ornNonFirstVel
-            );
+            emitSubdividedSlice(sl.midi, sl.startSec, sl.durationSec, sIdx === 0, ornNonFirstVel);
           }
           continue;
         }
 
         const tremDiv = entry.ev.tremolo ?? curEntry.ev.tremolo;
         if (tremDiv) {
-          const subSec = entry.beatSec * (4 / tremDiv);
-          const sliceCount = Math.min(
-            MAX_TREMOLO_SLICES,
-            Math.max(2, Math.floor((pitchDurSec + 1e-6) / subSec))
+          const sliceCount = clamp(
+            Math.floor((pitchDurSec + 1e-6) / (entry.beatSec * (4 / tremDiv))),
+            2,
+            MAX_TREMOLO_SLICES
           );
           const stepSec = pitchDurSec / sliceCount;
           const sliceDur = Math.max(MIN_NOTE_DURATION_SEC, stepSec * 0.88);
-          const freqHz = midiToFrequency(pitch.midi);
           for (let k = 0; k < sliceCount && hasRoom(); k++) {
-            emitSubdividedSlice(
-              pitch.midi,
-              freqHz,
-              pitchStartSec + k * stepSec,
-              sliceDur,
-              k === 0,
-              velocity * 0.88
-            );
+            emitSubdividedSlice(pitch.midi, pitchStartSec + k * stepSec, sliceDur, k === 0, velocity * 0.88);
           }
           continue;
         }
 
         emitSubdividedSlice(
           pitch.midi,
-          midiToFrequency(pitch.midi),
           pitchStartSec,
           pitchDurSec,
           true,
@@ -1207,66 +1175,43 @@ export function buildPlaybackTimeline(
       }
     }
 
-    if (staff.pedals && staff.pedals.length > 0) {
-      const pedalsByMeasure = new Map<number, PedalMarkIR[]>();
-      for (const pd of staff.pedals) {
-        pushMapArray(pedalsByMeasure, pd.measureIndex, pd);
-      }
-      for (const list of pedalsByMeasure.values()) {
-        list.sort((a, b) => cmp(a.beatStart, b.beatStart));
-      }
-
+    if (staff.pedals?.length) {
+      const pedalsByMeasure = groupByMeasure(staff.pedals);
       const intervals: PedalInterval[] = [];
       let pedalDownStart: number | null = null;
       const closePedal = (upSec: number): void => {
-        if (pedalDownStart !== null && upSec > pedalDownStart + 1e-12) {
+        if (pedalDownStart !== null && upSec > pedalDownStart + EPS) {
           intervals.push({ downSec: pedalDownStart, upSec });
         }
         pedalDownStart = null;
       };
       for (let occIdx = 0; occIdx < steps.length; occIdx++) {
         const step = steps[occIdx]!;
-        if (step.restoreOnEntry) {
-          closePedal(occStartSec[occIdx]!);
-        }
-        const mPedals = pedalsByMeasure.get(step.mIdx);
-        if (!mPedals) continue;
-        for (const mark of mPedals) {
+        if (step.restoreOnEntry) closePedal(occStartSec[occIdx]!);
+        for (const mark of pedalsByMeasure.get(step.mIdx) ?? []) {
           const onsetSec = mapTimeSec(occIdx, mark.beatStart, toNumber(mark.beatStart));
-          if (mark.kind === 'on') {
-            closePedal(onsetSec);
-            pedalDownStart = onsetSec;
-          } else {
-            closePedal(onsetSec);
-          }
+          closePedal(onsetSec);
+          if (mark.kind === 'on') pedalDownStart = onsetSec;
         }
       }
       closePedal(tCursor);
-      if (intervals.length > 0) {
-        pedalIntervalsByStaff.set(staff.id, intervals);
-      }
+      if (intervals.length > 0) pedalIntervalsByStaff.set(staff.id, intervals);
     }
   }
 
   // AUD-09: Extend damper-pedaled audio events before opening-grace pre-roll shift (visualSpans unchanged)
   if (pedalIntervalsByStaff.size > 0 && rawAudioEvents.length > 0) {
     const isGrandStaff = ir.groupKind === 'grandStaff';
-    const grandIntervals = isGrandStaff
-      ? Array.from(pedalIntervalsByStaff.values()).flat()
-      : undefined;
+    const grandIntervals = isGrandStaff ? Array.from(pedalIntervalsByStaff.values()).flat() : undefined;
+    const pedalKey = (ev: AudioNoteEvent) => (isGrandStaff ? String(ev.midi) : `${ev.staffId}:${ev.midi}`);
     const onsetsByKey = new Map<string, number[]>();
-    for (const ev of rawAudioEvents) {
-      const key = isGrandStaff ? String(ev.midi) : `${ev.staffId}:${ev.midi}`;
-      pushMapArray(onsetsByKey, key, ev.startSec);
-    }
-    for (const arr of onsetsByKey.values()) {
-      arr.sort((a, b) => a - b);
-    }
+    for (const ev of rawAudioEvents) pushMapArray(onsetsByKey, pedalKey(ev), ev.startSec);
+    for (const arr of onsetsByKey.values()) arr.sort((a, b) => a - b);
 
     for (let i = 0; i < rawAudioEvents.length; i++) {
       const ev = rawAudioEvents[i]!;
       const intervals = isGrandStaff ? grandIntervals! : pedalIntervalsByStaff.get(ev.staffId);
-      if (!intervals || intervals.length === 0) continue;
+      if (!intervals?.length) continue;
       const evEnd = ev.startSec + ev.durationSec;
       let targetEnd = evEnd;
       let matched = false;
@@ -1276,21 +1221,15 @@ export function buildPlaybackTimeline(
           if (iv.upSec > targetEnd) targetEnd = iv.upSec;
         }
       }
-      if (!matched || targetEnd <= evEnd + 1e-12) continue;
+      if (!matched || targetEnd <= evEnd + EPS) continue;
 
-      const key = isGrandStaff ? String(ev.midi) : `${ev.staffId}:${ev.midi}`;
-      const pitchOnsets = onsetsByKey.get(key);
-      if (pitchOnsets) {
-        for (const nextStart of pitchOnsets) {
-          if (nextStart <= ev.startSec + 1e-6) continue;
-          if (nextStart < targetEnd) targetEnd = nextStart;
-          break;
-        }
+      for (const nextStart of onsetsByKey.get(pedalKey(ev)) ?? []) {
+        if (nextStart <= ev.startSec + 1e-6) continue;
+        if (nextStart < targetEnd) targetEnd = nextStart;
+        break;
       }
       const newDur = Math.max(ev.durationSec, targetEnd - ev.startSec);
-      if (newDur > ev.durationSec + 1e-12) {
-        rawAudioEvents[i] = { ...ev, durationSec: newDur };
-      }
+      if (newDur > ev.durationSec + EPS) rawAudioEvents[i] = { ...ev, durationSec: newDur };
     }
   }
 

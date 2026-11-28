@@ -4,15 +4,19 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-28
+
 ### Added
 
-- An original A minor cadenza in the Playground and theme-aware SVG previews in both READMEs.
-- Integration examples for static sites, Markdown processors, React, Vue, and Obsidian, plus an Obsidian release checklist.
-- An optional sampled piano backend and a source toggle in Obsidian score blocks.
+- Expressive and pedagogical engraving: Volta 1st/2nd endings, Baroque ornaments (`\trill`, `\prall`, `\mordent`, `\turn`), `8va`/`8vb` ottava brackets, piano sustain pedal (`Ped.`/`*`), rolled chord arpeggios, Bravura `cutOut` accidental interlocking, `\breathe`/`\caesura`, measured stem tremolos, `64th`/`128th` flags and rests, partial-chord ties, automatic `\acciaccatura` slurs, octave-transposing clefs (`treble_8`, `treble^8`, `bass_8`, `bass^8`), scale-degree carets (`\deg`), Display/Compact lead-sheet chord symbols (`\ch`), horizontal analysis brackets (`\bracket`), editorial parenthesized noteheads (`\parenthesize`), and cross-staff kneed beaming (`\staffUp`/`\staffDown`).
+- Pluggable `AudioVoiceBackend` interface, subtle musical micro-expression, playback speed control, and optional lazy-loaded `smplr` (`SplendidGrandPiano`) playback in the Playground and Obsidian plugin (with 2.5s offline fallback and built-in offline synth toggle).
+- Pre-bundled Obsidian Community Plugin release build (`npm run build:obsidian`) with `MarkdownRenderChild` lifecycle, zoom, speed, Panorama horizontal scroll view, `</>` score/source toggle, and `@media print` styling.
+- Vectorized `[N]otula` wordmark & icon, theme-aware classical showcase SVGs (Beethoven Op. 13 *Pathétique*, Liszt *Liebestraum* No. 3, Rachmaninoff Op. 3 No. 2), blind-tested `llms.txt`, integration guides (`docs/INTEGRATIONS.md`), and Obsidian release checklist.
 
 ### Changed
 
-- Browser and Obsidian score mounts create SVG nodes directly in the DOM.
+- Browser and Obsidian score mounts build SVG DOM nodes directly without `innerHTML`.
+- Shared debounced `ResizeObserver`, document-level render budgets (`maxBlocks`/`maxInline`), chronological audio event caps, annotation length caps, and Unicode Bidi/control-char sanitization hardened against multi-block and pathological inputs.
 
 ## [0.5.0]
 
