@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NotulaPlayer } from '../src/audio/player.js';
+import { NotulaPlayer, type AudioVoiceBackend } from '../src/audio/index.js';
+import { analyze } from '../src/ir/analyze.js';
+import { parse } from '../src/dsl/parser.js';
+import { buildPlaybackTimeline } from '../src/audio/timeline.js';
 
 const param = () => ({
   value: 0,
@@ -176,6 +179,113 @@ describe('NotulaPlayer playback rate', () => {
   });
 });
 
+describe('NotulaPlayer custom voices', () => {
+  const makeBackend = () => ({
+    noteOn: vi.fn<AudioVoiceBackend['noteOn']>(),
+    stopAll: vi.fn<NonNullable<AudioVoiceBackend['stopAll']>>(),
+    dispose: vi.fn(),
+  });
+
+  it('uses the shared clock, contour routing, and caller-owned context', () => {
+    vi.useFakeTimers();
+    const ctx = new LegacyContext();
+    const audioContext = ctx as unknown as AudioContext;
+    const player = new NotulaPlayer(audioContext);
+    players.push(player);
+    const backend = makeBackend();
+    const onActiveEvents = vi.fn();
+    const onEvent = vi.fn();
+    const score = "a'4\\p\\< ~ a'4 ~ a'4\\f\\! b'4 |.";
+    const reference = buildPlaybackTimeline(analyze(parse(score)), { bpm: 120 });
+    const options = { backend, bpm: 120, playbackRate: 2, onActiveEvents, onEvent };
+    const timeline = player.play(score, options);
+    const base = 1.05;
+    const [first, second] = timeline.events;
+    const [, contour] = ctx.createGain.mock.results.map(result => result.value);
+    const compressor = ctx.createDynamicsCompressor.mock.results[0]!.value;
+    expect(timeline).toEqual(reference);
+    expect(ctx.createOscillator).not.toHaveBeenCalled();
+    expect(contour!.connect).toHaveBeenCalledWith(compressor);
+    expect(backend.noteOn.mock.calls).toEqual([
+      [audioContext, contour, {
+        midi: 69, frequencyHz: 440, startTime: base, durationSec: first!.durationSec / 2,
+        velocity: first!.velocity * 1.02, sustainVelocity: undefined, isGrace: false,
+      }],
+      [audioContext, compressor, {
+        midi: 71, frequencyHz: second!.frequencyHz, startTime: base + 0.75,
+        durationSec: second!.durationSec / 2, velocity: second!.velocity,
+        sustainVelocity: undefined, isGrace: false,
+      }],
+    ]);
+    ctx.currentTime = base + 0.3;
+    vi.advanceTimersByTime(40);
+    expect(onEvent).toHaveBeenLastCalledWith([first!.eventId], 0);
+    expect(onActiveEvents.mock.lastCall?.[0]).toEqual([timeline.visualSpans[1]!.eventId]);
+    expect(onActiveEvents.mock.lastCall?.[1]).toBeCloseTo(0.6, 10);
+    player.stop();
+    expect(backend.stopAll).toHaveBeenCalledExactlyOnceWith(audioContext);
+    expect(backend.dispose).not.toHaveBeenCalled();
+
+    player.play(score, options);
+    expect(backend.dispose).not.toHaveBeenCalled();
+    player.dispose();
+    expect(backend.stopAll).toHaveBeenCalledTimes(2);
+    expect(backend.dispose).toHaveBeenCalledOnce();
+    expect(ctx.close).not.toHaveBeenCalled();
+  });
+
+  it('routes shared output through the compressor and disposes a replaced backend', () => {
+    const { player, context } = setup(LegacyContext);
+    const backend = { ...makeBackend(), sharedOutput: true };
+    const score = "a'4\\p\\< ~ a'4 ~ a'4\\f\\! b'4\\fp |.";
+    const timeline = player.play(score, { backend });
+    const ctx = context();
+    const compressor = ctx.createDynamicsCompressor.mock.results[0]!.value;
+    const first = timeline.events[0]!;
+    expect(first.gainContour!.length).toBeGreaterThan(1);
+    expect(backend.noteOn.mock.calls[0]![1]).toBe(compressor);
+    expect(backend.noteOn.mock.calls[1]![2].sustainVelocity).toBe(0.46);
+    expect(ctx.createGain).toHaveBeenCalledOnce();
+    player.play("c'4");
+    expect(backend.stopAll).toHaveBeenCalledOnce();
+    expect(backend.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('staggers block chords by pitch and leaves grace, rolls, and tremolo timing intact', () => {
+    const { player } = setup(LegacyContext);
+    const backend = makeBackend();
+    const score = "\\grace { <b' d''>16 } <g' c' e'>4 <a' c' f'>32\\arpeggio " +
+      "<d' g' b'>8\\arpeggioDown <e' g' c''>8\\tremolo 32 <e' g' c''>16~ <e' g' c''>16\\tremolo 32";
+    const options = { bpm: 120, playbackRate: 2, backend };
+    const timeline = player.play(score, options);
+    const notes = backend.noteOn.mock.calls.map(call => call[2]);
+    const blockId = timeline.visualSpans.find(span => !span.isGrace)!.eventId;
+    const chord = notes.filter((_, i) => timeline.events[i]!.eventId === blockId);
+    expect(chord.map(note => note.midi)).toEqual([60, 64, 67]);
+    const offsets = chord.map(note => note.startTime - chord[0]!.startTime);
+    for (const delay of offsets) {
+      expect(delay).toBeGreaterThanOrEqual(0);
+      expect(delay).toBeLessThanOrEqual(0.005);
+    }
+    expect(offsets[1]).toBeCloseTo(0.0025, 10);
+    expect(offsets[2]).toBeCloseTo(0.005, 10);
+    expect(chord[1]!.velocity).toBeLessThan(chord[2]!.velocity);
+    expect(notes.filter(note => note.isGrace)).toHaveLength(2);
+    for (const [i, ev] of timeline.events.entries()) {
+      const note = notes[i]!;
+      expect(note.durationSec).toBeGreaterThan(0);
+      const nominalStart = 1.05 + ev.startSec / 2;
+      if (ev.eventId === blockId) {
+        expect(note.startTime + note.durationSec).toBeCloseTo(nominalStart + ev.durationSec / 2, 10);
+      } else {
+        expect(note.startTime).toBe(nominalStart);
+        expect(note.durationSec).toBe(ev.durationSec / 2);
+      }
+    }
+    expect(timeline.visualSpans).toEqual(buildPlaybackTimeline(analyze(parse(score)), options).visualSpans);
+  });
+});
+
 describe('NotulaPlayer piano synthesis', () => {
   it('caches the harmonic wave per context and pans by register', () => {
     const { player, context } = setup(PianoContext);
@@ -243,8 +353,9 @@ describe('NotulaPlayer piano synthesis', () => {
       expect(filter.type).toBe('lowpass');
       expect(cutoffTime).toBeCloseTo(start, 10);
       expect(cutoff).toBeLessThanOrEqual(ctx.sampleRate * 0.45);
-      expect(cutoff).toBeGreaterThanOrEqual(1800 + 2700 * 0.98 * event.velocity + 2000 * register);
-      expect(cutoff).toBeLessThanOrEqual(1800 + 2700 * 1.02 * event.velocity + 2000 * register);
+      const velocity = Math.min(1, event.velocity * (event.expression?.downbeat ? 1.02 : 1));
+      expect(cutoff).toBeGreaterThanOrEqual(1800 + 2700 * 0.98 * velocity + 2000 * register);
+      expect(cutoff).toBeLessThanOrEqual(1800 + 2700 * 1.02 * velocity + 2000 * register);
       expect(warmFloor).toBeCloseTo(680 + 950 * register, 10);
       expect(warmTime).toBeCloseTo(start + Math.min(0.19, duration), 10);
 

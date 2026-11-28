@@ -50,6 +50,7 @@
   "devDependencies": {
     "obsidian": "1.14.4",
     "opentype.js": "^2.0.0",
+    "smplr": "^1.2.1",
     "terser": "^5.51.4",
     "typescript": "^5.8.0",
     "vite": "^6.2.0",

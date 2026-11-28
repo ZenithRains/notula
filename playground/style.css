@@ -245,8 +245,18 @@ body {
   color: var(--text);
 }
 
-#speedSelect {
+#speedSelect,
+#soundSelect {
   min-height: 28px;
+}
+
+#soundStatus {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+#soundStatus:empty {
+  display: none;
 }
 
 .prose-showcase {
