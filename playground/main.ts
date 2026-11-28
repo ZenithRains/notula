@@ -17,7 +17,7 @@ import {
   type RenderOptions,
 } from '../src/index.js';
 import { createPanoramaScroll } from '../src/integrations/panorama-scroll.js';
-import { furElise, moonlight, prelude20, raindrop } from './classical-presets.js';
+import { cadenzaShowcase, furElise, moonlight, prelude20, raindrop } from './classical-presets.js';
 
 interface Preset {
   readonly label: string;
@@ -523,6 +523,7 @@ bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
   { label: '34. Chopin — Prelude Op. 28 No. 20 (Harmonic Analysis)', code: prelude20 },
   { label: '35. Beethoven — Moonlight Sonata I (mm. 3–6)', code: moonlight },
   { label: '36. Chopin — Raindrop Prelude Op. 28 No. 15 (mm. 5–8)', code: raindrop },
+  { label: '37. Expressive Cadenza Showcase', code: cadenzaShowcase },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';
@@ -978,11 +979,10 @@ standaloneToggle.addEventListener('change', () => {
 bpmInput.addEventListener('input', updateBpmUi);
 
 async function loadGrandBackend(ctx: AudioContext): Promise<AudioVoiceBackend> {
-  const { SplendidGrandPiano } = await import('smplr');
+  const { SampleLoader, Scheduler, SplendidGrandPiano } = await import('smplr');
   const output = ctx.createGain();
   const requests = new AbortController();
-  const piano = SplendidGrandPiano(ctx, {
-    destination: output,
+  const loader = SampleLoader(ctx, {
     storage: {
       async fetch(url) {
         const response = await fetch(url, { signal: requests.signal });
@@ -991,8 +991,50 @@ async function loadGrandBackend(ctx: AudioContext): Promise<AudioVoiceBackend> {
       },
     },
   });
+  const scheduler = Scheduler(ctx);
+  let decodedBuffers = 0;
+  let failed = false;
+  const fail = () => {
+    if (failed) return;
+    failed = true;
+    const request = playbackRequest;
+    // Let the scheduler finish dispatching before disposing it.
+    queueMicrotask(() => {
+      const replay = request === playbackRequest && player === grandPlayer && player.isPlaying();
+      markGrandLoadFailed();
+      grandPlayer?.dispose();
+      if (replay) void playFromStart();
+    });
+  };
+  const piano = SplendidGrandPiano(ctx, {
+    destination: output,
+    loader: {
+      async load(preset, options) {
+        const buffers = await loader.load(preset, typeof options === 'function' ? { onProgress: options } : options);
+        decodedBuffers = buffers.size;
+        return buffers;
+      },
+    },
+    scheduler: {
+      schedule(event, dispatch) {
+        return scheduler.schedule(event, scheduled => {
+          if (failed || typeof scheduled !== 'object') return;
+          let started = false;
+          try {
+            // start() returns a stop function even if dispatch creates no voice.
+            dispatch({ ...scheduled, onStart: () => { started = true; } });
+            if (!started) fail();
+          } catch {
+            fail();
+          }
+        });
+      },
+      stop: () => scheduler.stop(),
+    },
+  });
   try {
     await piano.ready;
+    if (decodedBuffers === 0) throw new Error('No piano samples decoded');
   } catch (error) {
     requests.abort();
     piano.dispose();
@@ -1003,30 +1045,43 @@ async function loadGrandBackend(ctx: AudioContext): Promise<AudioVoiceBackend> {
   return {
     sharedOutput: true,
     noteOn(_ctx, dest, note) {
-      if (destination !== dest) {
-        output.connect(dest);
-        destination = dest;
+      if (failed) return;
+      try {
+        if (destination !== dest) {
+          output.connect(dest);
+          destination = dest;
+        }
+        piano.start({
+          note: note.midi,
+          time: note.startTime,
+          duration: note.durationSec,
+          velocity: Math.round(note.velocity * 127),
+        });
+      } catch {
+        fail();
       }
-      piano.start({
-        note: note.midi,
-        time: note.startTime,
-        duration: note.durationSec,
-        velocity: Math.round(note.velocity * 127),
-      });
     },
     stopAll() {
       piano.stop();
+      scheduler.stop();
       output.disconnect();
       destination = undefined;
     },
     dispose() {
+      scheduler.stop();
       piano.dispose();
     },
   };
 }
 
+function markGrandLoadFailed(): void {
+  grandBackend = undefined;
+  grandLoadFailed = true;
+  if (soundSelect.value === 'smplr') soundStatus.textContent = 'Offline fallback';
+}
+
 async function prepareGrandPiano(): Promise<AudioVoiceBackend | undefined> {
-  soundStatus.textContent = 'Loading piano…';
+  if (!grandLoadFailed) soundStatus.textContent = 'Loading piano…';
   try {
     if (!grandContext) {
       const AudioCtx = window.AudioContext ??
@@ -1040,6 +1095,7 @@ async function prepareGrandPiano(): Promise<AudioVoiceBackend | undefined> {
       // Safari may require a resume request in the original user gesture.
       void grandContext.resume().catch(() => {});
     }
+    if (grandLoadFailed) return undefined;
     if (grandContext) {
       grandBackend ??= loadGrandBackend(grandContext).catch(() => undefined);
       const backend = await grandBackend;
@@ -1051,8 +1107,7 @@ async function prepareGrandPiano(): Promise<AudioVoiceBackend | undefined> {
   } catch {
     // Context creation can also fail on browsers with audio disabled.
   }
-  grandLoadFailed = true;
-  if (soundSelect.value === 'smplr') soundStatus.textContent = 'Offline fallback';
+  markGrandLoadFailed();
   return undefined;
 }
 
@@ -1092,10 +1147,7 @@ speedSelect.addEventListener('change', () => {
 soundSelect.addEventListener('change', () => {
   stopPlaybackUi();
   if (soundSelect.value === 'smplr') {
-    if (grandLoadFailed) {
-      grandBackend = undefined;
-      grandLoadFailed = false;
-    }
+    grandLoadFailed = false;
     void prepareGrandPiano();
   } else {
     soundStatus.textContent = '';

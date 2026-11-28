@@ -382,7 +382,8 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     const hostB = append(root, makeEl('section', 'host-b', '', 720));
 
     const pre1 = append(hostA, makeEl('pre'));
-    const code1 = append(pre1, makeEl('code', 'language-notula', "\\clef treble c'4 d'4 e'4 f'4 |."));
+    const code1 = append(pre1, makeEl('code', 'language-notula',
+      "\\clef treble c'4 d'4 e'4 f'4 | g'4 a'4 b'4 c''4 | d''4 c''4 b'4 a'4 | g'1 |."));
     const pre2 = append(hostA, makeEl('pre'));
     const code2 = append(pre2, makeEl('code', 'language-notula', "\\clef treble g'4 a'4 b'4 c''4 |."));
     const pre3 = append(hostB, makeEl('pre'));
@@ -465,6 +466,12 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(resized[0]).not.toBe(initial[0]);
       expect(resized[1]).not.toBe(initial[1]);
       expect(resized[2]).toBe(initial[2]);
+      for (const [index, code] of [code1, code2].entries()) {
+        expect(readSvgTree(resized[index]!)).toEqual(renderToSvgTree(code.textContent, {
+          standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 28,
+        }));
+      }
+      expect(resized[0]!.getAttribute('viewBox')).not.toBe(initial[0]!.getAttribute('viewBox'));
 
       handle.destroy();
       expect(obs.disconnected).toBe(true);
@@ -685,8 +692,9 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const blockEl = makeMockEl('div', '', '', 0);
       const children: ObsidianChildLike[] = [];
 
+      const score = "\\clef treble <c' e' g'>4 d'4 e'4 f'4 | g'4 a'4 b'4 c''4 | d''4 c''4 b'4 a'4 | g'1 |.";
       blockProcessor(
-        "\\clef treble <c' e' g'>4 d'4 e'4 f'4 | g'4 a'4 b'4 c''4 | d''4 c''4 b'4 a'4 | g'1 |.",
+        score,
         blockEl as unknown as HTMLElement,
         mockMarkdownContext(blockEl, children)
       );
@@ -745,6 +753,10 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const svgBeforeResize = stage.children[0];
       observers[0]!.cb([{ target: blockEl as unknown as Element, contentRect: { width: 360 } }]);
       expect(stage.children[0]).not.toBe(svgBeforeResize);
+      expect(readSvgTree(stage.children[0]!)).toEqual(renderToSvgTree(score, {
+        standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 27.5,
+      }));
+      expect(stage.children[0]!.getAttribute('viewBox')).not.toBe(svgBeforeResize!.getAttribute('viewBox'));
       expect(wrap.children[0]).toBe(toolbar);
 
       // Rest-only blocks still offer score controls.
@@ -834,7 +846,10 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
         expect(notes.children[0]).toBe(initialSvg);
         resize(observer, el, 360);
         expect(notes.children[0]).not.toBe(initialSvg);
-        expect(notes.children[0]?.tagName).toBe('svg');
+        expect(readSvgTree(notes.children[0]!)).toEqual(renderToSvgTree(source, {
+          standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 27.5,
+        }));
+        expect(notes.children[0]!.getAttribute('viewBox')).not.toBe(initialSvg!.getAttribute('viewBox'));
       }
 
       const readingView = makeMockEl('div', '', '', 0);
@@ -880,7 +895,14 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const postObserver = observers.at(-1)!;
       const beforeMount = processedBlocks.map((el) => el.children[0]);
       resize(postObserver, readingView, 360);
-      expect(processedBlocks.map((el) => el.children[0])).not.toEqual(beforeMount);
+      for (const [index, block] of processedBlocks.entries()) {
+        const resized = block.children[0]!;
+        expect(resized).not.toBe(beforeMount[index]);
+        expect(readSvgTree(resized)).toEqual(renderToSvgTree(obsidianFences[index]!, {
+          standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 28,
+        }));
+        expect(resized.getAttribute('viewBox')).not.toBe(beforeMount[index]!.getAttribute('viewBox'));
+      }
       postProcess(readingView as unknown as HTMLElement, context);
       expect(activeChildren).toHaveLength(4);
       expect(observers.at(-1)).toBe(postObserver);

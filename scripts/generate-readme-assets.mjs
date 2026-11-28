@@ -1,11 +1,22 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { compile, emitSvg } from '../dist-lib/index.js';
-import { furElise, prelude20 } from '../playground/classical-presets.ts';
+import { cadenzaShowcase, furElise, prelude20 } from '../playground/classical-presets.ts';
 
 const output = new URL('../docs/assets/', import.meta.url);
 const themes = { light: '#1c1917', dark: '#e7e5e4' };
 const width = 840;
 const paddingX = 1.8;
+
+function logo(color) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 40" width="48" height="40">
+  <path d="M3 12h42M3 17h42M3 22h42M3 27h42M3 32h42" fill="none" stroke="${color}" stroke-width="1.4" opacity=".52"/>
+  <path d="M15 24V8L36 3v21h-3V9l-15 3.6V24z" fill="${color}"/>
+  <g fill="${color}">
+    <ellipse cx="12.5" cy="25" rx="6" ry="3.8" transform="rotate(-24 12.5 25)"/>
+    <ellipse cx="30.5" cy="25" rx="6" ry="3.8" transform="rotate(-24 30.5 25)"/>
+  </g>
+</svg>`;
+}
 
 // Small original serif outlines for the Roman analysis alphabet, in em units.
 const roman = {
@@ -38,7 +49,10 @@ function outlineRomanNumerals(svg) {
 }
 
 await mkdir(output, { recursive: true });
-for (const [name, source] of Object.entries({ hero: furElise, pedagogy: prelude20 })) {
+for (const [theme, color] of Object.entries(themes)) {
+  await writeFile(new URL(`logo-${theme}.svg`, output), `${logo(color)}\n`);
+}
+for (const [name, source] of Object.entries({ hero: furElise, pedagogy: prelude20, cadenza: cadenzaShowcase })) {
   const { diagnostics, layout } = compile(source, { standalone: true });
   if (diagnostics.length || layout.systems?.length !== 1) {
     throw new Error(`${name}: expected one system and zero diagnostics. ${JSON.stringify(diagnostics)}`);

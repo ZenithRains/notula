@@ -13,7 +13,7 @@ const param = () => ({
   setTargetAtTime: vi.fn(),
 });
 
-const gainNode = () => ({ gain: param(), connect: vi.fn() });
+const gainNode = () => ({ gain: param(), connect: vi.fn(), disconnect: vi.fn() });
 const oscillator = () => ({
   type: '',
   frequency: param(),
@@ -184,6 +184,44 @@ describe('NotulaPlayer custom voices', () => {
     noteOn: vi.fn<AudioVoiceBackend['noteOn']>(),
     stopAll: vi.fn<NonNullable<AudioVoiceBackend['stopAll']>>(),
     dispose: vi.fn(),
+  });
+
+  it.each(['running', 'suspended'])('aborts a throwing backend with a %s context and can replay', async (state) => {
+    class ResumableContext extends LegacyContext {
+      override state = state;
+      resume = vi.fn(async () => { this.state = 'running'; });
+    }
+
+    const { player, context } = setup(ResumableContext);
+    const backend = makeBackend();
+    backend.noteOn.mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+      throw new Error('Voice failed');
+    });
+    backend.stopAll.mockImplementationOnce(() => { throw new Error('Backend cleanup failed'); });
+    const onActiveEvents = vi.fn();
+    const onEnd = vi.fn();
+
+    expect(() => player.play("c'4 d'4 |.", { backend, onActiveEvents, onEnd })).not.toThrow();
+    const ctx = context();
+    if (state === 'suspended') {
+      expect(ctx.resume).toHaveBeenCalledOnce();
+      expect(backend.noteOn).not.toHaveBeenCalled();
+      await Promise.resolve();
+    }
+
+    expect(backend.noteOn).toHaveBeenCalledTimes(2);
+    expect(backend.stopAll).toHaveBeenCalledOnce();
+    expect(ctx.createGain.mock.results[0]!.value.disconnect).toHaveBeenCalledOnce();
+    expect(player.isPlaying()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(onActiveEvents).toHaveBeenCalledExactlyOnceWith([], 0);
+    expect(onEnd).toHaveBeenCalledOnce();
+
+    player.play("e'4", { waveform: 'triangle' });
+    expect(backend.stopAll).toHaveBeenCalledOnce();
+    expect(backend.dispose).toHaveBeenCalledOnce();
+    expect(ctx.createOscillator).toHaveBeenCalledOnce();
+    expect(player.isPlaying()).toBe(true);
   });
 
   it('uses the shared clock, contour routing, and caller-owned context', () => {

@@ -1,4 +1,4 @@
-import { MockElement, mockDocument, SVG_NS } from './helpers/dom.js';
+import { MockElement, mockDocument, readSvgTree, SVG_NS } from './helpers/dom.js';
 import { describe, expect, it } from 'vitest';
 import { createNotulaObsidianPluginClass, type ObsidianChildLike } from '../src/integrations/obsidian.js';
 import {
@@ -231,7 +231,8 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       const registeredHandler = obsPlugin.codeProcessors.get('notula');
       const blockEl = makeMockEl(0);
       const childrenAdded: ObsidianChildLike[] = [];
-      registeredHandler!("\\clef treble c'4 d'4 e'4 f'4 |.", blockEl as unknown as HTMLElement,
+      const score = "\\clef treble c'4 d'4 e'4 f'4 | g'4 a'4 b'4 c''4 | d''4 c''4 b'4 a'4 | g'1 |.";
+      registeredHandler!(score, blockEl as unknown as HTMLElement,
         mockMarkdownContext(blockEl, childrenAdded));
       expect(childrenAdded.length).toBe(1);
       let disposals = 0;
@@ -246,6 +247,10 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       playBtn.textContent = '■';
       obsRecords[0]!.cb([{ contentRect: { width: 360 } }]);
       expect(stage.children[0]).not.toBe(initialSvg);
+      expect(readSvgTree(stage.children[0]!)).toEqual(distIndex.renderToSvgTree(score, {
+        standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 27.5,
+      }));
+      expect(stage.children[0]!.getAttribute('viewBox')).not.toBe(initialSvg!.getAttribute('viewBox'));
       expect(playBtn.textContent).toBe('■');
       childrenAdded[0]!.unload();
       expect(obsRecords[0]!.disconnected).toBe(true);

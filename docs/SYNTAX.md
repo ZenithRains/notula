@@ -1,6 +1,6 @@
 # Notula syntax
 
-Enter a short score in the [Playground](https://zenithrains.github.io/notula/) or pass it to `renderToString`. A percent sign starts a comment that lasts to the end of the line.
+Enter a short score in the [local Playground](../README.md#local-playground) (`npm ci && npm run dev`) or pass it to `renderToString`. A percent sign starts a comment that lasts to the end of the line.
 
 ```text
 \clef treble \key g \major \time 3/4
@@ -71,4 +71,4 @@ Use `<< { ... } \\ { ... } >>` for two simultaneous voices in one staff. Use `\g
 
 Use `standalone: true` to embed music glyph outlines in the SVG. Text annotations can still use text fonts. The README previews outline their Roman numerals during asset generation.
 
-Notula supports up to two voices per staff. It is designed for short examples in a single SVG, with system wrapping in display mode. See [Markdown and Obsidian integration](../examples/obsidian-plugin/README.md) for embedding in notes.
+Notula supports up to two voices per staff. It is designed for short examples in a single SVG, with system wrapping in display mode. See [Integrations](INTEGRATIONS.md) for embedding in websites and notes.
