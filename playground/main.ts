@@ -491,6 +491,23 @@ bes'2\\ch "Bb6"_"I"( a'8 g'8 f'4) |.
 }
 `,
   },
+  {
+    label: '32. Cross-Staff Kneed Beaming (Piano Arpeggio)',
+    wrapWidth: 52,
+    code: String.raw`\grandStaff {
+  \staff { \clef treble \time 2/4 s2\p\< | s2\mf | s2\> | s2\p |. }
+  \staff {
+    \clef bass \time 2/4
+    << { c16[ g \staffUp c' e'( g'8) e'16 \staffDown g] |
+         d16[ a \staffUp d' f' a'8 f'16 \staffDown a] |
+         g,16[ d \staffUp g' b' a'8 f'16 \staffDown d] |
+         c16[ g \staffUp c' e' g'8 e'16 \staffDown c] |. }
+       \\
+       { c,2\sustainOn | d,2\sustainOff\sustainOn | g,2\sustainOff\sustainOn | c,2\sustainOff |. } >>
+  }
+}
+`,
+  },
 ];
 
 const MICRO_SAMPLE_EXPR = '\\rn "V^6_5/V"';

@@ -2,11 +2,10 @@ import type { BaseDurationDen } from '../dsl/ast.js';
 import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { ACCIDENTAL_CONSTANTS } from './accidentals.js';
 import { getItemBBox } from './annotations.js';
-import { GRACE_CONSTANTS } from './grace.js';
+import { GRACE_CONSTANTS, graceItemBBox } from './grace.js';
 import { ARPEGGIO_CONSTANTS, BREATH_CONSTANTS, PAREN_CONSTANTS } from './stems-chords.js';
 import {
-  shiftItemX,
-  shiftItemY,
+  shiftItem,
   type BBox,
   type BraceShape,
   type ColumnLayout,
@@ -24,9 +23,9 @@ function headShapeCategory(den: BaseDurationDen): 'whole' | 'half' | 'black' {
 }
 
 const mapShiftX = <T extends LayoutItem>(arr: readonly T[], dx: number): T[] =>
-  arr.map((it) => shiftItemX(it, dx));
+  arr.map((it) => shiftItem(it, 'x', dx));
 const optShiftX = <T extends LayoutItem>(it: T | null, dx: number): T | null =>
-  it ? shiftItemX(it, dx) : null;
+  it ? shiftItem(it, 'x', dx) : null;
 
 export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
   if (Math.abs(dx) < 1e-9) return col;
@@ -35,12 +34,12 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
     heads: col.heads.map((h) => ({
       ...h,
       dx: h.dx + dx,
-      glyph: shiftItemX(h.glyph, dx),
+      glyph: shiftItem(h.glyph, 'x', dx),
       ...(h.parentheses
         ? {
             parentheses: [
-              shiftItemX(h.parentheses[0], dx),
-              shiftItemX(h.parentheses[1], dx),
+              shiftItem(h.parentheses[0], 'x', dx),
+              shiftItem(h.parentheses[1], 'x', dx),
             ] as const,
           }
         : {}),
@@ -88,7 +87,8 @@ export function shiftColumnLocalX(col: ColumnLayout, dx: number): ColumnLayout {
 
 function collectColumnXRange(
   col: ColumnLayout,
-  includeBreath: boolean
+  includeBreath: boolean,
+  includeGrace = true
 ): { left: number; right: number } {
   let left = Infinity;
   let right = -Infinity;
@@ -117,7 +117,9 @@ function collectColumnXRange(
     const ht = col.unBeamedStem.thickness / 2;
     spanX(col.unBeamedStem.x1 - ht, col.unBeamedStem.x1 + ht);
   }
-  for (const gi of col.graceItems) spanB(getItemBBox(gi));
+  if (includeGrace) {
+    for (const item of col.graceItems) spanB(graceItemBBox(item));
+  }
   return { left, right };
 }
 
@@ -147,25 +149,52 @@ function boxesOverlapY(a: BBox, b: BBox, padY: number): boolean {
   return a.minY < b.maxY + padY && a.maxY + padY > b.minY;
 }
 
-function boxesOverlap2D(a: BBox, b: BBox, padX = 0, padY = 0): boolean {
-  return (
-    a.minX < b.maxX + padX &&
-    a.maxX + padX > b.minX &&
-    a.minY < b.maxY + padY &&
-    a.maxY + padY > b.minY
-  );
-}
-
-function itemsBBox(items: readonly LayoutItem[]): BBox {
+function itemsBBox(items: readonly LayoutItem[], bounds = getItemBBox): BBox {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const it of items) {
-    const b = getItemBBox(it);
+    const b = bounds(it);
     minX = Math.min(minX, b.minX);
     minY = Math.min(minY, b.minY);
     maxX = Math.max(maxX, b.maxX);
     maxY = Math.max(maxY, b.maxY);
   }
   return { minX, minY, maxX, maxY };
+}
+
+export function placeSimultaneousGracePrefixes(
+  cols: readonly ColumnLayout[],
+  metrics: SmuflMetrics
+): readonly ColumnLayout[] {
+  if (cols.length < 2 || !cols.some((col) => col.graceItems.length > 0)) return cols;
+
+  // Reserve a pre-beat region to the left of the final ink in every voice.
+  const halfStem = metrics.engravingDefaults.stemThickness / 2;
+  let beatLeft = Infinity;
+  for (const col of cols) {
+    beatLeft = Math.min(beatLeft, collectColumnXRange(col, false, false).left);
+    if (col.isBeamed && col.stemCenterXRel !== null) {
+      beatLeft = Math.min(beatLeft, col.stemCenterXRel - halfStem);
+    }
+  }
+  const placed: BBox[] = [];
+  return cols.map((col) => {
+    if (col.graceItems.length === 0) return col;
+    const box = itemsBBox(col.graceItems, graceItemBBox);
+    let right = beatLeft - GRACE_CONSTANTS.toHostGap;
+    for (const prev of placed) {
+      if (boxesOverlapY(box, prev, 0.25)) right = Math.min(right, prev.minX - GRACE_CONSTANTS.colGap);
+    }
+    const dx = Math.min(0, right - box.maxX);
+    placed.push({ ...box, minX: box.minX + dx, maxX: box.maxX + dx });
+    if (dx === 0) return col;
+    const source = col.acciaccaturaSlurSource;
+    return {
+      ...col,
+      graceItems: mapShiftX(col.graceItems, dx),
+      acciaccaturaSlurSource: source && { ...source, x: source.x + dx },
+      leftExtent: Math.min(col.leftExtent, box.minX + dx),
+    };
+  });
 }
 
 interface AccidentalUnit {
@@ -363,7 +392,7 @@ function resolveCrossVoiceDots(
         takenSteps.add(targetStep);
         resolvedStepFor.set(origStep, targetStep);
       }
-      newV2Dots.push(targetStep === origStep ? dot : shiftItemY(dot, targetStep * 0.5 - dot.y));
+      newV2Dots.push(targetStep === origStep ? dot : shiftItem(dot, 'y', targetStep * 0.5 - dot.y));
     }
     v2Dots = newV2Dots;
   }
@@ -405,7 +434,7 @@ function resolveCrossVoiceBreathMarks(
         : BREATH_CONSTANTS.commaGap;
     let bg = col.breathGlyph;
     if (Number.isFinite(maxRight) && bg.bbox.minX < maxRight + gap - 1e-6) {
-      bg = shiftItemX(bg, maxRight + gap - bg.bbox.minX);
+      bg = shiftItem(bg, 'x', maxRight + gap - bg.bbox.minX);
     }
     return recomputeColumnExtents({ ...col, breathGlyph: bg });
   };
@@ -430,6 +459,24 @@ function buildRestLedgerLine(rest: GlyphBox, metrics: SmuflMetrics): LineShape {
   };
 }
 
+export function shiftPolyphonicRest(
+  col: ColumnLayout, obstacles: readonly BBox[], dir: 1 | -1, metrics: SmuflMetrics, x = 0
+): ColumnLayout {
+  if (col.event.kind !== 'rest' || !col.restGlyph) return col;
+  let r = col.restGlyph;
+  const { minX, maxX } = r.bbox;
+  const nearby = obstacles.filter((b) => minX + x < b.maxX + 0.15 && maxX + x > b.minX - 0.15);
+  while (nearby.some((b) => boxesOverlapY(r.bbox, b, 0.3))) r = shiftItem(r, 'y', dir);
+  const dy = r.y - col.restGlyph.y;
+  if (dy === 0) return col;
+  return recomputeColumnExtents({
+    ...col,
+    restGlyph: r,
+    dots: col.dots.map((d) => shiftItem(d, 'y', dy)),
+    ledgerLines: col.event.baseDen <= 2 && Math.abs(r.y) >= 3 ? [buildRestLedgerLine(r, metrics)] : [],
+  });
+}
+
 function resolveRestCollision(
   v1: ColumnLayout,
   v2: ColumnLayout,
@@ -446,26 +493,8 @@ function resolveRestCollision(
     return boxes;
   };
 
-  const shiftRestVoice = (col: ColumnLayout, opp: ColumnLayout, dir: 1 | -1): ColumnLayout => {
-    if (col.event.kind !== 'rest' || !col.restGlyph) return col;
-    const oppBoxes = collectBoxes(opp);
-    let r = col.restGlyph;
-    for (let iter = 0; iter < 5 && oppBoxes.some((ob) => boxesOverlap2D(r.bbox, ob, 0.15, 0.3)); iter++) {
-      r = shiftItemY(r, dir);
-    }
-    const rLedgers =
-      col.event.baseDen <= 2 && dir * r.y >= 3.0 ? [buildRestLedgerLine(r, metrics)] : [];
-    const dy = r.y - col.restGlyph.y;
-    return recomputeColumnExtents({
-      ...col,
-      restGlyph: r,
-      dots: col.dots.map((d) => shiftItemY(d, dy)),
-      ledgerLines: rLedgers,
-    });
-  };
-
-  const curV1 = shiftRestVoice(v1, v2, 1);
-  const curV2 = shiftRestVoice(v2, curV1, -1);
+  const curV1 = shiftPolyphonicRest(v1, collectBoxes(v2), 1, metrics);
+  const curV2 = shiftPolyphonicRest(v2, collectBoxes(curV1), -1, metrics);
 
   return resolveCrossVoiceDots(curV1, curV2);
 }
@@ -521,37 +550,6 @@ export function resolveVoicePairCollision(
           ? v2.accidentals.map((a) => ({ ...a, sourceIds: mergedIds }))
           : v1.accidentals.map((a) => ({ ...a, sourceIds: mergedIds }));
 
-      const shiftGraceClear = (
-        items: readonly LayoutItem[],
-        avoidBox?: BBox
-      ): { items: LayoutItem[]; dx: number } => {
-        if (items.length === 0) return { items: [], dx: 0 };
-        const box = itemsBBox(items);
-        let dx = 0;
-        if (v1Accidentals.length > 0 && Number.isFinite(box.maxX)) {
-          const minAccLeft = itemsBBox(v1Accidentals).minX;
-          const reqMax = minAccLeft - GRACE_CONSTANTS.toHostGap;
-          if (Number.isFinite(reqMax) && box.maxX > reqMax) dx = reqMax - box.maxX;
-        }
-        if (avoidBox && Number.isFinite(avoidBox.minX)) {
-          const shifted = { minX: box.minX + dx, minY: box.minY, maxX: box.maxX + dx, maxY: box.maxY };
-          if (boxesOverlap2D(shifted, avoidBox, GRACE_CONSTANTS.colGap, 0.25)) {
-            dx += avoidBox.minX - GRACE_CONSTANTS.colGap - shifted.maxX;
-          }
-        }
-        return { items: dx === 0 ? [...items] : mapShiftX(items, dx), dx };
-      };
-      const v1GraceRes = shiftGraceClear(v1.graceItems);
-      const v2GraceRes = shiftGraceClear(
-        v2.graceItems,
-        v1GraceRes.items.length > 0 ? itemsBBox(v1GraceRes.items) : undefined
-      );
-      const shiftSlurSource = (
-        src: ColumnLayout['acciaccaturaSlurSource'],
-        dx: number
-      ): ColumnLayout['acciaccaturaSlurSource'] =>
-        src && dx !== 0 ? { ...src, x: src.x + dx } : src;
-
       const v2Parens = v2.heads[0]?.parentheses;
       const mergedV1Heads = v1.heads.map((h) => {
         const p1Pair = h.parentheses;
@@ -580,10 +578,6 @@ export function resolveVoicePairCollision(
         accidentals: v1Accidentals,
         ledgerLines: v1.ledgerLines.map((l) => ({ ...l, sourceIds: mergedIds })),
         dots: v1.dots.map((d) => ({ ...d, sourceIds: mergedIds })),
-        graceItems: v1GraceRes.items,
-        ...(v1.acciaccaturaSlurSource
-          ? { acciaccaturaSlurSource: shiftSlurSource(v1.acciaccaturaSlurSource, v1GraceRes.dx) }
-          : {}),
       });
       v2 = recomputeColumnExtents({
         ...v2,
@@ -594,10 +588,6 @@ export function resolveVoicePairCollision(
         accidentals: [],
         ledgerLines: [],
         dots: [],
-        graceItems: v2GraceRes.items,
-        ...(v2.acciaccaturaSlurSource
-          ? { acciaccaturaSlurSource: shiftSlurSource(v2.acciaccaturaSlurSource, v2GraceRes.dx) }
-          : {}),
         unisonMergedIntoV1: true,
       });
     } else {
@@ -729,5 +719,51 @@ export function buildGrandStaffBrace(xRight: number, yTop: number, yBot: number)
       minY: yBot,
       maxY: yTop,
     },
+  };
+}
+
+export function resolveVisualStaffCollisions(cols: readonly ColumnLayout[], metrics: SmuflMetrics): readonly ColumnLayout[] {
+  const placed = [...cols];
+  let up = cols.findIndex((col) => col.stemDir === 'up');
+  let down = cols.findIndex((col) => col.stemDir === 'down');
+  if ((up < 0 || down < 0) && cols.length > 1 && cols.slice(0, 2).some((col) => col.restGlyph)) {
+    up = 0;
+    down = 1;
+  }
+  let right = -Infinity;
+  if (up >= 0 && down >= 0) {
+    const pair = resolveVoicePairCollision(cols[up]!, cols[down]!, metrics);
+    placed[up] = pair.v1;
+    placed[down] = pair.v2;
+    right = Math.max(pair.v1.rightExtent, pair.v2.rightExtent);
+  }
+  for (let i = 0; i < placed.length; i++) {
+    if (up >= 0 && down >= 0 && (i === up || i === down)) continue;
+    const col = placed[i]!;
+    const dx = Math.max(0, right + 0.25 - col.leftExtent);
+    placed[i] = shiftColumnLocalX(col, dx);
+    right = placed[i]!.rightExtent;
+  }
+  return placeSimultaneousGracePrefixes(placed, metrics);
+}
+
+/** Express link geometry in another staff's coordinate frame. */
+export function shiftColumnForLink(col: ColumnLayout, dy: number): ColumnLayout {
+  const move = <T extends LayoutItem>(item: T) => shiftItem(item, 'y', dy);
+  return {
+    ...col,
+    heads: col.heads.map((h) => ({
+      ...h, y: h.y + dy, glyph: move(h.glyph),
+      ...(h.parentheses ? { parentheses: [move(h.parentheses[0]), move(h.parentheses[1])] as const } : {}),
+    })),
+    accidentals: col.accidentals.map(move),
+    dots: col.dots.map(move),
+    ledgerLines: col.ledgerLines.map(move),
+    restGlyph: col.restGlyph && move(col.restGlyph),
+    breathGlyph: col.breathGlyph && move(col.breathGlyph),
+    tremoloGlyph: col.tremoloGlyph && move(col.tremoloGlyph),
+    graceItems: col.graceItems.map(move),
+    unBeamedStem: col.unBeamedStem && move(col.unBeamedStem),
+    unBeamedFlag: col.unBeamedFlag && move(col.unBeamedFlag),
   };
 }

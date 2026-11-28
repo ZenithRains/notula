@@ -288,6 +288,7 @@ export type AstStatement =
       readonly bracketMarks?: readonly BracketMarkAst[];
       readonly span: Span;
     }
+  | { readonly kind: 'staffSwitch'; readonly visualStaffIndex: 0 | 1; readonly span: Span }
   | {
       readonly kind: 'beamOpen';
       readonly span: Span;

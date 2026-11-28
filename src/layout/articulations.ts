@@ -638,7 +638,11 @@ export function layoutDynamicsAndHairpins(
   hairpinFragments: readonly HairpinFragmentInput[],
   existingItems: readonly LayoutItem[],
   palette: Readonly<Record<string, string>> | undefined,
-  metrics: SmuflMetrics
+  metrics: SmuflMetrics,
+  gap?: {
+    readonly side: 'above' | 'below';
+    readonly oppositeEdge: (minX: number, maxX: number) => number;
+  }
 ): { dynamicItems: GlyphBox[]; hairpinItems: LineShape[] } {
   if (dynamicAnchors.length === 0 && hairpinFragments.length === 0) {
     return { dynamicItems: [], hairpinItems: [] };
@@ -692,6 +696,37 @@ export function layoutDynamicsAndHairpins(
     }
 
     if (!Number.isFinite(baselineY)) continue;
+
+    if (gap?.side === side) {
+      const blocked = (x0: number, x1: number, minY: number, maxY: number) => {
+        const edge = gap.oppositeEdge(x0, x1);
+        return isBelow ? baselineY + minY < edge + ARTICULATION_CONSTANTS.dynamicGap
+          : baselineY + maxY > edge - ARTICULATION_CONSTANTS.dynamicGap;
+      };
+      if (
+        dynGroup.some(({ anchorX, spec }) =>
+          blocked(anchorX + spec.leftInkRel, anchorX + spec.rightInkRel, spec.minYRel, spec.maxYRel)) ||
+        hpGroup.some((h) => {
+          const radius = HAIRPIN_CONSTANTS.halfAperture * Math.max(h.leftFraction, h.rightFraction) + capR;
+          return blocked(h.x0 - capR, h.x1 + capR, opticalCenterOffset - radius, opticalCenterOffset + radius);
+        })
+      ) {
+        const outboard = isBelow ? 'above' : 'below';
+        const placed = layoutDynamicsAndHairpins(
+          dynamicAnchors.filter((d) => d.spec.placement === outboard),
+          hairpinFragments.filter((h) => h.placement === outboard),
+          existingItems, palette, metrics
+        );
+        const moved = layoutDynamicsAndHairpins(
+          dynGroup.map((d) => ({ ...d, spec: { ...d.spec, placement: outboard } })),
+          hpGroup.map((h) => ({ ...h, placement: outboard })),
+          [...existingItems, ...placed.dynamicItems, ...placed.hairpinItems], palette, metrics
+        );
+        placed.dynamicItems.push(...moved.dynamicItems);
+        placed.hairpinItems.push(...moved.hairpinItems);
+        return placed;
+      }
+    }
 
     const sideDynBoxes: BBox[] = [];
     for (const d of dynGroup) {

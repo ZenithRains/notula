@@ -24,6 +24,17 @@ describe('Phase 4: Zero-Font Standalone SVG Path Emission', () => {
     expect(BRAVURA_METRICS).toEqual(expectedMetrics);
     expect(JSON.stringify(BRAVURA_METRICS)).toBe(JSON.stringify(expectedMetrics));
 
+    expect(Object.keys(BRAVURA_GLYPH_PATHS)).toEqual([
+      'fontName', 'fontVersion', 'unitsPerEm', 'glyphCount', 'paths',
+    ]);
+    expect(Object.keys(BRAVURA_GLYPH_PATHS.paths)).toEqual(names);
+    // Digest of the pre-dictionary module, including each original path byte.
+    const { createHash } = (await import('node:crypto' as string)) as {
+      createHash(algorithm: string): { update(data: string): { digest(encoding: string): string } };
+    };
+    expect(createHash('sha256').update(JSON.stringify(BRAVURA_GLYPH_PATHS)).digest('hex'))
+      .toBe('2d7d48b1bb2a6764c34b6b9209ff9dc0a961d79f26353e8384c5b03525f50c00');
+
     for (const name of names) {
       const d = BRAVURA_GLYPH_PATHS.paths[name as keyof typeof BRAVURA_GLYPH_PATHS.paths];
       expect(typeof d).toBe('string');

@@ -1,3 +1,4 @@
+import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, pushMapArray } from '../shared.js';
 import { cmp, toNumber, tryAdd, ZERO, type Rational } from '../core/rational.js';
 import type { PitchLetter } from '../dsl/ast.js';
 import type {
@@ -188,14 +189,6 @@ function tiePitchKey(eventId: string, diatonicPitch: number, alter: number): str
   return `${eventId}:${diatonicPitch}:${alter}`;
 }
 
-function pushMapArray<K, V>(map: Map<K, V[]>, key: K, val: V): void {
-  let list = map.get(key);
-  if (!list) {
-    list = [];
-    map.set(key, list);
-  }
-  list.push(val);
-}
 
 function getAttackBoost(articulations: readonly ArticulationIR[] | undefined): number {
   if (!articulations || articulations.length === 0) return 1.0;
@@ -393,26 +386,6 @@ function buildGainContour(
 }
 
 const LETTERS: readonly PitchLetter[] = ['c', 'd', 'e', 'f', 'g', 'a', 'b'];
-const LETTER_INDEX: Readonly<Record<PitchLetter, number>> = {
-  c: 0,
-  d: 1,
-  e: 2,
-  f: 3,
-  g: 4,
-  a: 5,
-  b: 6,
-};
-const LETTER_SEMITONE: Readonly<Record<PitchLetter, number>> = {
-  c: 0,
-  d: 2,
-  e: 4,
-  f: 5,
-  g: 7,
-  a: 9,
-  b: 11,
-};
-const SHARP_ORDER: readonly PitchLetter[] = ['f', 'c', 'g', 'd', 'a', 'e', 'b'];
-const FLAT_ORDER: readonly PitchLetter[] = ['b', 'e', 'a', 'd', 'g', 'c', 'f'];
 
 function keyAlterForLetter(letter: PitchLetter, fifths: number): number {
   const n = Math.min(7, Math.abs(Math.trunc(fifths)));

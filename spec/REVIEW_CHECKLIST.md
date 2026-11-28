@@ -42,6 +42,7 @@
 | `BEAM-04` | `spec/05-beaming.md` | `maxSlope = 0.40`，短组 `maxDeltaY = min(1.5, 0.40 * xSpan)`，压缩系数 `damp = 0.65` | 2 音八度大跳或 4 音折返音型的精确斜率梯度表（Ross 音程斜率表） | Ross p. 95–102 / Gould p. 26–29 |
 | `BEAM-05` | `spec/05-beaming.md` | 谱表内 **Sit / Straddle / Hang** 贴线量化与斜率阶跃 `0.5 / 1.0 sp` | 量化后可能破坏原本斜率单调性或导致某一端符干过短（需与 `BEAM-06` 协同迭代） | Ross p. 97–110 |
 | `BEAM-06` | `spec/05-beaming.md` | 最小符干总长：1 杠 `2.5 sp`、2 杠 `3.0 sp`、3 杠 `3.75 sp` | 3 道符杠总厚度已占 `2.0 sp`，`3.75 sp` 是否需视谱表内外调至 `4.0 sp` | Gould p. 25 |
+| `BEAM-07` | `spec/05-beaming.md` | 跨谱中置主杠，斜率上限 `0.15 sp/sp`、端点高差上限 `0.5 sp`，副杠取多数侧或首音侧，横向重叠或相距至多 `0.3 sp` 的杠组保留至少 `0.45 sp` 的杠带净空，按杠层与最短符干扩张谱距 | 钢琴极端加线、断杠、震音和谱间力度并存时的间距与曲线走向 | Gould，钢琴跨谱表排版 |
 | `SPC-01` | `spec/06-horizontal-spacing.md` | `s_min` 曲线与 Gourlay `a = 0.55` | `a` 取 `0.5` vs `0.6` 在纯 4 分/8 分混合乐曲中的松紧感差异 | Gourlay (1987) / Gould p. 39–41 |
 | `SPC-02` | `spec/06-horizontal-spacing.md` | `minInterColumnGap = 0.55 sp` | 极端连续和弦带临时记号时，最小间隙 `0.55 sp` 是否显得拥挤 | Gourlay (1987) |
 | `SPC-03` | `spec/06-horizontal-spacing.md` | 光学补偿：上干接下干 `+0.20 sp`，下干接上干 `-0.15 sp` | 仅限相近音高或全局生效？对带符杠组内相邻音符是否施加减半系数 | Gould p. 40–41 / Ross p. 62–64 |

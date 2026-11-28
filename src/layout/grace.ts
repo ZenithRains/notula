@@ -1,15 +1,18 @@
-import type { BaseDurationDen, ClefName } from '../dsl/ast.js';
+import type { ClefName } from '../dsl/ast.js';
 import type { GraceEventIR, PitchIR } from '../ir/types.js';
-import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+import type { SmuflMetrics } from '../metrics/bravura-metrics.js';
 import { layoutChordAccidentals } from './accidentals.js';
 import { collectObstacleBoxes, getItemBBox, resolveHighlightColor } from './annotations.js';
-import { BEAM_CONSTANTS, buildBeamSegmentsFromCounts } from './beaming.js';
-import { diatonicToStaffStep } from './staff.js';
-import { allocateChordDotSteps, layoutNoteheadParentheses } from './stems-chords.js';
+import { BEAM_CONSTANTS, buildBeamSegmentsFromCounts, beamVertices } from './beaming.js';
+import { buildLedgerLines } from './staff.js';
+import {
+  buildChordDots, buildChordHeads, flagGlyphForBaseDen, layoutNoteheadParentheses,
+  noteheadGlyphForBaseDen, sortStaffPitches,
+} from './stems-chords.js';
 import { buildVariableBezier, cubicPoint } from './ties-slurs.js';
 import {
+  shiftItem,
   makeGlyphBox,
-  shiftItemX,
   type BBox,
   type BezierCurveShape,
   type ColumnLayout,
@@ -17,8 +20,6 @@ import {
   type LayoutItem,
   type LineShape,
   type Point,
-  type PolygonShape,
-  type PositionedHead,
 } from './types.js';
 
 export const GRACE_CONSTANTS = {
@@ -29,27 +30,13 @@ export const GRACE_CONSTANTS = {
   slashThickness: 0.1,
 } as const;
 
-const NOTEHEAD_FOR_DEN: Readonly<Record<BaseDurationDen, SmuflGlyphName>> = {
-  1: 'noteheadWhole',
-  2: 'noteheadHalf',
-  4: 'noteheadBlack',
-  8: 'noteheadBlack',
-  16: 'noteheadBlack',
-  32: 'noteheadBlack',
-};
-
-const FLAG_UP_FOR_DEN: Readonly<Partial<Record<BaseDurationDen, SmuflGlyphName>>> = {
-  8: 'flag8thUp',
-  16: 'flag16thUp',
-  32: 'flag32ndUp',
-};
-
-function itemHorizontalBounds(item: LayoutItem): { minX: number; maxX: number } {
+export function graceItemBBox(item: LayoutItem): BBox {
+  const box = getItemBBox(item);
   if (item.kind === 'line') {
     const padX = Math.abs(item.y2 - item.y1) > 1e-6 ? item.thickness / 2 : 0;
-    return { minX: Math.min(item.x1, item.x2) - padX, maxX: Math.max(item.x1, item.x2) + padX };
+    return { ...box, minX: box.minX - padX, maxX: box.maxX + padX };
   }
-  return getItemBBox(item);
+  return box;
 }
 
 function expandBoundsX(
@@ -60,7 +47,7 @@ function expandBoundsX(
   let minX = initMin;
   let maxX = initMax;
   for (const it of items) {
-    const b = itemHorizontalBounds(it);
+    const b = graceItemBBox(it);
     minX = Math.min(minX, b.minX);
     maxX = Math.max(maxX, b.maxX);
   }
@@ -78,58 +65,6 @@ function resolveSharedGraceHighlight(
       ? first
       : undefined;
   return { tag, color: resolveHighlightColor(tag, palette) };
-}
-
-function buildScaledLedgers(
-  heads: readonly PositionedHead[],
-  metrics: SmuflMetrics,
-  sourceId?: string,
-  color?: string,
-  highlightTag?: string
-): LineShape[] {
-  if (heads.length === 0) return [];
-  const ext = metrics.engravingDefaults.legerLineExtension * GRACE_CONSTANTS.scale;
-  const thickness = metrics.engravingDefaults.legerLineThickness * GRACE_CONSTANTS.scale;
-  const lines: LineShape[] = [];
-
-  let minStep = Infinity;
-  let maxStep = -Infinity;
-  for (const h of heads) {
-    if (h.staffStep < minStep) minStep = h.staffStep;
-    if (h.staffStep > maxStep) maxStep = h.staffStep;
-  }
-
-  for (const dir of [1, -1] as const) {
-    const limit = dir === 1 ? maxStep : minStep;
-    if (dir * limit < 6) continue;
-    const endEven = limit % 2 === 0 ? limit : limit - dir;
-    for (let s = 6 * dir; dir * s <= dir * endEven; s += 2 * dir) {
-      let minX = Infinity;
-      let maxX = -Infinity;
-      for (const h of heads) {
-        if (dir * h.staffStep >= dir * s) {
-          minX = Math.min(minX, h.glyph.bbox.minX);
-          maxX = Math.max(maxX, h.glyph.bbox.maxX);
-        }
-      }
-      if (Number.isFinite(minX)) {
-        lines.push({
-          kind: 'line',
-          x1: minX - ext,
-          y1: s * 0.5,
-          x2: maxX + ext,
-          y2: s * 0.5,
-          thickness,
-          role: 'ledgerLine',
-          color,
-          highlightTag,
-          sourceId,
-        });
-      }
-    }
-  }
-
-  return lines;
 }
 
 export interface AcciaccaturaSlurSource {
@@ -245,49 +180,15 @@ export function layoutGracePrefix(
   }
 
   const localCols: LocalGraceCol[] = graceEvents.map((ev, colIdx) => {
-    const nhName = NOTEHEAD_FOR_DEN[ev.baseDen];
+    const nhName = noteheadGlyphForBaseDen(ev.baseDen);
     const headM = metrics.glyphs[nhName];
-    const sorted = ev.notes
-      .map((pitch) => ({
-        pitch,
-        step: diatonicToStaffStep(pitch.diatonicPitch - 7 * (ev.ottavaShift ?? 0), clef),
-      }))
-      .sort((a, b) => a.step - b.step);
-
-    const displaced = new Array<boolean>(sorted.length).fill(false);
-    const dxs = new Array<number>(sorted.length).fill(0);
-    const offsetMag = ev.baseDen === 1 ? headM.width * sc : headM.width * sc - stemT;
-    for (let i = 1; i < sorted.length; i++) {
-      if (sorted[i]!.step - sorted[i - 1]!.step <= 1 && !displaced[i - 1]) {
-        displaced[i] = true;
-        dxs[i] = offsetMag;
-      }
-    }
-
-    const heads: PositionedHead[] = sorted.map((n, idx) => {
-      const dx = dxs[idx]!;
-      const hlTag = n.pitch.highlight ?? ev.highlight;
-      return {
-        staffStep: n.step,
-        dx,
-        y: n.step * 0.5,
-        glyph: makeGlyphBox(
-          nhName,
-          dx,
-          n.step * 0.5,
-          'notehead',
-          metrics,
-          sc,
-          ev.id,
-          resolveHighlightColor(hlTag, palette),
-          hlTag
-        ),
-      };
-    });
+    const sorted = sortStaffPitches(ev, clef);
+    const offset = ev.baseDen === 1 ? headM.width * sc : headM.width * sc - stemT;
+    const heads = buildChordHeads(sorted, 'up', offset, nhName, metrics, ev.id, palette, sc, ev.highlight);
 
     const { tag: sharedTag, color: sharedColor } = resolveSharedGraceHighlight([ev], palette);
 
-    const ledgers = buildScaledLedgers(heads, metrics, ev.id, sharedColor, sharedTag);
+    const ledgers = buildLedgerLines(heads, metrics, sharedColor, sharedTag, ev.id, GRACE_CONSTANTS.scale, Infinity);
 
     const upAnchor = headM.anchors?.stemUpSE ?? [headM.width, 0.168];
     const stemX = upAnchor[0] * sc - stemT / 2;
@@ -303,7 +204,7 @@ export function layoutGracePrefix(
       const nominalEndY = Math.max(0, maxY + 3.5 * sc);
       let actualEndY = nominalEndY;
 
-      const fName = FLAG_UP_FOR_DEN[ev.baseDen];
+      const fName = flagGlyphForBaseDen(ev.baseDen, 'up');
       if (fName) {
         const flagM = metrics.glyphs[fName];
         const flagAnchor = flagM.anchors?.stemUpNW;
@@ -383,52 +284,11 @@ export function layoutGracePrefix(
     if (flag) colItems.push(flag);
     if (slash) colItems.push(slash);
 
-    if (ev.dots > 0) {
-      const sortedDesc = [...sorted].sort((a, b) => b.step - a.step);
-      let maxRightInk = stem ? stem.x1 + stem.thickness / 2 : -Infinity;
-      for (const h of headsWithParens) {
-        maxRightInk = Math.max(maxRightInk, h.glyph.bbox.maxX);
-        if (h.parentheses) {
-          maxRightInk = Math.max(maxRightInk, h.parentheses[0].bbox.maxX, h.parentheses[1].bbox.maxX);
-        }
-      }
-
-      const dotSteps = allocateChordDotSteps(sortedDesc.map((n) => n.step));
-      const dotM = metrics.glyphs.augmentationDot;
-      const dotWidth = dotM.width * sc;
-
-      if (
-        flag &&
-        dotSteps.some((dStep) => {
-          const dy = dStep * 0.5;
-          return dy + dotM.bBoxNE[1] * sc >= flag!.bbox.minY && dy + dotM.bBoxSW[1] * sc <= flag!.bbox.maxY;
-        })
-      ) {
-        maxRightInk = Math.max(maxRightInk, flag.bbox.maxX);
-      }
-
-      const dotStartX = maxRightInk + 0.45 * sc;
-      for (let dIdx = 0; dIdx < dotSteps.length; dIdx++) {
-        const dStep = dotSteps[dIdx]!;
-        const nTag = sortedDesc[dIdx]?.pitch.highlight ?? ev.highlight;
-        const nColor = resolveHighlightColor(nTag, palette);
-        for (let k = 0; k < ev.dots; k++) {
-          colItems.push(
-            makeGlyphBox(
-              'augmentationDot',
-              dotStartX + k * (dotWidth + 0.35 * sc),
-              dStep * 0.5,
-              'dot',
-              metrics,
-              sc,
-              ev.id,
-              nColor,
-              nTag
-            )
-          );
-        }
-      }
-    }
+    colItems.push(...buildChordDots(sorted, headsWithParens, ev, flag, metrics, palette, {
+      scale: sc,
+      stem,
+      fallbackTag: ev.highlight,
+    }));
 
     const { minX: leftExt, maxX: rightExt } = expandBoundsX(
       colItems,
@@ -460,7 +320,7 @@ export function layoutGracePrefix(
   const localGroupItems: LayoutItem[] = [];
   for (let i = 0; i < localCols.length; i++) {
     const gx = xs[i]!;
-    for (const it of localCols[i]!.items) localGroupItems.push(shiftItemX(it, gx));
+    for (const it of localCols[i]!.items) localGroupItems.push(shiftItem(it, 'x', gx));
   }
 
   // Beamed grace runs (GRC-02): contiguous adjacent items sharing defined graceBeamGroup (len >= 2)
@@ -516,19 +376,13 @@ export function layoutGracePrefix(
         const shiftY = -seg.level * bStride;
         const o0 = outerY0 + slope * (seg.xStart - x0) + shiftY;
         const o1 = outerY0 + slope * (seg.xEnd - x0) + shiftY;
-        const p: PolygonShape = {
+        localGroupItems.push({
           kind: 'polygon',
-          points: [
-            { x: seg.xStart, y: o0 },
-            { x: seg.xEnd, y: o1 },
-            { x: seg.xEnd, y: o1 - bThick },
-            { x: seg.xStart, y: o0 - bThick },
-          ],
+          points: beamVertices(seg, o0, o1, -bThick),
           role: 'beam',
           color: beamSharedColor,
           highlightTag: beamSharedTag,
-        };
-        localGroupItems.push(p);
+        });
       }
 
       if (runSpec.slash) {
@@ -554,9 +408,9 @@ export function layoutGracePrefix(
   const items: LayoutItem[] = [];
   let minLeft = hostLeftInkX;
   for (const item of localGroupItems) {
-    const shifted = shiftItemX(item, shiftToHost);
+    const shifted = shiftItem(item, 'x', shiftToHost);
     items.push(shifted);
-    minLeft = Math.min(minLeft, itemHorizontalBounds(shifted).minX);
+    minLeft = Math.min(minLeft, graceItemBBox(shifted).minX);
   }
 
   // GRC-04: Locate final acciaccatura block's first grace column for automatic slur anchoring

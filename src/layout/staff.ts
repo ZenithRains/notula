@@ -396,11 +396,13 @@ export function buildLedgerLines(
   metrics: SmuflMetrics,
   color?: string,
   highlightTag?: string,
-  sourceId?: string
+  sourceId?: string,
+  scale = 1,
+  cap = MAX_LEDGER_STEPS
 ): LineShape[] {
   if (heads.length === 0) return [];
-  const ext = metrics.engravingDefaults.legerLineExtension;
-  const thickness = metrics.engravingDefaults.legerLineThickness;
+  const ext = metrics.engravingDefaults.legerLineExtension * scale;
+  const thickness = metrics.engravingDefaults.legerLineThickness * scale;
   const lines: LineShape[] = [];
 
   let minStep = Infinity;
@@ -410,53 +412,25 @@ export function buildLedgerLines(
     if (h.staffStep > maxStep) maxStep = h.staffStep;
   }
 
-  if (maxStep >= 6) {
-    const cappedMax = Math.min(MAX_LEDGER_STEPS, maxStep);
-    const topEven = cappedMax % 2 === 0 ? cappedMax : cappedMax - 1;
-    for (let s = 6; s <= topEven; s += 2) {
-      let headMinX = Infinity;
-      let headMaxX = -Infinity;
+  for (const dir of [1, -1] as const) {
+    const limit = dir * Math.min(cap, dir === 1 ? maxStep : -minStep);
+    if (dir * limit < 6) continue;
+    const endEven = limit % 2 === 0 ? limit : limit - dir;
+    for (let s = 6 * dir; dir * s <= dir * endEven; s += 2 * dir) {
+      let minX = Infinity;
+      let maxX = -Infinity;
       for (const h of heads) {
-        if (h.staffStep >= s) {
-          headMinX = Math.min(headMinX, h.glyph.bbox.minX);
-          headMaxX = Math.max(headMaxX, h.glyph.bbox.maxX);
+        if (dir * h.staffStep >= dir * s) {
+          minX = Math.min(minX, h.glyph.bbox.minX);
+          maxX = Math.max(maxX, h.glyph.bbox.maxX);
         }
       }
-      if (Number.isFinite(headMinX) && Number.isFinite(headMaxX)) {
+      if (Number.isFinite(minX) && (cap === Infinity || Number.isFinite(maxX))) {
         lines.push({
           kind: 'line',
-          x1: headMinX - ext,
+          x1: minX - ext,
           y1: s * 0.5,
-          x2: headMaxX + ext,
-          y2: s * 0.5,
-          thickness,
-          role: 'ledgerLine',
-          color,
-          highlightTag,
-          sourceId,
-        });
-      }
-    }
-  }
-
-  if (minStep <= -6) {
-    const cappedMin = Math.max(-MAX_LEDGER_STEPS, minStep);
-    const botEven = cappedMin % 2 === 0 ? cappedMin : cappedMin + 1;
-    for (let s = -6; s >= botEven; s -= 2) {
-      let headMinX = Infinity;
-      let headMaxX = -Infinity;
-      for (const h of heads) {
-        if (h.staffStep <= s) {
-          headMinX = Math.min(headMinX, h.glyph.bbox.minX);
-          headMaxX = Math.max(headMaxX, h.glyph.bbox.maxX);
-        }
-      }
-      if (Number.isFinite(headMinX) && Number.isFinite(headMaxX)) {
-        lines.push({
-          kind: 'line',
-          x1: headMinX - ext,
-          y1: s * 0.5,
-          x2: headMaxX + ext,
+          x2: maxX + ext,
           y2: s * 0.5,
           thickness,
           role: 'ledgerLine',

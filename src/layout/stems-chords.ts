@@ -6,9 +6,8 @@ import { layoutChordAccidentals } from './accidentals.js';
 import { buildBelowAnnotationLocalItems, getItemBBox, resolveHighlightColor } from './annotations.js';
 import { buildLedgerLines, diatonicToStaffStep } from './staff.js';
 import {
+  shiftItem,
   makeGlyphBox,
-  shiftItemX,
-  shiftItemY,
   type BBox,
   type ColumnLayout,
   type GlyphBox,
@@ -70,7 +69,7 @@ export function layoutNoteheadParentheses(
       for (const obs of baseObs) checkObs(obs);
       for (const obs of placedParens) checkObs(obs);
       if (Math.abs(shift) <= 1e-9) break;
-      cur = shiftItemX(cur, shift);
+      cur = shiftItem(cur, 'x', shift);
     }
     placedParens.push(cur.bbox);
     return cur;
@@ -167,13 +166,13 @@ export function chooseStemDirection(steps: readonly number[]): 'up' | 'down' {
   return 'down';
 }
 
-function noteheadGlyphForBaseDen(baseDen: BaseDurationDen): SmuflGlyphName {
+export function noteheadGlyphForBaseDen(baseDen: BaseDurationDen): SmuflGlyphName {
   if (baseDen === 1) return 'noteheadWhole';
   if (baseDen === 2) return 'noteheadHalf';
   return 'noteheadBlack';
 }
 
-function flagGlyphForBaseDen(baseDen: BaseDurationDen, dir: 'up' | 'down'): SmuflGlyphName | null {
+export function flagGlyphForBaseDen(baseDen: BaseDurationDen, dir: 'up' | 'down'): SmuflGlyphName | null {
   if (baseDen === 8) return dir === 'up' ? 'flag8thUp' : 'flag8thDown';
   if (baseDen === 16) return dir === 'up' ? 'flag16thUp' : 'flag16thDown';
   if (baseDen === 32) return dir === 'up' ? 'flag32ndUp' : 'flag32ndDown';
@@ -315,6 +314,81 @@ export function layoutRestColumn(
   };
 }
 
+type ChordPitch = { readonly pitch: PitchIR; readonly step: number };
+
+export function sortStaffPitches(
+  event: { readonly notes: readonly PitchIR[]; readonly ottavaShift?: -1 | 1 },
+  clef: ClefName
+): ChordPitch[] {
+  return event.notes.map((pitch) => ({
+    pitch,
+    step: diatonicToStaffStep(pitch.diatonicPitch - 7 * (event.ottavaShift ?? 0), clef),
+  })).sort((a, b) => a.step - b.step);
+}
+
+export function buildChordHeads(
+  notes: readonly ChordPitch[],
+  dir: 'up' | 'down' | null,
+  offset: number,
+  glyphName: SmuflGlyphName,
+  metrics: SmuflMetrics,
+  sourceId: string,
+  palette?: Readonly<Record<string, string>>,
+  scale = 1,
+  fallbackTag?: string
+): PositionedHead[] {
+  const dxs = new Array<number>(notes.length).fill(0);
+  const step = dir === 'down' ? -1 : 1;
+  const first = step === 1 ? 0 : notes.length - 1;
+  let displaced = false;
+  for (let i = first + step; i >= 0 && i < notes.length; i += step) {
+    displaced = !displaced && step * (notes[i]!.step - notes[i - step]!.step) <= 1;
+    if (displaced) dxs[i] = step * offset;
+  }
+  return notes.map(({ pitch, step: staffStep }, i) => {
+    const dx = dxs[i]!;
+    const y = staffStep * 0.5;
+    const tag = pitch.highlight ?? fallbackTag;
+    const glyph = makeGlyphBox(glyphName, dx, y, 'notehead', metrics, scale, sourceId,
+      resolveHighlightColor(tag, palette), tag);
+    return { staffStep, dx, y, glyph };
+  });
+}
+
+export function buildChordDots(
+  notes: readonly ChordPitch[],
+  heads: readonly PositionedHead[],
+  event: { readonly id: string; readonly dots: number },
+  flag: GlyphBox | null,
+  metrics: SmuflMetrics,
+  palette?: Readonly<Record<string, string>>,
+  grace?: { readonly scale: number; readonly stem: LineShape | null; readonly fallbackTag?: string }
+): GlyphBox[] {
+  if (event.dots === 0) return [];
+  let right = grace?.stem ? grace.stem.x1 + grace.stem.thickness / 2 : -Infinity;
+  for (const h of heads) {
+    right = Math.max(right, h.glyph.bbox.maxX);
+    if (h.parentheses) right = Math.max(right, h.parentheses[0].bbox.maxX, h.parentheses[1].bbox.maxX);
+  }
+  const descending = [...notes].sort((a, b) => b.step - a.step);
+  const steps = allocateChordDotSteps(descending.map((n) => n.step));
+  const dot = metrics.glyphs.augmentationDot;
+  const scale = grace?.scale ?? 1;
+  if (flag && (!grace || steps.some((step) =>
+    step * 0.5 + dot.bBoxNE[1] * scale >= flag.bbox.minY &&
+    step * 0.5 + dot.bBoxSW[1] * scale <= flag.bbox.maxY))) {
+    right = Math.max(right, flag.bbox.maxX);
+  }
+  const start = right + 0.45 * scale;
+  const stride = dot.width * scale + 0.35 * scale;
+  return steps.flatMap((step, i) => {
+    const tag = descending[i]?.pitch.highlight ?? grace?.fallbackTag;
+    const color = resolveHighlightColor(tag, palette);
+    return Array.from({ length: event.dots }, (_, k) =>
+      makeGlyphBox('augmentationDot', start + k * stride, step * 0.5, 'dot', metrics, scale, event.id, color, tag));
+  });
+}
+
 export function layoutNoteColumn(
   event: NoteOrChordEventIR,
   measureIndex: number,
@@ -329,46 +403,15 @@ export function layoutNoteColumn(
   const headMetric = metrics.glyphs[noteheadName];
   const stemThickness = metrics.engravingDefaults.stemThickness;
 
-  const sortedNotes: Array<{ pitch: PitchIR; step: number }> = event.notes
-    .map((pitch) => ({
-      pitch,
-      step: diatonicToStaffStep(pitch.diatonicPitch - 7 * (event.ottavaShift ?? 0), clef),
-    }))
-    .sort((a, b) => a.step - b.step);
+  const sortedNotes = sortStaffPitches(event, clef);
 
   const steps = sortedNotes.map((n) => n.step);
   const roleDir = stemRole === 'up' || stemRole === 'down' ? stemRole : undefined;
   const stemDir: 'up' | 'down' | null =
     event.baseDen === 1 ? null : forcedStemDir ?? roleDir ?? chooseStemDirection(steps);
 
-  // CHORD-01: Second-interval displacement
-  const displaced = new Array<boolean>(sortedNotes.length).fill(false);
-  const dxs = new Array<number>(sortedNotes.length).fill(0);
   const offset = stemDir === null ? headMetric.width : headMetric.width - stemThickness;
-  if (stemDir === 'down') {
-    for (let i = sortedNotes.length - 2; i >= 0; i--) {
-      if (sortedNotes[i + 1]!.step - sortedNotes[i]!.step <= 1 && !displaced[i + 1]) {
-        displaced[i] = true;
-        dxs[i] = -offset;
-      }
-    }
-  } else {
-    for (let i = 1; i < sortedNotes.length; i++) {
-      if (sortedNotes[i]!.step - sortedNotes[i - 1]!.step <= 1 && !displaced[i - 1]) {
-        displaced[i] = true;
-        dxs[i] = offset;
-      }
-    }
-  }
-
-  const heads: PositionedHead[] = sortedNotes.map((n, idx) => {
-    const dx = dxs[idx]!;
-    const y = n.step * 0.5;
-    const hlTag = n.pitch.highlight;
-    const hlColor = resolveHighlightColor(hlTag, palette);
-    const glyph = makeGlyphBox(noteheadName, dx, y, 'notehead', metrics, 1, event.id, hlColor, hlTag);
-    return { staffStep: n.step, dx, y, glyph };
-  });
+  const heads = buildChordHeads(sortedNotes, stemDir, offset, noteheadName, metrics, event.id, palette);
 
   // Shared event color iff all notes share identical non-empty highlight tag (PED-01)
   const firstTag = sortedNotes[0]?.pitch.highlight;
@@ -498,7 +541,7 @@ export function layoutNoteColumn(
       const y2New = headOuterY + dirSign * reqSpan;
       unBeamedStem = { ...unBeamedStem, y2: y2New };
       if (unBeamedFlag) {
-        unBeamedFlag = shiftItemY(unBeamedFlag, y2New - y2Old);
+        unBeamedFlag = shiftItem(unBeamedFlag, 'y', y2New - y2Old);
       }
     }
     const tremY = unBeamedFlag
@@ -660,38 +703,7 @@ export function layoutNoteColumn(
     }
   }
 
-  // DOT-01: Augmentation dots (inherit pitch color when matched)
-  const dots: GlyphBox[] = [];
-  if (event.dots > 0) {
-    let maxRightInk = -Infinity;
-    for (const h of headsWithParens) {
-      maxRightInk = Math.max(maxRightInk, h.glyph.bbox.maxX);
-      if (h.parentheses) {
-        maxRightInk = Math.max(maxRightInk, h.parentheses[0].bbox.maxX, h.parentheses[1].bbox.maxX);
-      }
-    }
-    if (unBeamedFlag) {
-      maxRightInk = Math.max(maxRightInk, unBeamedFlag.bbox.maxX);
-    }
-
-    const sortedDescNotes = [...sortedNotes].sort((a, b) => b.step - a.step);
-    const dotSteps = allocateChordDotSteps(sortedDescNotes.map((n) => n.step));
-    const dotWidth = metrics.glyphs.augmentationDot.width;
-    const dotStartX = maxRightInk + 0.45;
-
-    for (let idx = 0; idx < dotSteps.length; idx++) {
-      const dStep = dotSteps[idx]!;
-      const nTag = sortedDescNotes[idx]?.pitch.highlight;
-      const nColor = resolveHighlightColor(nTag, palette);
-      let dotX = dotStartX;
-      for (let i = 0; i < event.dots; i++) {
-        dots.push(
-          makeGlyphBox('augmentationDot', dotX, dStep * 0.5, 'dot', metrics, 1, event.id, nColor, nTag)
-        );
-        dotX += dotWidth + 0.35;
-      }
-    }
-  }
+  const dots = buildChordDots(sortedNotes, headsWithParens, event, unBeamedFlag, metrics, palette);
 
   // SPC-02: Compute exact local ink extents across ALL glyphs & ledger lines
   let leftExtent = Infinity;

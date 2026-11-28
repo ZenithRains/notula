@@ -79,12 +79,15 @@ const SIMPLE_STMT_MAP: Readonly<
     string,
     | { readonly kind: 'cadenza'; readonly on: boolean }
     | { readonly kind: 'break' }
+    | { readonly kind: 'staffSwitch'; readonly visualStaffIndex: 0 | 1 }
     | { readonly kind: 'voiceDir'; readonly dir: 'up' | 'down' | 'neutral' }
   >
 > = {
   cadenzaOn: { kind: 'cadenza', on: true },
   cadenzaOff: { kind: 'cadenza', on: false },
   break: { kind: 'break' },
+  staffUp: { kind: 'staffSwitch', visualStaffIndex: 0 },
+  staffDown: { kind: 'staffSwitch', visualStaffIndex: 1 },
   voiceOne: { kind: 'voiceDir', dir: 'up' },
   voiceTwo: { kind: 'voiceDir', dir: 'down' },
   oneVoice: { kind: 'voiceDir', dir: 'neutral' },
@@ -728,10 +731,15 @@ export function parse(source: string): AstDocument {
     return end;
   };
 
+  let graceDepth = 0;
   const parseCommand = (out: AstStatement[]): void => {
     const cmd = next() as Extract<Token, { type: 'command' }>;
     const simple = hasOwn(SIMPLE_STMT_MAP, cmd.name) ? SIMPLE_STMT_MAP[cmd.name] : undefined;
     if (simple) {
+      if (simple.kind === 'staffSwitch' && graceDepth > 0) {
+        err('PARSE_STAFF_SWITCH_IN_GRACE', 'Staff switch inside grace block', cmd.span);
+        return;
+      }
       out.push({ ...simple, span: cmd.span } as AstStatement);
       return;
     }
@@ -976,7 +984,9 @@ export function parse(source: string): AstDocument {
 
       case 'grace':
       case 'acciaccatura': {
+        graceDepth++;
         const { body, endSpan } = parseBlock(cmd.span);
+        graceDepth--;
         out.push({
           kind: 'grace',
           acciaccatura: cmd.name === 'acciaccatura',

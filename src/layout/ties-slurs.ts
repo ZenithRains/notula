@@ -68,9 +68,13 @@ export function buildVariableBezier(
   }
 
   // Constant unit normal pointing toward arc exterior
-  const nx = dir * (-vy / L);
-  const ny = dir * (vx / L);
+  return tieRibbon(p0, p1, p2, p3, dir * (-vy / L), dir * (vx / L), endThickness, midThickness);
+}
 
+function tieRibbon(
+  p0: Point, p1: Point, p2: Point, p3: Point,
+  nx: number, ny: number, endThickness: number, midThickness: number
+): BezierCurveShape {
   const halfE = endThickness / 2;
   const controlThickness = (midThickness - 0.25 * endThickness) / 0.75;
   const halfC = controlThickness / 2;
@@ -86,6 +90,56 @@ export function buildVariableBezier(
     outer: [shift(p0, halfE), shift(p1, halfC), shift(p2, halfC), shift(p3, halfE)],
     inner: [shift(p0, -halfE), shift(p1, -halfC), shift(p2, -halfC), shift(p3, -halfE)],
   };
+}
+
+function detourTie(
+  start: Point, end: Point, boxes: readonly BBox[], side: 1 | -1,
+  vertical: boolean, endT: number, midT: number
+): { curve: BezierCurveShape; lift: number } | undefined {
+  // The chord progresses linearly along one axis, with a parabolic bow along the other.
+  const a = vertical ? start.y : start.x;
+  const b = vertical ? end.y : end.x;
+  if (Math.abs(b - a) < 0.001) return undefined;
+  const c = side * (vertical ? start.x : start.y);
+  const d = side * (vertical ? end.x : end.y);
+  // Budget for the thickest part of the ribbon as well as clearance from beam ink.
+  const pad = 0.1 + Math.max(endT, (midT - 0.25 * endT) / 0.75) / 2;
+  const bow = (t: number) => 4 * t * (1 - t);
+  let lift = vertical ? 0 : 0.55;
+  let previous: number;
+  do {
+    previous = lift;
+    for (const box of boxes) {
+      const p = ((vertical ? box.minY : box.minX) - a) / (b - a);
+      const q = ((vertical ? box.maxY : box.maxX) - a) / (b - a);
+      const t0 = Math.max(0, Math.min(p, q));
+      const t1 = Math.min(1, Math.max(p, q));
+      if (t0 > t1) continue;
+      const lo = side * (vertical ? box.minX : box.minY);
+      const hi = side * (vertical ? box.maxX : box.maxY);
+      const near = Math.min(lo, hi) - pad;
+      const far = Math.max(lo, hi) + pad;
+      const at = (t: number) => c + (d - c) * t + lift * bow(t);
+      const peak = Math.max(t0, Math.min(t1, lift ? 0.5 + (d - c) / (8 * lift) : d >= c ? t1 : t0));
+      if (at(peak) <= near) continue;
+      // Concavity puts the minimum over this beam's interval at one of its ends.
+      for (const t of [t0, t1]) {
+        const need = far - c - (d - c) * t;
+        if (need > 0) {
+          if (bow(t) <= 1e-6) return undefined;
+          lift = Math.max(lift, need / bow(t));
+        }
+      }
+    }
+  } while (lift > previous);
+
+  const control = (t: number): Point => {
+    const along = a + (b - a) * t;
+    const across = side * (c + (d - c) * t + 4 * lift / 3);
+    return vertical ? { x: across, y: along } : { x: along, y: across };
+  };
+  return { curve: tieRibbon(start, control(1 / 3), control(2 / 3), end,
+    vertical ? side : 0, vertical ? 0 : side, endT, midT), lift };
 }
 
 function resolveTieHeadEdgeX(
@@ -140,7 +194,9 @@ function buildTieCurve(
   endT: number,
   midT: number,
   tieTag: string | undefined,
-  palette?: Readonly<Record<string, string>>
+  palette?: Readonly<Record<string, string>>,
+  beams: readonly BBox[] = [],
+  detourX?: readonly [number, number]
 ): BezierCurveShape | null {
   const spanX = x3 - x0;
   let archH = Math.max(0.55, Math.min(1.35, 0.45 + 0.08 * spanX));
@@ -158,8 +214,29 @@ function buildTieCurve(
   const p1: Point = { x: x0 + spanX * 0.25, y: y0 + (y3 - y0) * 0.25 + dir * lift };
   const p2: Point = { x: x0 + spanX * 0.75, y: y0 + (y3 - y0) * 0.75 + dir * lift };
   const tieColor = resolveHighlightColor(tieTag, palette);
-  const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
-  return bezier ? { ...bezier, role: 'tie', color: tieColor, highlightTag: tieTag } : null;
+  let curve = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
+  if (curve && beams.length > 0) {
+    const bounds = getItemBBox(curve);
+    if (beams.some((b) => b.minX <= bounds.maxX && b.maxX >= bounds.minX &&
+        b.minY <= bounds.maxY && b.maxY >= bounds.minY)) {
+      const alternatives = [];
+      for (const side of [dir, -dir as 1 | -1]) {
+        const dy = (side - dir) * TIE_SLUR_CONSTANTS.tieVerticalOffset;
+        alternatives.push(detourTie({ x: x0, y: y0 + dy }, { x: x3, y: y3 + dy },
+          beams, side, false, endT, midT));
+        if (detourX) {
+          // Keep the tie on the outer side of the stem at the beam tip.
+          const start = { x: side === 1 ? x0 : detourX[0], y: y0 };
+          const end = { x: side === 1 ? detourX[1] : x3, y: y3 };
+          alternatives.push(detourTie(start, end, beams, side, true, endT, midT));
+        }
+      }
+      const detour = alternatives.filter((candidate) => candidate !== undefined)
+        .sort((a, b) => a.lift - b.lift)[0];
+      if (detour) curve = detour.curve;
+    }
+  }
+  return curve ? { ...curve, color: tieColor, highlightTag: tieTag } : null;
 }
 
 export function computeTieGroupDirections(
@@ -242,7 +319,8 @@ export function layoutTies(
   ties: readonly TieLinkIR[],
   columnsById: ReadonlyMap<string, { col: ColumnLayout; x: number }>,
   metrics: SmuflMetrics,
-  palette?: Readonly<Record<string, string>>
+  palette?: Readonly<Record<string, string>>,
+  beams: readonly BBox[] = []
 ): BezierCurveShape[] {
   if (ties.length === 0) return [];
   const endT = metrics.engravingDefaults.tieEndpointThickness;
@@ -283,16 +361,23 @@ export function layoutTies(
         ? fromPitch.highlight
         : undefined;
 
+    const gap = TIE_SLUR_CONSTANTS.tieHorizontalGap;
+    const yOffset = dir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
     const curve = buildTieCurve(
       x0,
-      leftHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset,
+      leftHead.y + yOffset,
       x3,
-      rightHead.y + dir * TIE_SLUR_CONSTANTS.tieVerticalOffset,
+      rightHead.y + yOffset,
       dir,
       endT,
       midT,
       tieTag,
-      palette
+      palette,
+      beams,
+      beams.length && leftHead.y !== rightHead.y ? [
+        resolveTieHeadEdgeX(fromEntry, leftHead, 'right') - gap,
+        resolveTieHeadEdgeX(toEntry, rightHead, 'left') + gap,
+      ] : undefined
     );
     if (curve) shapes.push(curve);
   }
@@ -314,13 +399,13 @@ interface InnerArticulationBox {
   readonly side: 'above' | 'below';
 }
 
-export function buildSlurControls(a: Point, b: Point, dir: 1 | -1, h: number): [Point, Point] {
+export function buildSlurControls(a: Point, b: Point, dir: 1 | -1, h: number, steep = false): [Point, Point] {
   const vx = b.x - a.x;
   const vy = b.y - a.y;
   const L = Math.hypot(vx, vy);
   const nx = dir * (-vy / L);
   const ny = dir * (vx / L);
-  const lift = (4 / 3) * h;
+  const lift = steep ? Math.min(4 / 3 * h, vx / (4 * Math.abs(nx))) : 4 / 3 * h;
   return [
     { x: a.x + vx * 0.25 + nx * lift, y: a.y + vy * 0.25 + ny * lift },
     { x: a.x + vx * 0.75 + nx * lift, y: a.y + vy * 0.75 + ny * lift },
@@ -357,9 +442,7 @@ function resolveSlurEndpointAnchor(
     if (col.unBeamedStem) {
       stemEndY = col.unBeamedStem.y2;
     } else {
-      const bs =
-        beamedStems.find((st) => st.sourceId === col.event.id) ??
-        beamedStems.find((st) => Math.abs(st.x1 - stemX) < 0.05);
+      const bs = beamedStems.find((st) => st.sourceId === col.event.id);
       if (bs) stemEndY = bs.y2;
     }
     anchor = { x: stemX, y: stemEndY + dir * TIE_SLUR_CONSTANTS.slurStemClearance };
@@ -491,12 +574,16 @@ function liftSlurCurveOverObstacles(
   midT: number,
   allObstacles: readonly SlurObstacle[],
   exemptA?: string,
-  exemptB?: string
+  exemptB?: string,
+  betweenStaves = false
 ): { p0: Point; p1: Point; p2: Point; p3: Point; archH: number } {
   let p0 = p0Init;
   let p3 = p3Init;
   let archH = archInit;
-  let [p1, p2] = buildSlurControls(p0, p3, dir, archH);
+  // One-sided clearance can pull a steep slur's endpoints past adjacent staves.
+  // Keep these anchors fixed and limit the normal bow to the horizontal span.
+  const steep = betweenStaves && Math.abs(p3.y - p0.y) > p3.x - p0.x;
+  let [p1, p2] = buildSlurControls(p0, p3, dir, archH, steep);
   const ctrlHalfT = ((midT - 0.25 * endT) / 0.75) / 2;
   const endHalfT = endT / 2;
 
@@ -544,6 +631,11 @@ function liftSlurCurveOverObstacles(
     }
 
     if (maxDeficit <= 0.01) break;
+    if (steep) {
+      archH += midDeficit;
+      [p1, p2] = buildSlurControls(p0, p3, dir, archH, true);
+      break;
+    }
     if (leftDeficit > 0) p0 = { x: p0.x, y: p0.y + dir * leftDeficit * 0.9 };
     if (rightDeficit > 0) p3 = { x: p3.x, y: p3.y + dir * rightDeficit * 0.9 };
     if (midDeficit > 0) {
@@ -567,7 +659,8 @@ export function layoutSlurs(
   beamedStems: readonly LineShape[],
   tupletBoxes: readonly BBox[],
   metrics: SmuflMetrics,
-  innerArticulationBoxes: readonly InnerArticulationBox[] = []
+  innerArticulationBoxes: readonly InnerArticulationBox[] = [],
+  getCrossStaffDirection?: (fromEventId: string, toEventId: string) => 1 | -1 | 'between' | undefined
 ): BezierCurveShape[] {
   if (slurs.length === 0) return [];
   const endT = metrics.engravingDefaults.slurEndpointThickness;
@@ -595,7 +688,8 @@ export function layoutSlurs(
     const endEntry = columnsInOrder[endIdx]!;
     const spannedCols = columnsInOrder.slice(startIdx, endIdx + 1).map((e) => e.col);
     // SLUR-02 / SLUR-05: voice-aware slur direction; never let interleaved opposite voice flip dir
-    const dir = computeSlurDirection(spannedCols);
+    const staffDirection = getCrossStaffDirection?.(slur.fromEventId, slur.toEventId);
+    const dir = typeof staffDirection === 'number' ? staffDirection : computeSlurDirection(spannedCols);
 
     const p0Raw = resolveSlurEndpointAnchor(startEntry, dir, beamedStems, innerArticulationBoxes, endT);
     const p3Raw = resolveSlurEndpointAnchor(endEntry, dir, beamedStems, innerArticulationBoxes, endT);
@@ -611,7 +705,8 @@ export function layoutSlurs(
       midT,
       allObstacles,
       slur.fromEventId,
-      slur.toEventId
+      slur.toEventId,
+      staffDirection === 'between'
     );
 
     const bezier = buildVariableBezier(p0, p1, p2, p3, dir, endT, midT);
@@ -679,7 +774,8 @@ export function layoutCrossSystemTieHalf(
   metrics: SmuflMetrics,
   palette?: Readonly<Record<string, string>>,
   dir?: 1 | -1,
-  sharedHighlightTag?: string
+  sharedHighlightTag?: string,
+  beams?: readonly BBox[]
 ): BezierCurveShape | null {
   if (entry.col.event.kind !== 'notes') return null;
   const endT = metrics.engravingDefaults.tieEndpointThickness;
@@ -708,7 +804,7 @@ export function layoutCrossSystemTieHalf(
 
   if (x3 - x0 <= 0.25) return null;
   const y0 = head.y + resolvedDir * TIE_SLUR_CONSTANTS.tieVerticalOffset;
-  return buildTieCurve(x0, y0, x3, y0, resolvedDir, endT, midT, sharedHighlightTag, palette);
+  return buildTieCurve(x0, y0, x3, y0, resolvedDir, endT, midT, sharedHighlightTag, palette, beams);
 }
 
 /**
