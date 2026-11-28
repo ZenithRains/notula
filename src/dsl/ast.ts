@@ -134,7 +134,8 @@ const SLASH_BASS_RE = /^([A-G])(##|x|#|bb|b|n)?$/;
 
 export function parseLeadSheetChordText(raw: string): ParsedLeadSheetChord | null {
   const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
+  // Bound the ambiguous splits between chord quality and alteration groups.
+  if (trimmed.length === 0 || trimmed.length > 64) return null;
   const slashParts = trimmed.split('/');
   if (slashParts.length > 2) return null;
   const rootMatch = CHORD_ROOT_RE.exec(slashParts[0]!);

@@ -1,4 +1,5 @@
 import { hasOwn } from '../dsl/ast.js';
+import { isSafeCssColor } from '../core/color.js';
 import {
   BRAVURA_GLYPH_PATHS,
   type GlyphPathMap,
@@ -79,24 +80,8 @@ export function sanitizeFinite(val: number | undefined, fallback: number, min: n
 }
 
 export function sanitizeXmlChars(str: string): string {
-  let out = '';
-  for (let i = 0; i < str.length; i += 1) {
-    const c = str.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff) {
-      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += str[i]! + str[i + 1]!;
-        i += 1;
-      }
-      continue;
-    }
-    if (c >= 0xdc00 && c <= 0xdfff) continue;
-    if ((c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) || c === 0xfffe || c === 0xffff) {
-      continue;
-    }
-    out += str[i]!;
-  }
-  return out;
+  // Unicode mode preserves valid surrogate pairs while removing lone surrogates.
+  return str.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff\ufffe\uffff]/gu, '');
 }
 
 export function escapeXml(str: string): string {
@@ -165,14 +150,13 @@ export function svgNodeToHast(node: SvgElementNode): HastElementNode {
 function applyHighlightAttrs(
   attrs: Record<string, string>,
   color?: string,
-  highlightTag?: string,
-  fillMode = true
+  highlightTag?: string
 ): void {
-  if (color) {
-    attrs[fillMode ? 'fill' : 'stroke'] = color;
+  if (isSafeCssColor(color)) {
+    attrs.fill = color;
   }
   if (highlightTag) {
-    attrs['data-hl'] = highlightTag;
+    attrs['data-hl'] = sanitizeXmlChars(highlightTag);
   }
 }
 
@@ -230,7 +214,7 @@ export function buildSvgGlyphNode(
       : BRAVURA_METRICS.glyphs[item.glyphName];
     children = [glyphMetric.unicode];
   }
-  applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+  applyHighlightAttrs(attrs, item.color, item.highlightTag);
   if (includeEventId) applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
   return { tagName: standalone ? 'path' : 'text', attrs, children };
 }
@@ -246,7 +230,7 @@ export function buildSvgPolygonNode(
       .map((pt) => `${fmtSvgNumber(toSvgX(pt.x))},${fmtSvgNumber(toSvgY(pt.y))}`)
       .join(' '),
   };
-  applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+  applyHighlightAttrs(attrs, item.color, item.highlightTag);
   return { tagName: 'polygon', attrs, children: [] };
 }
 
@@ -265,7 +249,7 @@ export function buildSvgRectLineNode(
     width: fmtSvgNumber(width),
     height: fmtSvgNumber(height),
   };
-  applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+  applyHighlightAttrs(attrs, item.color, item.highlightTag);
   if (includeEventId) applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
   return { tagName: 'rect', attrs, children: [] };
 }
@@ -296,17 +280,17 @@ export function buildSvgTextNode(
   };
   if (item.italic) attrs['font-style'] = 'italic';
   if (item.bold) attrs['font-weight'] = '700';
-  applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
-  return { tagName: 'text', attrs, children: [item.text] };
+  applyHighlightAttrs(attrs, item.color, item.highlightTag);
+  return { tagName: 'text', attrs, children: [sanitizeXmlChars(item.text)] };
 }
 
-function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElementNode {
+export function emitSvgTree(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElementNode {
   const metrics = options.metrics ?? BRAVURA_METRICS;
   const isCompact = tree.mode === 'compact';
   const pxPerSp = sanitizeFinite(options.pxPerSp, 10, 1, 200);
   const padX = sanitizeFinite(options.paddingX, isCompact ? 0.45 : 1.2, 0, 50);
   const padY = sanitizeFinite(options.paddingY, isCompact ? 0.55 : 1.5, 0, 50);
-  const color = options.color ?? '#18181b';
+  const color = isSafeCssColor(options.color) ? options.color : '#18181b';
 
   const minX = tree.minX ?? 0;
   const totalSpW = tree.width - minX + padX * 2;
@@ -389,14 +373,14 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
           y1: fmtSvgNumber(y1),
           x2: fmtSvgNumber(x2),
           y2: fmtSvgNumber(y2),
-          stroke: item.color ?? color,
+          stroke: isSafeCssColor(item.color) ? item.color : color,
           'stroke-width': fmtSvgNumber(tPx),
           'stroke-linecap': item.role === 'hairpin' ? 'round' : 'butt',
         };
         if (item.dashArray) {
           attrs['stroke-dasharray'] = `${fmtSvgNumber(item.dashArray[0] * pxPerSp)} ${fmtSvgNumber(item.dashArray[1] * pxPerSp)}`;
         }
-        if (item.highlightTag) attrs['data-hl'] = item.highlightTag;
+        if (item.highlightTag) attrs['data-hl'] = sanitizeXmlChars(item.highlightTag);
         if (item.role !== 'hairpin') applyEventIdAttr(attrs, item.sourceId, item.sourceIds);
         lineNodes.push({ tagName: 'line', attrs, children: [] });
       }
@@ -409,7 +393,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
         class: `notula-${item.role}`,
         d: `M ${ptStr(o0)} C ${ptStr(o1)} ${ptStr(o2)} ${ptStr(o3)} L ${ptStr(i3)} C ${ptStr(i2)} ${ptStr(i1)} ${ptStr(i0)} Z`,
       };
-      applyHighlightAttrs(attrs, item.color, item.highlightTag, true);
+      applyHighlightAttrs(attrs, item.color, item.highlightTag);
       curveNodes.push({ tagName: 'path', attrs, children: [] });
     } else if (item.kind === 'brace') {
       const [to0, to1, to2, to3] = item.topOuter;
@@ -420,7 +404,7 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
         class: 'notula-brace',
         d: `M ${ptStr(to0)} C ${ptStr(to1)} ${ptStr(to2)} ${ptStr(to3)} C ${ptStr(bo1)} ${ptStr(bo2)} ${ptStr(bo3)} C ${ptStr(bi1)} ${ptStr(bi2)} ${ptStr(bi3)} C ${ptStr(ti1)} ${ptStr(ti2)} ${ptStr(ti3)} Z`,
       };
-      if (item.color) attrs.fill = item.color;
+      if (isSafeCssColor(item.color)) attrs.fill = item.color;
       braceNodes.push({ tagName: 'path', attrs, children: [] });
     } else if (item.kind === 'glyph') {
       glyphNodes.push(
@@ -563,9 +547,9 @@ function buildSvgNode(tree: LayoutTree, options: SvgEmitOptions = {}): SvgElemen
 }
 
 export function emitSvg(tree: LayoutTree, options: SvgEmitOptions = {}): string {
-  return serializeSvgNode(buildSvgNode(tree, options));
+  return serializeSvgNode(emitSvgTree(tree, options));
 }
 
 export function emitSvgHast(tree: LayoutTree, options: SvgEmitOptions = {}): HastElementNode {
-  return svgNodeToHast(buildSvgNode(tree, options));
+  return svgNodeToHast(emitSvgTree(tree, options));
 }

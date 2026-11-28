@@ -1,3 +1,4 @@
+import { MockElement, mockDocument, readSvgTree, SVG_NS } from './helpers/dom.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   compile,
@@ -6,8 +7,10 @@ import {
   createRehypeNotulaPlugin,
   emitSvg,
   emitSvgHast,
+  emitSvgTree,
   notulaMarkdownItPlugin,
   renderNotulaInElement,
+  renderToSvgTree,
   type HastNode,
   type LayoutTree,
   type MarkdownItLike,
@@ -295,7 +298,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
           y: 0,
           scale: 1,
           bbox: { minX: 2, minY: -0.5, maxX: 3.2, maxY: 0.5 },
-          color: `red'&"`,
+          color: 'red',
           highlightTag: `note'&"`,
         },
         {
@@ -309,7 +312,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
           italic: true,
           bold: true,
           bbox: { minX: 3, minY: 2, maxX: 5, maxY: 3 },
-          color: `blue'&<`,
+          color: 'var(--label-ink)',
           highlightTag: `tag'&"`,
         },
       ],
@@ -339,13 +342,13 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     expect(glyphText.properties?.className).toEqual(['notula-glyph', 'notula-notehead']);
     expect(glyphText.properties?.fontFamily).toBe('Bravura, serif');
     expect(glyphText.properties?.fontSize).toBeTypeOf('string');
-    expect(glyphText.properties?.fill).toBe(`red'&"`);
+    expect(glyphText.properties?.fill).toBe('red');
     expect(glyphText.properties?.dataHl).toBe(`note'&"`);
 
     const annoText = allFont.find((n) => n.tagName === 'text' && n.properties?.textAnchor === 'middle')!;
     expect(annoText.properties?.fontStyle).toBe('italic');
     expect(annoText.properties?.fontWeight).toBe('700');
-    expect(annoText.properties?.fill).toBe(`blue'&<`);
+    expect(annoText.properties?.fill).toBe('var(--label-ink)');
     expect(annoText.properties?.dataHl).toBe(`tag'&"`);
     expect(annoText.children).toEqual([{ type: 'text', value: rawText }]);
 
@@ -370,52 +373,17 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
   });
 
   it('uses a single quantized per-block ResizeObserver in renderNotulaInElement and cleans up on destroy()', () => {
-    interface FakeEl {
-      tagName: string;
-      className: string;
-      textContent: string;
-      innerHTML: string;
-      clientWidth: number;
-      parentElement: FakeEl | null;
-      children: FakeEl[];
-      setAttribute: (name: string, value: string) => void;
-      replaceWith: (next: FakeEl) => void;
-    }
-
-    const makeEl = (tagName: string, className = '', textContent = '', clientWidth = 0): FakeEl => {
-      const el: FakeEl = {
-        tagName,
-        className,
-        textContent,
-        innerHTML: '',
-        clientWidth,
-        parentElement: null,
-        children: [],
-        setAttribute() {},
-        replaceWith(next: FakeEl) {
-          const p = el.parentElement;
-          if (!p) return;
-          const idx = p.children.indexOf(el);
-          if (idx >= 0) p.children[idx] = next;
-          next.parentElement = p;
-          el.parentElement = null;
-        },
-      };
-      return el;
-    };
-
-    const append = (parent: FakeEl, child: FakeEl): FakeEl => {
-      child.parentElement = parent;
-      parent.children.push(child);
-      return child;
-    };
+    const makeEl = (tag: string, className = '', text = '', width = 0) =>
+      new MockElement(tag, className, text, width);
+    const append = (parent: MockElement, child: MockElement) => parent.appendChild(child);
 
     const root = makeEl('div', 'root', '', 600);
     const hostA = append(root, makeEl('section', 'host-a', '', 600));
     const hostB = append(root, makeEl('section', 'host-b', '', 720));
 
     const pre1 = append(hostA, makeEl('pre'));
-    const code1 = append(pre1, makeEl('code', 'language-notula', "\\clef treble c'4 d'4 e'4 f'4 |."));
+    const code1 = append(pre1, makeEl('code', 'language-notula',
+      "\\clef treble c'4 d'4 e'4 f'4 | g'4 a'4 b'4 c''4 | d''4 c''4 b'4 a'4 | g'1 |."));
     const pre2 = append(hostA, makeEl('pre'));
     const code2 = append(pre2, makeEl('code', 'language-notula', "\\clef treble g'4 a'4 b'4 c''4 |."));
     const pre3 = append(hostB, makeEl('pre'));
@@ -440,9 +408,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       disconnected: boolean;
     }> = [];
 
-    (globalThis as { document: unknown }).document = {
-      createElement: (tag: string) => makeEl(tag),
-    };
+    (globalThis as { document: unknown }).document = mockDocument();
     (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
       private rec: (typeof observers)[number];
       constructor(cb: (entries: Array<{ target: Element; contentRect: { width: number } }>) => void) {
@@ -485,47 +451,32 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const block2 = hostA.children[1]!;
       const block3 = hostB.children[0]!;
 
-      let b1SetCount = 0;
-      let b2SetCount = 0;
-      let b3SetCount = 0;
-      const trackInner = (el: FakeEl, bump: () => void) => {
-        let cur = el.innerHTML;
-        Object.defineProperty(el, 'innerHTML', {
-          get: () => cur,
-          set: (v: string) => {
-            cur = v;
-            bump();
-          },
-        });
-      };
-      trackInner(block1, () => (b1SetCount += 1));
-      trackInner(block2, () => (b2SetCount += 1));
-      trackInner(block3, () => (b3SetCount += 1));
+      const initial = [block1.children[0], block2.children[0], block3.children[0]];
+      const mounted = () => [block1.children[0], block2.children[0], block3.children[0]];
+      expect(initial[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
+      expect(hostB.children[1]!.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
 
-      // Initial width 600 -> quantized 48; jitter 603 -> still 48 -> ZERO re-renders
-      obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 603 } }]);
-      expect(b1SetCount).toBe(0);
-      expect(b2SetCount).toBe(0);
-      expect(b3SetCount).toBe(0);
+      for (const width of [603, 0, 602]) {
+        obs.cb([{ target: hostA as unknown as Element, contentRect: { width } }]);
+        mounted().forEach((svg, index) => expect(svg).toBe(initial[index]));
+      }
 
-      // Hidden rawW <= 0 -> skipped without poisoning cache
-      obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 0 } }]);
-      expect(b1SetCount).toBe(0);
-
-      // Reappear at same quantized width 602 -> 48 -> still skipped because cache wasn't poisoned
-      obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 602 } }]);
-      expect(b1SetCount).toBe(0);
-
-      // Real width change on hostA (360 -> quantized 28) re-renders ONLY hostA blocks
       obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 360 } }]);
-      expect(b1SetCount).toBe(1);
-      expect(b2SetCount).toBe(1);
-      expect(b3SetCount).toBe(0);
+      const resized = mounted();
+      expect(resized[0]).not.toBe(initial[0]);
+      expect(resized[1]).not.toBe(initial[1]);
+      expect(resized[2]).toBe(initial[2]);
+      for (const [index, code] of [code1, code2].entries()) {
+        expect(readSvgTree(resized[index]!)).toEqual(renderToSvgTree(code.textContent, {
+          standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 28,
+        }));
+      }
+      expect(resized[0]!.getAttribute('viewBox')).not.toBe(initial[0]!.getAttribute('viewBox'));
 
       handle.destroy();
       expect(obs.disconnected).toBe(true);
       obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 720 } }]);
-      expect(b1SetCount).toBe(1);
+      expect(mounted()[0]).toBe(resized[0]);
     } finally {
       (globalThis as { document?: unknown }).document = origDocument;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
@@ -594,129 +545,9 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     { mode: 'native MarkdownRenderChild', MarkdownRenderChild: MockMarkdownRenderChild },
     { mode: 'fallback Component', MarkdownRenderChild: undefined },
   ])('renders and resizes vault-style Obsidian fixtures with a $mode', ({ MarkdownRenderChild }) => {
-    interface MockClassList {
-      set: Set<string>;
-      add: (...tokens: string[]) => void;
-      remove: (...tokens: string[]) => void;
-      contains: (token: string) => boolean;
-    }
-
-    interface MockObsidianEl {
-      tagName: string;
-      className: string;
-      textContent: string;
-      type: string;
-      innerHTML: string;
-      clientWidth: number;
-      attrs: Record<string, string>;
-      parentElement: MockObsidianEl | null;
-      children: MockObsidianEl[];
-      listeners: Record<string, Array<() => void>>;
-      classList: MockClassList;
-      ownerDocument?: unknown;
-      setAttribute: (k: string, v: string) => void;
-      getAttribute: (k: string) => string | null;
-      appendChild: (c: MockObsidianEl) => MockObsidianEl;
-      addEventListener: (ev: string, fn: () => void) => void;
-      removeEventListener: (ev: string, fn: () => void) => void;
-      replaceWith: (next: MockObsidianEl) => void;
-      empty: () => void;
-      matches: (sel: string) => boolean;
-      closest: (sel: string) => MockObsidianEl | null;
-      querySelectorAll: (sel: string) => MockObsidianEl[];
-    }
-
-    const makeClassList = (initial = ''): MockClassList => {
-      const set = new Set(initial.split(/\s+/).filter(Boolean));
-      return {
-        set,
-        add(...tokens: string[]) {
-          for (const t of tokens) if (t) set.add(t);
-        },
-        remove(...tokens: string[]) {
-          for (const t of tokens) set.delete(t);
-        },
-        contains(token: string) {
-          return set.has(token);
-        },
-      };
-    };
-
-    const makeMockEl = (tagName = 'div', className = '', textContent = '', clientWidth = 600): MockObsidianEl => {
-      const el: MockObsidianEl = {
-        tagName,
-        className,
-        textContent,
-        type: '',
-        innerHTML: '',
-        clientWidth,
-        attrs: {},
-        parentElement: null,
-        children: [],
-        ownerDocument: mockDoc,
-        listeners: {},
-        classList: makeClassList(className),
-        setAttribute(k: string, v: string) {
-          el.attrs[k] = v;
-        },
-        getAttribute(k: string) {
-          return el.attrs[k] ?? null;
-        },
-        appendChild(c: MockObsidianEl) {
-          c.parentElement = el;
-          el.children.push(c);
-          return c;
-        },
-        addEventListener(ev: string, fn: () => void) {
-          (el.listeners[ev] ??= []).push(fn);
-        },
-        removeEventListener(ev: string, fn: () => void) {
-          el.listeners[ev] = (el.listeners[ev] ?? []).filter((listener) => listener !== fn);
-        },
-        replaceWith(next: MockObsidianEl) {
-          const p = el.parentElement;
-          if (!p) return;
-          const idx = p.children.indexOf(el);
-          if (idx >= 0) p.children[idx] = next;
-          next.parentElement = p;
-          el.parentElement = null;
-        },
-        empty() {
-          el.children = [];
-          el.innerHTML = '';
-        },
-        matches(sel: string) {
-          return sel === 'pre > code.language-notula' && el.tagName === 'code' &&
-            el.classList.contains('language-notula') && el.parentElement?.tagName === 'pre';
-        },
-        closest(selectors: string) {
-          const matches = selectors.split(', ').some((selector) => {
-            if (selector.startsWith('.')) return el.className.split(' ').includes(selector.slice(1));
-            if (selector === '[data-notula-rendered="1"]') return el.attrs['data-notula-rendered'] === '1';
-            return el.tagName === selector;
-          });
-          return matches ? el : el.parentElement?.closest(selectors) ?? null;
-        },
-        querySelectorAll(sel: string) {
-          if (sel === '[data-event-id]') {
-            const matched: MockObsidianEl[] = [];
-            const re = /data-event-id="([^"]+)"/g;
-            let m: RegExpExecArray | null;
-            while ((m = re.exec(el.innerHTML)) !== null) {
-              const fakeGlyph = makeMockEl('path');
-              fakeGlyph.setAttribute('data-event-id', m[1]!);
-              matched.push(fakeGlyph);
-            }
-            el.attrs['__lastQueryCount'] = String(matched.length);
-            (el as unknown as { __lastQueriedGlyphs?: MockObsidianEl[] }).__lastQueriedGlyphs = matched;
-            return matched;
-          }
-          return el.children.flatMap((child) => [
-            ...(sel === child.tagName || child.matches(sel) ? [child] : []),
-            ...child.querySelectorAll(sel),
-          ]);
-        },
-      };
+    const makeMockEl = (tag = 'div', className = '', text = '', width = 600): MockElement => {
+      const el = new MockElement(tag, className, text, width);
+      el.ownerDocument = mockDoc;
       return el;
     };
 
@@ -727,7 +558,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     const origCancelRaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
 
     const mockDoc = {
-      createElement: (tag: string) => makeMockEl(tag),
+      ...mockDocument(),
       get defaultView() { return { ResizeObserver: MockResizeObserver }; },
     };
     const observers: Array<{
@@ -861,8 +692,9 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const blockEl = makeMockEl('div', '', '', 0);
       const children: ObsidianChildLike[] = [];
 
+      const score = "\\clef treble <c' e' g'>4 d'4 e'4 f'4 | g'4 a'4 b'4 c''4 | d''4 c''4 b'4 a'4 | g'1 |.";
       blockProcessor(
-        "\\clef treble <c' e' g'>4 d'4 e'4 f'4 | g'4 a'4 b'4 c''4 | d''4 c''4 b'4 a'4 | g'1 |.",
+        score,
         blockEl as unknown as HTMLElement,
         mockMarkdownContext(blockEl, children)
       );
@@ -878,9 +710,11 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(playBtn.className).toBe('notula-obsidian-play-btn');
       expect(playBtn.textContent).toBe('▶');
       const stage = wrap.children[1]!;
+      stage.clientWidth = blockEl.clientWidth;
       expect(stage.className).toBe('notula-obsidian-stage');
-      expect(stage.innerHTML).toContain('<path class="notula-glyph');
-      expect(stage.innerHTML).not.toContain('font-family="Bravura');
+      expect(stage.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
+      expect(stage.querySelectorAll('.notula-notehead')[0]).toMatchObject({ tagName: 'path', namespaceURI: SVG_NS });
+      expect(stage.querySelectorAll('text').every(node => !node.getAttribute('font-family')?.startsWith('Bravura'))).toBe(true);
       expect(audioContexts).toHaveLength(0); // lazy until Play click
 
       // Clicking Play lazily creates player + highlighter and activates .notula-playing
@@ -893,10 +727,19 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
         rafCallbacks.delete(id);
         cb();
       }
-      const queriedGlyphs = (stage as unknown as { __lastQueriedGlyphs?: MockObsidianEl[] })
-        .__lastQueriedGlyphs ?? [];
+      const queriedGlyphs = stage.querySelectorAll('[data-event-id]');
       expect(queriedGlyphs.length).toBeGreaterThan(0);
       expect(queriedGlyphs.some((g) => g.classList.contains('notula-playing'))).toBe(true);
+
+      const mountedSvg = stage.children[0];
+      const sourceButton = toolbar.children.find(child => child.className === 'notula-obsidian-code-btn')!;
+      sourceButton.fire('click');
+      expect(stage.hidden).toBe(true);
+      expect(playBtn.textContent).toBe('■');
+      expect(rafCallbacks.size).toBeGreaterThan(0);
+      sourceButton.fire('click');
+      expect(stage.children[0]).toBe(mountedSvg);
+      expect(queriedGlyphs.some(g => g.classList.contains('notula-playing'))).toBe(true);
 
       // Clicking again stops playback and clears .notula-playing
       playBtn.listeners['click']![0]!();
@@ -907,17 +750,21 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(closedAudioContexts).toBe(0);
 
       // ResizeObserver updates stage SVG while preserving toolbar & play button
-      const svgBeforeResize = stage.innerHTML;
+      const svgBeforeResize = stage.children[0];
       observers[0]!.cb([{ target: blockEl as unknown as Element, contentRect: { width: 360 } }]);
-      expect(stage.innerHTML).not.toBe(svgBeforeResize);
+      expect(stage.children[0]).not.toBe(svgBeforeResize);
+      expect(readSvgTree(stage.children[0]!)).toEqual(renderToSvgTree(score, {
+        standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 27.5,
+      }));
+      expect(stage.children[0]!.getAttribute('viewBox')).not.toBe(svgBeforeResize!.getAttribute('viewBox'));
       expect(wrap.children[0]).toBe(toolbar);
 
       // Rest-only blocks still offer score controls.
       const restEl = makeMockEl('div', '', '', 600);
       blockProcessor('\\clef treble r1 |.', restEl as unknown as HTMLElement, {});
       const restWrap = restEl.children[0]!;
-      expect(restWrap.children).toHaveLength(2);
-      expect(restWrap.children[0]!.children.map(child => child.className)).toEqual(['notula-obsidian-secondary']);
+      expect(restWrap.children).toHaveLength(3);
+      expect(restWrap.children[0]!.children.map(child => child.className)).toEqual(['notula-obsidian-secondary', 'notula-obsidian-code-btn']);
       expect(restWrap.children[1]!.className).toBe('notula-obsidian-stage');
 
       // Inline markdown post-processor handles notula: and notula-compact:
@@ -932,15 +779,15 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const postChildren: ObsidianChildLike[] = [];
       plugin.postProcessors[0]!(postEl as unknown as HTMLElement, mockMarkdownContext(postEl, postChildren));
       expect(postEl.children[0]!.className).toBe('notula-inline');
-      expect(postEl.children[0]!.innerHTML).toContain('<path class="notula-glyph');
+      expect(postEl.children[0]!.querySelectorAll('path')[0]?.namespaceURI).toBe(SVG_NS);
       expect(postEl.children[1]!.className).toBe('notula-inline');
-      expect(postEl.children[1]!.innerHTML).toContain('<path class="notula-glyph');
+      expect(postEl.children[1]!.querySelectorAll('path')[0]?.namespaceURI).toBe(SVG_NS);
       expect(postChildren.length).toBe(1);
 
       // Already-rendered .notula-obsidian-block is skipped safely by post-processor
-      const untouchedSvg = stage.innerHTML;
+      const untouchedSvg = stage.children[0];
       plugin.postProcessors[0]!(wrap as unknown as HTMLElement, {});
-      expect(stage.innerHTML).toBe(untouchedSvg);
+      expect(stage.children[0]).toBe(untouchedSvg);
 
       playBtn.listeners['click']![0]!();
       expect(playBtn.textContent).toBe('■');
@@ -963,7 +810,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(audioContexts[0]?.state).toBe('running');
       expect(closedAudioContexts).toBe(0);
       observers[0]!.cb([{ target: blockEl as unknown as Element, contentRect: { width: 800 } }]);
-      expect(stage.innerHTML).toBe(untouchedSvg);
+      expect(stage.children[0]).toBe(untouchedSvg);
 
       const earlyEl = makeMockEl();
       let earlyChild: ObsidianChildLike | undefined;
@@ -981,25 +828,28 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       earlyChild!.unload();
       expect(earlyObserver.disconnectCount).toBe(1);
 
-      const resize = (observer: (typeof observers)[number], target: MockObsidianEl, width: number) => {
+      const resize = (observer: (typeof observers)[number], target: MockElement, width: number) => {
         observer.cb([{ target: target as unknown as Element, contentRect: { width } }]);
       };
       const activeChildren: ObsidianChildLike[] = [];
-      const activePlayButtons: MockObsidianEl[] = [];
+      const activePlayButtons: MockElement[] = [];
       for (const source of obsidianFences) {
         const el = makeMockEl('div', '', '', 0);
         blockProcessor(source, el as unknown as HTMLElement, mockMarkdownContext(el, activeChildren));
         activePlayButtons.push(el.children[0]!.children[0]!.children[0]!);
         const notes = el.children[0]!.children[1]!;
-        const initialSvg = notes.innerHTML;
-        expect(initialSvg).toContain('<svg');
-        expect(initialSvg).toContain('<path class="notula-glyph');
+        const initialSvg = notes.children[0];
+        expect(initialSvg).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
+        expect(initialSvg?.querySelectorAll('path').length).toBeGreaterThan(0);
         const observer = observers.at(-1)!;
         resize(observer, el, 0);
-        expect(notes.innerHTML).toBe(initialSvg);
+        expect(notes.children[0]).toBe(initialSvg);
         resize(observer, el, 360);
-        expect(notes.innerHTML).not.toBe(initialSvg);
-        expect(notes.innerHTML).toContain('<svg');
+        expect(notes.children[0]).not.toBe(initialSvg);
+        expect(readSvgTree(notes.children[0]!)).toEqual(renderToSvgTree(source, {
+          standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 27.5,
+        }));
+        expect(notes.children[0]!.getAttribute('viewBox')).not.toBe(initialSvg!.getAttribute('viewBox'));
       }
 
       const readingView = makeMockEl('div', '', '', 0);
@@ -1010,7 +860,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const paragraph = readingView.appendChild(makeMockEl('p'));
       for (const token of obsidianInlineTokens) paragraph.appendChild(makeMockEl('code', '', token));
 
-      const skipped: MockObsidianEl[] = [];
+      const skipped: MockElement[] = [];
       for (const className of ['notula-obsidian-block', 'notula-inline', 'notula-block']) {
         const wrapper = readingView.appendChild(makeMockEl('div', className));
         if (className === 'notula-block') wrapper.setAttribute('data-notula-rendered', '1');
@@ -1029,22 +879,30 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const processedBlocks = readingView.children.slice(0, obsidianFences.length);
       for (const block of processedBlocks) {
         expect(block.getAttribute('data-notula-rendered')).toBe('1');
-        expect(block.innerHTML).toContain('<svg');
+        expect(block.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
       }
       expect(paragraph.children).toHaveLength(obsidianInlineTokens.length);
       for (const span of paragraph.children) {
         expect(span.className).toBe('notula-inline');
-        expect(span.innerHTML).toContain('<svg');
+        expect(span.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
       }
-      expect(paragraph.children[16]!.innerHTML).toBe(paragraph.children.at(-1)!.innerHTML);
-      expect(paragraph.children.at(-1)!.innerHTML).toContain('data-glyph="metNoteQuarterUp"');
-      expect(paragraph.children.at(-1)!.innerHTML).toContain('data-glyph="metAugmentationDot"');
+      const noteSvg = paragraph.children.at(-1)!.children[0]!;
+      expect(readSvgTree(paragraph.children[16]!.children[0]!)).toEqual(readSvgTree(noteSvg));
+      expect(noteSvg.querySelectorAll('path').map(node => node.getAttribute('data-glyph')))
+        .toEqual(['metNoteQuarterUp', 'metAugmentationDot']);
       expect(skipped.map((code) => code.parentElement)).toEqual(parents);
 
       const postObserver = observers.at(-1)!;
-      const beforeMount = processedBlocks.map((el) => el.innerHTML);
+      const beforeMount = processedBlocks.map((el) => el.children[0]);
       resize(postObserver, readingView, 360);
-      expect(processedBlocks.map((el) => el.innerHTML)).not.toEqual(beforeMount);
+      for (const [index, block] of processedBlocks.entries()) {
+        const resized = block.children[0]!;
+        expect(resized).not.toBe(beforeMount[index]);
+        expect(readSvgTree(resized)).toEqual(renderToSvgTree(obsidianFences[index]!, {
+          standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 28,
+        }));
+        expect(resized.getAttribute('viewBox')).not.toBe(beforeMount[index]!.getAttribute('viewBox'));
+      }
       postProcess(readingView as unknown as HTMLElement, context);
       expect(activeChildren).toHaveLength(4);
       expect(observers.at(-1)).toBe(postObserver);
@@ -1082,9 +940,9 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(closedAudioContexts).toBe(1);
       expect(() => plugin.onunload()).not.toThrow();
       expect(observers.every(({ disconnectCount }) => disconnectCount === 1)).toBe(true);
-      const afterDisable = processedBlocks.map((el) => el.innerHTML);
+      const afterDisable = processedBlocks.map((el) => el.children[0]);
       resize(postObserver, readingView, 800);
-      expect(processedBlocks.map((el) => el.innerHTML)).toEqual(afterDisable);
+      expect(processedBlocks.map((el) => el.children[0])).toEqual(afterDisable);
     } finally {
       (globalThis as { document?: unknown }).document = origDocument;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
@@ -1097,6 +955,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
 
 describe('Obsidian 2.0', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -1118,9 +977,22 @@ describe('Obsidian 2.0', () => {
     let nextFrame = 0;
     let frameTime = 0;
     const frames = new Map<number, FrameRequestCallback>();
+    const resize = new Map<MockElement, (width: number) => void>();
     const doc = {
-      createElement: (tag: string) => new MockElement(tag),
+      ...mockDocument(),
+      createElement: (tag: string) => new StageElement(tag),
       defaultView: {
+        ResizeObserver: class {
+          private target?: MockElement;
+          constructor(private readonly callback: (entries: { contentRect: { width: number } }[]) => void) {}
+          observe(target: MockElement): void {
+            this.target = target;
+            resize.set(target, width => this.callback([{ contentRect: { width } }]));
+          }
+          disconnect(): void {
+            if (this.target) resize.delete(this.target);
+          }
+        },
         matchMedia: () => ({ matches: reducedMotion }),
         performance: { now: () => frameTime },
         requestAnimationFrame(callback: FrameRequestCallback) {
@@ -1130,55 +1002,29 @@ describe('Obsidian 2.0', () => {
         cancelAnimationFrame: (id: number) => frames.delete(id),
       },
     };
-    class MockElement {
-      readonly ownerDocument = doc;
-      readonly attrs = new Map<string, string>();
-      readonly children: MockElement[] = [];
-      readonly listeners = new Map<string, (event: Record<string, unknown>) => void>();
-      readonly classes = new Set<string>();
-      readonly classList = {
-        add: (name: string) => this.classes.add(name),
-        remove: (name: string) => this.classes.delete(name),
-      };
-      textContent = '';
-      innerHTML = '';
-      className = '';
-      value = '';
-      hidden = false;
-      disabled = false;
+    class StageElement extends MockElement {
+      override readonly ownerDocument = doc;
       clientLeft = 0;
       clientTop = 0;
       clientHeight = 200;
-      clientWidth = 600;
       scrollWidth = 600;
       scrollLeft = 0;
       capturedPointer?: number;
 
-      constructor(readonly tag: string) {}
-
-      appendChild(child: MockElement): void { this.children.push(child); }
-      empty(): void { this.children.length = 0; }
-      setAttribute(key: string, value: string): void { this.attrs.set(key, value); }
-      addEventListener(type: string, handler: (event: Record<string, unknown>) => void): void {
-        this.listeners.set(type, handler);
-      }
-      removeEventListener(type: string): void { this.listeners.delete(type); }
-      fire(type: string, data: Record<string, unknown> = {}): void { this.listeners.get(type)?.(data); }
       getBoundingClientRect() { return { left: 20, top: 10 }; }
       scrollTo = vi.fn(({ left }: { left: number }) => { this.scrollLeft = left; });
       setPointerCapture(id: number): void { this.capturedPointer = id; }
       hasPointerCapture(id: number): boolean { return this.capturedPointer === id; }
       releasePointerCapture(): void { this.capturedPointer = undefined; }
 
-      querySelectorAll(selector: string) {
-        if (!selector.includes('[data-event-id]')) return [];
-        const ownerIds = Array.from(this.innerHTML.matchAll(/class="[^"]*\bnotula-notehead\b[^"]*"[^>]*data-event-id="([^"]+)"/g),
-          match => match[1]!);
-        return ownerIds.map((ids, index) => ({
-          getAttribute: () => ids,
-          getBoundingClientRect: () => ({ left: 55 + index * 160 - this.scrollLeft, width: 10 }),
-          classList: { add: vi.fn(), remove: vi.fn() },
-        }));
+      override querySelectorAll(selector: string) {
+        const nodes = super.querySelectorAll(selector);
+        if (selector === '.notula-notehead[data-event-id]') {
+          nodes.forEach((node, index) => Object.assign(node, {
+            getBoundingClientRect: () => ({ left: 55 + index * 160 - this.scrollLeft, width: 10 }),
+          }));
+        }
+        return nodes;
       }
     }
 
@@ -1187,19 +1033,25 @@ describe('Obsidian 2.0', () => {
     const plugin = new Plugin();
     const children: ObsidianChildLike[] = [];
     const mount = (score: string, width = 600) => {
-      const target = new MockElement('div');
+      const target = new StageElement('div');
       target.clientWidth = width;
       const el = target as unknown as HTMLElement;
       plugin.codeProcessors.get('notula')!(score, el, mockMarkdownContext(el, children));
-      const [toolbar, stage] = target.children[0]!.children;
-      const secondary = toolbar!.children.at(-1)!;
+      const wrap = target.children[0]!;
+      const [toolbar, stage, source] = wrap.children as [StageElement, StageElement, StageElement];
+      stage.clientWidth = width;
+      const secondary = toolbar.children.find(child => child.className === 'notula-obsidian-secondary')!;
       const [view, speed, zoomOut, zoom, zoomIn, resume] = secondary.children;
       const play = toolbar!.children.find(child => child.className === 'notula-obsidian-play-btn');
       const controls = {
         view: view!, speed: speed!, zoomOut: zoomOut!, zoom: zoom!, zoomIn: zoomIn!, resume: resume!,
       };
       const selected = () => [controls.zoom.textContent, controls.view.textContent, controls.speed.value];
-      return { stage: stage!, toolbar: toolbar!, play, selected, ...controls };
+      return {
+        target, wrap, stage, toolbar, source, play, selected, ...controls,
+        codeButton: toolbar.children.find(child => child.className === 'notula-obsidian-code-btn')!,
+        copyButton: source.children[0]!.children[0]!,
+      };
     };
     const advanceFrame = (time: number) => {
       frameTime = time;
@@ -1207,8 +1059,108 @@ describe('Obsidian 2.0', () => {
       frames.clear();
       for (const callback of pending) callback(time);
     };
-    return { plugin, mount, children, advanceFrame, reduceMotion: () => { reducedMotion = true; } };
+    return { plugin, mount, children, resize, advanceFrame, reduceMotion: () => { reducedMotion = true; } };
   }
+
+  it('toggles literal source and preserves the running score until a visible Wrap reflow is needed', async () => {
+    const { plugin, mount, resize } = mountPlugin();
+    const play = vi.spyOn(NotulaPlayer.prototype, 'play').mockImplementation(ir => {
+      if (typeof ir === 'string') throw new Error('Playback needs the compiled score.');
+      return buildPlaybackTimeline(ir);
+    });
+    const stop = vi.spyOn(NotulaPlayer.prototype, 'stop');
+    await plugin.onload();
+    const raw = '% notula: view=wrap\nc\'4^"<script> onload=" d\'4 e\'4 f\'4 |\n';
+    const { target, wrap, stage, source, play: playButton, codeButton } = mount(raw);
+    const code = source.children[1]!.children[0]!;
+    expect(source.children[1]?.tagName).toBe('pre');
+    expect(code).toMatchObject({ tagName: 'code', textContent: raw });
+    expect(code.children).toHaveLength(0);
+    expect(wrap.getAttribute('data-notula-rendered')).toBe('1');
+    expect(source.hidden).toBe(true);
+    expect(codeButton.textContent).toBe('</>');
+    expect(codeButton.getAttribute('aria-label')).toBe('Show DSL source');
+    expect(codeButton.getAttribute('aria-pressed')).toBe('false');
+
+    const svg = stage.children[0];
+    const index = vi.spyOn(stage, 'querySelectorAll');
+    playButton!.fire('click');
+    const onEvents = play.mock.lastCall![1]!.onActiveEvents!;
+    const [first, second] = play.mock.results[0]!.value.visualSpans;
+    onEvents([first!.eventId], first!.startSec);
+    codeButton.fire('click');
+    expect(source.hidden).toBe(false);
+    expect(stage.hidden).toBe(true);
+    expect(wrap.classList.contains('is-source-view')).toBe(true);
+    expect(codeButton.getAttribute('aria-label')).toBe('Show engraved score');
+    expect(codeButton.getAttribute('aria-pressed')).toBe('true');
+    plugin.postProcessors[0]!(target as unknown as HTMLElement, {});
+    expect(source.children[1]!.children[0]).toBe(code);
+    onEvents([second!.eventId], second!.startSec);
+    resize.get(stage)!(0);
+    codeButton.fire('click');
+    expect(wrap.classList.contains('is-source-view')).toBe(false);
+    expect(stage.hidden).toBe(false);
+    expect(source.hidden).toBe(true);
+    expect(stage.children[0]).toBe(svg);
+    expect(index.mock.calls.filter(([selector]) => selector === '[data-event-id]')).toHaveLength(1);
+    expect(svg?.querySelectorAll('.notula-playing').map(node => node.getAttribute('data-event-id')))
+      .toContain(second!.eventId);
+
+    codeButton.fire('click');
+    stage.clientWidth = 285;
+    resize.get(stage)!(285);
+    expect(stage.children[0]).toBe(svg);
+    codeButton.fire('click');
+    expect(stage.children[0]).not.toBe(svg);
+    expect(readSvgTree(stage.children[0]!))
+      .toMatchObject({ attrs: renderToSvgTree(raw, {
+        standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 21,
+      }).attrs });
+    expect(stage.querySelectorAll('.notula-playing').map(node => node.getAttribute('data-event-id')))
+      .toContain(second!.eventId);
+    expect(playButton!.textContent).toBe('■');
+    expect(play).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    plugin.onunload();
+  });
+
+  it('copies the exact source and releases copy timers and listeners on child and plugin unload', async () => {
+    vi.useFakeTimers();
+    const { plugin, mount, children } = mountPlugin();
+    await plugin.onload();
+    const raw = '  % comment\r\nc\'4^"literal <tag>"\n';
+    const { codeButton, copyButton } = mount(raw);
+    codeButton.fire('click');
+    vi.stubGlobal('navigator', {});
+    await copyButton.fire('click');
+    expect(copyButton.textContent).toBe('Copy');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await copyButton.fire('click');
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(raw);
+    expect(copyButton.textContent).toBe('Copied');
+    vi.advanceTimersByTime(1500);
+    expect(copyButton.textContent).toBe('Copy');
+
+    await copyButton.fire('click');
+    expect(vi.getTimerCount()).toBe(1);
+    children[0]!.unload();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(codeButton.listeners.click).toHaveLength(0);
+    expect(copyButton.listeners.click).toHaveLength(0);
+
+    const pending = mount(raw);
+    let finishCopy!: () => void;
+    writeText.mockImplementationOnce(() => new Promise<void>(resolve => { finishCopy = resolve; }));
+    const copied = pending.copyButton.fire('click');
+    plugin.onunload();
+    finishCopy();
+    await copied;
+    expect(pending.copyButton.textContent).toBe('Copy');
+    expect(pending.copyButton.listeners.click).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it('loads and saves defaults and updates only the settings inherited by mounted blocks', async () => {
     const { plugin, mount, children } = mountPlugin();
@@ -1287,7 +1239,7 @@ describe('Obsidian 2.0', () => {
     const options = { standalone: true, color: 'currentColor', pxPerSp: 15 };
     const block = mount('% notula: zoom=1.25 view=panorama theme=inherit\n' + score);
     expect(block.stage.className).toBe('notula-obsidian-stage is-panorama');
-    expect(block.stage.innerHTML).toBe(compile(score.replace('\\break', ''), options).svg);
+    expect(readSvgTree(block.stage.children[0]!)).toEqual(renderToSvgTree(score.replace('\\break', ''), options));
     expect(block.toolbar.className).toBe('notula-obsidian-toolbar');
     expect(block.toolbar.children).not.toContain(block.stage);
 
@@ -1295,10 +1247,10 @@ describe('Obsidian 2.0', () => {
     expect(block.stage.className).toBe('notula-obsidian-stage');
     const at125 = compile(score, { ...options, maxWidth: 37.5 });
     expect(at125.layout.systems!.length).toBeGreaterThan(1);
-    expect(block.stage.innerHTML).toBe(at125.svg);
+    expect(readSvgTree(block.stage.children[0]!)).toEqual(emitSvgTree(at125.layout, options));
     block.zoomIn.fire('click');
     expect(block.zoom.textContent).toBe('135%');
-    expect(block.stage.innerHTML).toBe(compile(score, { ...options, pxPerSp: 16.2, maxWidth: 34.5 }).svg);
+    expect(readSvgTree(block.stage.children[0]!)).toEqual(renderToSvgTree(score, { ...options, pxPerSp: 16.2, maxWidth: 34.5 }));
 
     for (let i = 0; i < 10; i++) block.zoomIn.fire('click');
     expect(block.zoom.textContent).toBe('200%');
@@ -1309,7 +1261,7 @@ describe('Obsidian 2.0', () => {
     block.zoom.fire('click');
     expect(block.zoom.textContent).toBe('100%');
     const narrow = mount('% notula: zoom=2 theme=inherit\n' + score, 390);
-    expect(narrow.stage.innerHTML).toBe(compile(score, { ...options, pxPerSp: 24, maxWidth: 16 }).svg);
+    expect(readSvgTree(narrow.stage.children[0]!)).toEqual(renderToSvgTree(score, { ...options, pxPerSp: 24, maxWidth: 16 }));
     plugin.onunload();
   });
 
@@ -1373,7 +1325,7 @@ describe('Obsidian 2.0', () => {
     expect(b.play!.textContent).toBe('■');
 
     children[0]!.unload();
-    expect(a.stage.listeners.size).toBe(0);
+    expect(Object.values(a.stage.listeners).flat()).toHaveLength(0);
     expect(stop).toHaveBeenCalledTimes(2);
     expect(dispose).not.toHaveBeenCalled();
     plugin.onunload();

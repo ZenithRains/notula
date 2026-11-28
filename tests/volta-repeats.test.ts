@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { MockElement, mockDocument, SVG_NS } from './helpers/dom.js';
 import {
   BRAVURA_METRICS,
   compile,
@@ -255,106 +256,32 @@ describe('Volta Brackets (REP-03), Repeat Splitting (P1 #2), Left-Edge Bounds (P
       expect(customGNodes.every((g) => g.properties?.fill === '#111827')).toBe(true);
 
       // renderNotulaInElement defaults to currentColor
-      const origDoc = (globalThis as { document?: unknown }).document;
-      interface MiniEl {
-        tagName: string;
-        className: string;
-        textContent: string;
-        innerHTML: string;
-        parentElement: MiniEl | null;
-        children: MiniEl[];
-        replaceWith: (n: MiniEl) => void;
+      const root = new MockElement();
+      root.ownerDocument = mockDocument();
+      const pre = root.appendChild(new MockElement('pre'));
+      pre.appendChild(new MockElement('code', 'language-notula', "c'4 |."));
+      root.appendChild(new MockElement('code', '', 'notula:F#'));
+      const handle = renderNotulaInElement(root as unknown as HTMLElement);
+      for (const wrapper of root.children) {
+        expect(wrapper.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
+        expect(wrapper.querySelectorAll('g')[0]?.getAttribute('fill')).toBe('currentColor');
       }
-      const mkEl = (tag: string, textContent = ''): MiniEl => {
-        const el: MiniEl = {
-          tagName: tag,
-          className: '',
-          textContent,
-          innerHTML: '',
-          parentElement: null,
-          children: [],
-          replaceWith(n: MiniEl) {
-            if (!el.parentElement) return;
-            const idx = el.parentElement.children.indexOf(el);
-            if (idx >= 0) el.parentElement.children[idx] = n;
-            n.parentElement = el.parentElement;
-          },
-        };
-        return el;
-      };
-      const rootEl = mkEl('div');
-      const preEl = mkEl('pre');
-      preEl.parentElement = rootEl;
-      rootEl.children.push(preEl);
-      const codeBlock = mkEl('code', "\\clef treble c'4 |.");
-      codeBlock.parentElement = preEl;
-      preEl.children.push(codeBlock);
-      const inlineEl = mkEl('code', 'notula:F#');
-      inlineEl.parentElement = rootEl;
-      rootEl.children.push(inlineEl);
-
-      (globalThis as { document: unknown }).document = { createElement: (t: string) => mkEl(t) };
-      try {
-        const handle = renderNotulaInElement({
-          clientWidth: 600,
-          querySelectorAll: (sel: string) =>
-            sel === 'pre > code.language-notula' ? [codeBlock] : sel === 'code' ? [inlineEl] : [],
-        } as unknown as HTMLElement);
-        expect(rootEl.children[0]!.innerHTML).toContain('fill="currentColor"');
-        expect(rootEl.children[1]!.innerHTML).toContain('fill="currentColor"');
-        handle.destroy();
-      } finally {
-        (globalThis as { document?: unknown }).document = origDoc;
-      }
+      handle.destroy();
 
       // Obsidian plugin renders currentColor
       const { createNotulaObsidianPluginClass } = await import('../src/integrations/obsidian.js');
       const { MockObsidianPlugin } = await import('./helpers/obsidian.js');
       const NotulaObsidianPlugin = createNotulaObsidianPluginClass(MockObsidianPlugin);
       const obsPlugin = new NotulaObsidianPlugin();
-      const origDocObs = (globalThis as { document?: unknown }).document;
-      const origRO = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
-      const makeObsEl = (clientWidth = 600) => {
-        const el = {
-          id: '',
-          className: '',
-          textContent: '',
-          type: '',
-          innerHTML: '',
-          clientWidth,
-          style: { cssText: '' },
-          children: [] as unknown[],
-          appendChild(c: unknown) {
-            el.children.push(c);
-            return c;
-          },
-          addEventListener: vi.fn(),
-          empty() {
-            el.children = [];
-          },
-        };
-        return el;
-      };
-      const head = makeObsEl(0);
-      (globalThis as { document: unknown }).document = {
-        head,
-        getElementById: () => null,
-        createElement: () => makeObsEl(),
-      };
-      (globalThis as { ResizeObserver: unknown }).ResizeObserver = undefined;
-      try {
-        await obsPlugin.onload();
-        const handler = obsPlugin.codeProcessors.get('notula');
-        const target = makeObsEl(600);
-        handler!("\\clef treble c'4 |.", target as unknown as HTMLElement, {});
-        const stage = (target.children[0] as { children: Array<{ innerHTML: string }> }).children[1]!;
-        expect(stage.innerHTML).toContain('fill="currentColor"');
-        expect(stage.innerHTML).not.toContain('fill="#18181b"');
-        obsPlugin.onunload();
-      } finally {
-        (globalThis as { document?: unknown }).document = origDocObs;
-        (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origRO;
-      }
+      await obsPlugin.onload();
+      const handler = obsPlugin.codeProcessors.get('notula');
+      const target = new MockElement();
+      target.ownerDocument = mockDocument();
+      handler!("c'4 |.", target as unknown as HTMLElement, {});
+      const stage = target.children[0]!.children[1]!;
+      expect(stage.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
+      expect(stage.querySelectorAll('g')[0]?.getAttribute('fill')).toBe('currentColor');
+      obsPlugin.onunload();
     });
   });
 

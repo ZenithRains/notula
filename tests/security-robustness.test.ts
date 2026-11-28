@@ -26,10 +26,15 @@ import {
 import {
   createRehypeNotulaPlugin,
   notulaMarkdownItPlugin,
+  parseFenceParams,
+  renderNotulaInElement,
   type MarkdownItLike,
 } from '../src/integrations/markdown.js';
-import { compile, renderToString } from '../src/index.js';
+import { compile, compileMicroSvgTree, render, renderToHast, renderToString, renderToSvgTree } from '../src/index.js';
 import { emitSvg } from '../src/svg/emitter.js';
+import { parseNotulaBlockHeader } from '../src/integrations/obsidian.js';
+import { DEFAULT_PALETTE } from '../src/layout/annotations.js';
+import { MockElement, mockDocument, readSvgTree, SVG_NS } from './helpers/dom.js';
 import type { LayoutTree } from '../src/layout/types.js';
 
 describe('Security & Robustness Guards', () => {
@@ -275,7 +280,8 @@ describe('Security & Robustness Guards', () => {
       expect(svg).not.toContain('NaN');
       expect(svg).not.toContain('Infinity');
       expect(svg).toContain('a&apos;b&quot;c&lt;d&gt;&amp;e');
-      expect(svg).toContain('fill="red&apos;&quot;&lt;"');
+      expect(svg).not.toContain('fill="red&apos;&quot;&lt;"');
+      expect(svg).toContain('fill="#18181b"');
       expect(svg).toContain('data-hl="tag&apos;&quot;&lt;"');
     });
 
@@ -475,5 +481,151 @@ describe('Security & Robustness Guards', () => {
       });
       expect(tinyMaxBreak.layout.systems?.length).toBe(2);
     });
+  });
+});
+
+describe('Stage 1 rendering boundaries', () => {
+  const unsafeColors = [
+    'url(javascript:example)', 'expression(example)', 'red;stroke:blue', 'red" onload="example',
+    "'red'", 'red\n', 'rgb(1,\t2,3)', 'red\\0000', 'var(--ink, red)', '#12345', '#1234567',
+    '<script>', 'red\0', 'blue\u202e',
+  ];
+  const text = '<script> onload= javascript: url(javascript:example)';
+  const strange = '\0\ud800X\udc00\u202e\u2066\uffff🎵';
+
+  it('keeps HTML assignment out of production source and stays within the Safari API boundary', async () => {
+    const fs = (await import('node:fs' as string)) as {
+      readdirSync(path: URL): string[];
+      statSync(path: URL): { isDirectory(): boolean };
+      readFileSync(path: URL, encoding: 'utf8'): string;
+    };
+    const sources = function* (folder: URL): Generator<string> {
+      for (const name of fs.readdirSync(folder)) {
+        const path = new URL(name, folder);
+        if (fs.statSync(path).isDirectory()) yield* sources(new URL(name + '/', folder));
+        else yield fs.readFileSync(path, 'utf8');
+      }
+    };
+    const src = [...sources(new URL('../src/', import.meta.url))];
+    const hasInnerHtmlInSrc = src.some(source => source.includes('innerHTML'));
+    expect(hasInnerHtmlInSrc).toBe(false);
+    for (const folder of ['examples', 'playground']) {
+      src.push(...sources(new URL(`../${folder}/`, import.meta.url)));
+    }
+    expect(src.some(source => source.includes('Object.hasOwn'))).toBe(false);
+  });
+
+  it('accepts the color whitelist and safely falls back for every render mode', () => {
+    const safeColors = [
+      'currentColor', 'inherit', 'transparent', 'RebeccaPurple', '#abc', '#aBcD', '#abc123',
+      '#abc123ff', 'rgb(1 2 3 / 25%)', 'rgba(1, 2, 3, .5)', 'hsl(0 30% 50%)',
+      'hsla(0, 30%, 50%, .5)', 'var(--Ink_2)',
+    ];
+    for (const color of safeColors) {
+      expect(renderToString("c'4", { color })).toContain(`fill="${color}"`);
+      expect(compileMicroSvgTree('F#', { color }).children[0]).toMatchObject({ attrs: { fill: color } });
+    }
+    for (const color of unsafeColors) {
+      expect(renderToString("c'4", { color })).toContain('fill="#18181b"');
+      expect(compileMicroSvgTree('F#', { color }).children[0]).toMatchObject({ attrs: { fill: '#18181b' } });
+      const svg = renderToString(String.raw`\hl red { c'4 d'4@custom }`, {
+        palette: { red: color, custom: color },
+      });
+      expect(svg).toContain(`fill="${DEFAULT_PALETTE.red}"`);
+      expect(svg).toContain(`fill="${DEFAULT_PALETTE.primary}"`);
+    }
+  });
+
+  it('keeps DSL labels and highlight tags inert and removes malformed Unicode from engraved output', () => {
+    const score = `\\hl "${text}" { c'4^"${text}${strange}"^\\bracket "<script> onload=" \\ch "${text}" d'4@"${strange}<script>"\\bracketEnd }`;
+    const root = new MockElement('div', '', 'previous output');
+    root.ownerDocument = mockDocument();
+    const result = render(score, root as unknown as HTMLElement);
+    const svg = root.children[0]!;
+    expect(root.children).toHaveLength(1);
+    expect(root.textContent).not.toContain('previous output');
+    expect(svg).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
+    expect(readSvgTree(svg)).toEqual(renderToSvgTree(score));
+    expect(svg.querySelectorAll('script')).toHaveLength(0);
+    expect(svg.querySelectorAll('.notula-analysisAbove')[0]).toMatchObject({
+      namespaceURI: SVG_NS, textContent: text + 'X🎵',
+    });
+    expect(svg.querySelectorAll('.notula-analysisBracketLabel')[0]?.textContent).toBe('<script> onload=');
+    expect(svg.querySelectorAll('.notula-notehead').map(node => node.getAttribute('data-hl')))
+      .toEqual([text, 'X🎵<script>']);
+    expect(result.diagnostics.some(item => item.code === 'PARSE_INVALID_CHORD')).toBe(true);
+    expect(result.svg).toContain('&lt;script&gt; onload=');
+    const hast = renderToHast(score);
+    expect(JSON.stringify(hast)).toContain(text + 'X🎵');
+    expect(result.svg).not.toMatch(/[\0\u202e\u2066\ud800\udc00\uffff]/u);
+  });
+
+  it('keeps Markdown attributes, fences, inline code and block directives out of SVG attributes', () => {
+    const invalidColor = unsafeColors[0]!;
+    const root = new MockElement();
+    root.ownerDocument = mockDocument();
+    const pre = root.appendChild(new MockElement('pre'));
+    const fenced = pre.appendChild(new MockElement('code', 'language-notula', `c'4^"${text}"`));
+    const inline = root.appendChild(new MockElement('code', '', `notula:\\rn "${text}${strange}"`));
+    for (const code of [fenced, inline]) {
+      code.setAttribute('data-notula', text);
+      code.setAttribute('onload', 'example');
+    }
+    renderNotulaInElement(root as unknown as HTMLElement, { color: invalidColor });
+    for (const wrapper of root.children) {
+      const svg = wrapper.children[0]!;
+      expect(svg).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
+      expect(svg.getAttribute('data-notula')).toBeNull();
+      expect(svg.getAttribute('onload')).toBeNull();
+      expect(svg.querySelectorAll('g')[0]?.getAttribute('fill')).toBe('currentColor');
+      expect(svg.querySelectorAll('text')[0]?.textContent).toContain(text);
+    }
+    expect(root.children[1]!.textContent).toBe(text + 'X🎵');
+
+    const md: MarkdownItLike = { renderer: { rules: {} } };
+    notulaMarkdownItPlugin(md, { color: invalidColor });
+    const header = `% notula: zoom=1.25 theme=${text} color=${invalidColor} view=wrap`;
+    expect(parseNotulaBlockHeader(header)).toEqual({ zoom: 1.25, view: 'wrap' });
+    const output = md.renderer.rules.fence!([{
+      info: `notula onload=${text} pxPerSp=Infinity standalone=true`,
+      content: `${header}\nc'4^"${text}"`,
+    }], 0);
+    expect(output).toContain('&lt;script&gt; onload=');
+    expect(output).not.toContain('<script>');
+    expect(output).toContain('fill="currentColor"');
+    expect(md.renderer.rules.code_inline!([{ content: `notula:\\rn "${text}"` }], 0))
+      .toContain('&lt;script&gt; onload=');
+  });
+
+  it('bounds pathological inputs longer than 10,000 characters', () => {
+    for (const ch of ['x', '[', '(', '"', '\\', '%', '{', '\0', '\ud800', '\u202e']) {
+      const input = ch.repeat(10_001);
+      const start = performance.now();
+      const ast = parse(input);
+      const micro = compileMicroSvgTree(input);
+      const elapsed = performance.now() - start;
+      expect(elapsed, JSON.stringify(ch)).toBeLessThan(50);
+      expect(ast.diagnostics.length).toBeLessThanOrEqual(input.length);
+      expect(micro.tagName).toBe('svg');
+    }
+
+    const deep = '\\hl red { '.repeat(1_100);
+    const chord = 'C7' + '#9'.repeat(5_001) + 'x';
+    const packed = 'c4' + '^"a"'.repeat(2_501);
+    const start = performance.now();
+    const ast = parse(deep);
+    const invalidChord = parse(`c4\\ch "${chord}"`);
+    const micro = compileMicroSvgTree(chord);
+    const score = compile(packed);
+    const header = parseNotulaBlockHeader('% notula: ' + 'x'.repeat(10_001) + ' zoom=1.25');
+    const fence = parseFenceParams('notula ' + 'x'.repeat(10_001) + ' compact');
+    expect(performance.now() - start).toBeLessThan(50);
+    expect(ast.diagnostics.some(item => item.code === 'PARSE_MAX_NESTING_DEPTH')).toBe(true);
+    expect(invalidChord.diagnostics.some(item => item.code === 'PARSE_INVALID_CHORD')).toBe(true);
+    expect(micro.tagName).toBe('svg');
+    expect(score.diagnostics.filter(item => item.code === 'PARSE_ANNOTATION_LIMIT')).toHaveLength(1);
+    expect(score.layout.items.filter(item => item.role === 'analysisAbove')).toHaveLength(64);
+    expect(header).toEqual({ zoom: 1.25 });
+    expect(fence.mode).toBe('compact');
   });
 });

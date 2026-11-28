@@ -33,6 +33,7 @@ export interface AudioNoteEvent {
   readonly sustainVelocity?: number;
   readonly gainContour?: readonly GainContourPoint[];
   readonly isGrace: boolean;
+  readonly expression?: { readonly downbeat: boolean; readonly blockChord: boolean };
 }
 
 export interface PlaybackVisualSpan {
@@ -1153,7 +1154,8 @@ export function buildPlaybackTimeline(
           startSec: number,
           durationSec: number,
           isFirst: boolean,
-          steadyMult: number
+          steadyMult: number,
+          expression?: AudioNoteEvent['expression']
         ): void => {
           const subVel = isFirst
             ? velocity
@@ -1180,6 +1182,7 @@ export function buildPlaybackTimeline(
               ? { sustainVelocity: entry.sustainVel }
               : {}),
             ...(subContour ? { gainContour: subContour } : {}),
+            ...(expression && { expression }),
             isGrace: false,
           });
         };
@@ -1237,7 +1240,11 @@ export function buildPlaybackTimeline(
           pitchStartSec,
           pitchDurSec,
           true,
-          velocity
+          velocity,
+          ev.arpeggio || ev.ornament ? undefined : {
+            downbeat: ev.beatStart.num === 0,
+            blockChord: ev.notes.length > 1,
+          }
         );
       }
 

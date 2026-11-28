@@ -20,6 +20,7 @@
   - **实用和弦标记后缀（`CHORD-SYM-01`）**：`NoteEvent` 与 `ChordEvent` 支持等价上方后缀 `\ch "<chord>"` 与 `^\ch "<chord>"`（拒绝下方放置 `_\ch` / `-\ch`，触发 `PARSE_INVALID_CHORD_PLACEMENT`；缺失/非字符串/未闭合或非法和弦文本触发 `PARSE_INVALID_CHORD`；置于 `rest` / `spacer` 触发 `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX`；孤立 `\ch` 触发 `PARSE_ORPHAN_POSTFIX`；同事件重复 `\ch` 发出 `PARSE_DUPLICATE_CHORD` 告警并保留首个）。
   - **水平分析方括号后缀（`BRK-01`）**：`NoteEvent` 与 `ChordEvent` 支持后置 `[ "^" | "_" ] "\bracket" QuotedLabel`（默认 `"above"`，`_\bracket` 置于下方；`-\bracket` 或在 `\bracketEnd` 前加 `^`/`_`/`-` 触发 `PARSE_INVALID_BRACKET_PLACEMENT`；缺失/非字符串/未闭合字面量、空串、超出 `24` 个 Unicode 码点或含控制字符的标签触发 `PARSE_INVALID_BRACKET`；置于 `rest` / `spacer` 触发 `PARSE_REST_POSTFIX` / `PARSE_SPACER_POSTFIX`；孤立 `\bracket` / `\bracketEnd` 触发 `PARSE_ORPHAN_POSTFIX`）以及闭合后缀 `"\bracketEnd"`。
   - **特殊分隔符与小节线**：`<`、`>`、`[`、`]`、`/`、字符串字面量 `"..."`（`\bar` 支持 `"|"`, `"||"`, `"|."`, `"|:"`, `":|"`, `":|:"`）。裸小节线 token 按**最长匹配**依次识别 `|:` / `|.` / `||` / `|` 与 `:|:` / `:|`。
+  - **事件标注上限**：每个事件按输入顺序至多保留 64 个文本标签、指法、音级或分析方括号起点。首次超出上限时报告 `PARSE_ANNOTATION_LIMIT` 并继续解析后续记号。
 
 ### `DSL-02` MVP EBNF 完整文法 `[STANDARD]`
 - **出处**：净室设计，兼容行内（`$...$`）与块级（`$$...$$`）单声部乐句。

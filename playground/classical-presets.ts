@@ -1,4 +1,4 @@
-// Public-domain scores, transcribed from printed editions.
+// The first four presets transcribe public-domain scores from printed editions.
 // Nohl, Neue Briefe Beethovens (Cotta, 1867), p. 28:
 // https://www.lvbeethoven.org/wp-content/uploads/2018/12/Nohl_02.jpg
 export const furElise = String.raw`\grandStaff {
@@ -100,4 +100,12 @@ export const raindrop = String.raw`\grandStaff {
     aes\sustainOn[ <des' f'> aes <des' f'>] |
   }
 }
+`;
+
+// An original A minor piano cadenza.
+export const cadenzaShowcase = String.raw`\clef treble \key a \minor \cadenzaOn
+\acciaccatura { e'32[ f' gis'] } a'4\p\<
+\tuplet 5/4 { b'16[ c'' d'' e'' f''] } e''4\trill |
+\ottava 1 a'''8[ gis''' f''' e'''] d'''4\tremolo 32\f \ottava 0 |
+b'8[ gis'] <a c' e' a'>2\arpeggio\pp\sustainOn r4\sustainOff |.
 `;

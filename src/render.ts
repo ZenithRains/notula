@@ -4,18 +4,16 @@ import { analyze } from './ir/analyze.js';
 import type { ScoreIR } from './ir/types.js';
 import { layoutScore } from './layout/layout.js';
 import type { EmbedMode, LayoutOptions, LayoutTree } from './layout/types.js';
+import { compileMicroCore, compileMicroSvgTree, type MicroRenderOptions } from './micro/micro.js';
 import {
-  compileMicro,
-  compileMicroHast,
-  renderMicroToString,
-  type MicroRenderOptions,
-} from './micro/micro.js';
-import {
-  emitSvg,
-  emitSvgHast,
+  emitSvgTree,
+  serializeSvgNode,
+  svgNodeToHast,
   type HastElementNode,
+  type SvgElementNode,
   type SvgEmitOptions,
 } from './svg/emitter.js';
+import { mountSvgNode } from './svg/dom.js';
 
 export interface CompileResult {
   readonly ast: AstDocument;
@@ -29,9 +27,9 @@ export interface RenderOptions extends LayoutOptions, SvgEmitOptions, MicroRende
   readonly mode?: EmbedMode;
 }
 
-export function compile(source: string, options: RenderOptions = {}): CompileResult {
+function compileTree(source: string, options: RenderOptions): Omit<CompileResult, 'svg'> & { svgNode: SvgElementNode } {
   if (options.mode === 'micro') {
-    const micro = compileMicro(source, options);
+    const { tree, svgNode } = compileMicroCore(source, options);
     const emptyAst: AstDocument = { statements: [], diagnostics: [] };
     const emptyIr: ScoreIR = {
       groupKind: 'single',
@@ -46,8 +44,8 @@ export function compile(source: string, options: RenderOptions = {}): CompileRes
     return {
       ast: emptyAst,
       ir: emptyIr,
-      layout: micro.tree,
-      svg: micro.svg,
+      layout: tree,
+      svgNode,
       diagnostics: [],
     };
   }
@@ -55,35 +53,34 @@ export function compile(source: string, options: RenderOptions = {}): CompileRes
   const ast = parse(source);
   const ir = analyze(ast);
   const layout = layoutScore(ir, options);
-  const svg = emitSvg(layout, options);
   return {
     ast,
     ir,
     layout,
-    svg,
+    svgNode: emitSvgTree(layout, options),
     diagnostics: ir.diagnostics,
   };
 }
 
+export function compile(source: string, options: RenderOptions = {}): CompileResult {
+  const { svgNode, ...result } = compileTree(source, options);
+  return { ...result, svg: serializeSvgNode(svgNode) };
+}
+
+export function renderToSvgTree(source: string, options: RenderOptions = {}): SvgElementNode {
+  return options.mode === 'micro' ? compileMicroSvgTree(source, options) : compileTree(source, options).svgNode;
+}
+
 export function renderToString(source: string, options: RenderOptions = {}): string {
-  if (options.mode === 'micro') {
-    return renderMicroToString(source, options);
-  }
-  return compile(source, options).svg;
+  return serializeSvgNode(renderToSvgTree(source, options));
 }
 
 export function renderToHast(source: string, options: RenderOptions = {}): HastElementNode {
-  if (options.mode === 'micro') {
-    return compileMicroHast(source, options);
-  }
-  const ast = parse(source);
-  const ir = analyze(ast);
-  const layout = layoutScore(ir, options);
-  return emitSvgHast(layout, options);
+  return svgNodeToHast(renderToSvgTree(source, options));
 }
 
 export function render(source: string, element: HTMLElement, options: RenderOptions = {}): CompileResult {
-  const res = compile(source, options);
-  element.innerHTML = res.svg;
-  return res;
+  const { svgNode, ...result } = compileTree(source, options);
+  mountSvgNode(element.ownerDocument ?? document, element, svgNode);
+  return { ...result, svg: serializeSvgNode(svgNode) };
 }

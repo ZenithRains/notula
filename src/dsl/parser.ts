@@ -40,6 +40,7 @@ export { MAX_INPUT_LENGTH };
 export const MAX_NESTING_DEPTH = 32;
 export const MAX_TIME_NUMERATOR = 64;
 export const MAX_OCTAVE_MARKS = 6;
+const MAX_EVENT_ANNOTATIONS = 64;
 
 const VALID_BASE_DENS = new Set([1, 2, 4, 8, 16, 32]);
 const VALID_TIME_DENS = new Set([1, 2, 4, 8, 16, 32, 64]);
@@ -361,6 +362,14 @@ export function parse(source: string): AstDocument {
     let endSpan: Span | null = null;
 
     const isRestOrSpacer = hostKind === 'rest' || hostKind === 'spacer';
+    let annotations = 0;
+    const takeAnnotation = (span: Span): boolean => {
+      annotations += 1;
+      if (annotations === MAX_EVENT_ANNOTATIONS + 1) {
+        warn('PARSE_ANNOTATION_LIMIT', `Max ${MAX_EVENT_ANNOTATIONS} annotations per event`, span);
+      }
+      return annotations <= MAX_EVENT_ANNOTATIONS;
+    };
 
     const pushHostError = (message: string, span: Span): void => {
       if (hostKind === 'spacer') {
@@ -443,6 +452,7 @@ export function parse(source: string): AstDocument {
               err('PARSE_INVALID_DEGREE', `Invalid \\deg "${strTok.value}"`, tokSp);
               return;
             }
+            if (!takeAnnotation(tokSp)) return;
             const accidental = m[1] as ('#' | 'b' | 'n') | undefined;
             scaleDegrees.push({
               degree: Number(m[2]) as 1 | 2 | 3 | 4 | 5 | 6 | 7,
@@ -493,6 +503,7 @@ export function parse(source: string): AstDocument {
               err('PARSE_INVALID_BRACKET', `Invalid \\bracket "${strTok.value}"`, tokSp);
               return;
             }
+            if (!takeAnnotation(tokSp)) return;
             bracketMarks.push({
               kind: 'start',
               placement: placement === 'below' ? 'below' : 'above',
@@ -562,7 +573,7 @@ export function parse(source: string): AstDocument {
       endSpan = intTok.span;
       if (isRestOrSpacer) pushHostError(`Fingering invalid on ${hostKind}`, intTok.span);
       else if (intTok.value < 0 || intTok.value > 5) err('PARSE_INVALID_FINGERING', `Invalid fingering "${prefix}${intTok.raw}"`, intTok.span);
-      else fingerings.push({ digit: intTok.value as FingeringDigit, placement, span: mergeSpan(opSpan, intTok.span) });
+      else if (takeAnnotation(intTok.span)) fingerings.push({ digit: intTok.value as FingeringDigit, placement, span: mergeSpan(opSpan, intTok.span) });
     };
 
     const runCmdPostfix = (placement: MarkPlacement, opSpan?: Span): void => {
@@ -608,8 +619,9 @@ export function parse(source: string): AstDocument {
           const strTok = next() as Extract<Token, { type: 'string' }>;
           endSpan = strTok.span;
           if (hostKind === 'spacer') pushHostError('Label invalid on spacer', strTok.span);
-          else if (placement === 'above') aboveLabels.push(strTok.value);
-          else belowLabels.push(strTok.value);
+          else if (takeAnnotation(strTok.span)) {
+            (placement === 'above' ? aboveLabels : belowLabels).push(strTok.value);
+          }
         } else if (arg.type === 'int') {
           pushFingering(opTok.span, placement);
         } else if (parseArticPostfix(opTok.span, placement)) {
@@ -1295,7 +1307,7 @@ export function parse(source: string): AstDocument {
       ...pickNoteMarks(post),
       span: mergeSpan(open.span, endSpan),
     });
-    out.push(...post.extraBeams);
+    for (const beam of post.extraBeams) out.push(beam);
   };
 
   type ParsedPost = ReturnType<typeof parsePostfixes>;
@@ -1336,7 +1348,7 @@ export function parse(source: string): AstDocument {
       ...pickNoteMarks(post),
       span: mergeSpan(parenStartSpan ?? pt.span, endSpan),
     });
-    out.push(...post.extraBeams);
+    for (const beam of post.extraBeams) out.push(beam);
   };
 
   const parseStatementList = (stopAtRBrace: boolean, stopAtPolyDelim = false): AstStatement[] => {
