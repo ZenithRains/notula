@@ -69,6 +69,8 @@ it.each([
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try {
     await import('../playground/main.js');
+    expect(sound.value).toBe('builtin');
+    expect(fetch).not.toHaveBeenCalled();
     speed.value = '1';
     dsl.value = `\\tempo 4 = 100 ${score}`;
     dsl.dispatchEvent(new Event('input'));

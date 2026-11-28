@@ -18,6 +18,11 @@ Plugin ID `notula-scores` · First release target `0.5.0`
 - [ ] Play, stop, and replay after changing speed. Verify that changing notes, closing the view, or disabling the plugin cleans up playback and controls.
 - [ ] Review the sources and built `main.js` for zero `innerHTML` and zero `eval`. With the vault offline, verify scores and synthesized playback still work. Check the network log for zero plugin-initiated requests with default settings.
 
+- [ ] Confirm **Built-in Synth (Offline)** is the default for both Obsidian and Playground and works with zero external requests.
+- [ ] In Obsidian, opt into **Grand Piano (smplr)** via **Default Sound**, a `sound=smplr` block header, and the block toolbar. Verify that only Play triggers downloads from `smpldsnds.github.io`. Check Stop, switching to Synth, playing another block, and closing a note or disabling the plugin during loading. Confirm that the source toggle preserves loading, playback, and highlighting.
+- [ ] Block the sample host and verify **Offline fallback** plays the built-in synth. Verify the settings disclosure and root plugin README identify the host, the reason for network access, and the offline default. [Obsidian developer policies](https://docs.obsidian.md/community-directory/developer-policies#disclosures)
+- [ ] Confirm the MIT notice for `smplr` is present in bundled `main.js` and the release README and notices credit the public-domain SplendidGrandPiano Steinway samples.
+
 ## Publish and submit
 
 - [ ] Create a GitHub Release with tag `0.5.0`. The tag must match `manifest.json` exactly, with no leading `v`. Attach the bare `main.js`, `manifest.json`, and `styles.css` files from `dist-obsidian/` individually.

@@ -1,8 +1,8 @@
 import { MockElement, mockDocument, readSvgTree, SVG_NS } from './helpers/dom.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createNotulaObsidianPluginClass, type ObsidianChildLike } from '../src/integrations/obsidian.js';
 import {
-  MockMarkdownRenderChild, MockObsidianPlugin, mockMarkdownContext, mockObsidianModule, settingsRows,
+  MockMarkdownRenderChild, MockObsidianPlugin, mockMarkdownContext, mockObsidianModule, mockObsidianAudio, settingsRows,
 } from './helpers/obsidian.js';
 
 interface NodeFsLike {
@@ -328,6 +328,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     const mainPath = path.resolve(DIST_OBSIDIAN_DIR, 'main.js');
     const manifestPath = path.resolve(DIST_OBSIDIAN_DIR, 'manifest.json');
     const stylesPath = path.resolve(DIST_OBSIDIAN_DIR, 'styles.css');
+    expect(fs.readdirSync(DIST_OBSIDIAN_DIR).sort()).toEqual(['main.js', 'manifest.json', 'styles.css']);
     expect(fs.existsSync(mainPath)).toBe(true);
     expect(fs.existsSync(manifestPath)).toBe(true);
     expect(fs.existsSync(stylesPath)).toBe(true);
@@ -362,6 +363,8 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       if (reqMatch[1]) reqSpecifiers.push(reqMatch[1]);
     }
     expect(reqSpecifiers).toEqual(['obsidian']);
+    expect(code).not.toMatch(/\bimport\s*\(/);
+    expect(code).toContain('Copyright (c) 2026 danigb');
 
     class MockPlugin extends MockObsidianPlugin {
       registered: Array<() => void> = [];
@@ -389,9 +392,19 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       new MockElement(tag, className, text, width);
 
     const origDoc = (globalThis as { document?: unknown }).document;
-    (globalThis as { document: unknown }).document = mockDocument();
+    const doc = mockDocument();
+    (globalThis as { document: unknown }).document = {
+      ...doc,
+      createElement(tag: string) {
+        return tag === 'audio' ? { canPlayType: () => 'probably' } : doc.createElement(tag);
+      },
+    };
+    const plugin = new ExportedCtor();
+    vi.useFakeTimers();
+    const { contexts, synth } = mockObsidianAudio();
+    const fetchSample = vi.fn(async (_url: string) => { throw new Error('Sample host unavailable'); });
+    vi.stubGlobal('fetch', fetchSample);
     try {
-      const plugin = new ExportedCtor();
       await plugin.onload();
       expect(plugin.codeProcessors.has('notula')).toBe(true);
       expect(plugin.postProcessors.length).toBe(1);
@@ -399,8 +412,13 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       expect(plugin.settingsTabs).toHaveLength(1);
       const tab = plugin.settingsTabs[0]!;
       tab.display();
-      expect(settingsRows.get(tab.containerEl)?.map(row => row.name))
-        .toEqual(['Default Zoom', 'Default View', 'Default Speed']);
+      const rows = settingsRows.get(tab.containerEl)!;
+      expect(rows.map(row => row.name))
+        .toEqual(['Default Zoom', 'Default View', 'Default Speed', 'Default Sound']);
+      expect(rows[3]).toMatchObject({
+        value: 'builtin',
+        description: 'Built-in Synth runs 100% offline. Grand Piano (smplr) downloads public-domain Steinway samples lazily when played and falls back offline if unavailable.',
+      });
 
       const blockEl = makeEl('div', '', '', 600);
       const addedChildren: ObsidianChildLike[] = [];
@@ -421,6 +439,36 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       expect(stage.querySelectorAll('.notula-notehead')[0]).toMatchObject({ tagName: 'path', namespaceURI: SVG_NS });
       expect(stage.querySelectorAll('text').every(node => !node.getAttribute('font-family')?.startsWith('Bravura'))).toBe(true);
 
+      const toolbar = wrap.children[0]!;
+      const codeButton = toolbar.querySelectorAll('.notula-obsidian-code-btn')[0]!;
+      const sound = toolbar.querySelectorAll('.notula-obsidian-sound-btn')[0]!;
+      const status = toolbar.querySelectorAll('.notula-obsidian-sound-status')[0]!;
+      expect(codeButton.textContent).toBe('</>');
+      expect(sound.textContent).toBe('Synth');
+      expect(contexts).toHaveLength(0);
+      playBtn.fire('click');
+      expect(synth).toHaveBeenCalledTimes(6);
+      expect(fetchSample).not.toHaveBeenCalled();
+      playBtn.fire('click');
+      sound.fire('click');
+      expect(sound.textContent).toBe('Piano');
+      expect(contexts).toHaveLength(1);
+      expect(fetchSample).not.toHaveBeenCalled();
+      playBtn.fire('click');
+      codeButton.fire('click');
+      expect(stage.hidden).toBe(true);
+      expect(status.textContent).toBe('Loading…');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSample).toHaveBeenCalled();
+      expect(fetchSample.mock.calls.every(([url]) =>
+        url.startsWith('https://smpldsnds.github.io/sfzinstruments-splendid-grand-piano/samples/')
+      )).toBe(true);
+      expect(status.textContent).toBe('Offline fallback');
+      expect(synth).toHaveBeenCalledTimes(12);
+      codeButton.fire('click');
+      expect(stage.hidden).toBe(false);
+      expect(playBtn.textContent).toBe('■');
+
       const inlineEl = makeEl('p');
       inlineEl.appendChild(makeEl('code', '', 'notula:F#m7'));
       plugin.postProcessors[0]!(inlineEl as unknown as HTMLElement, mockMarkdownContext(inlineEl, addedChildren));
@@ -433,6 +481,9 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       plugin.onunload();
       for (const child of addedChildren) expect(child).toMatchObject({ unloadCount: 1 });
     } finally {
+      plugin.onunload();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
       (globalThis as { document?: unknown }).document = origDoc;
     }
   });

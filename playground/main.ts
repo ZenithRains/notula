@@ -16,6 +16,7 @@ import {
   type PlaybackTimeline,
   type RenderOptions,
 } from '../src/index.js';
+import { loadSampledPiano } from '../examples/shared/smplr-piano.js';
 import { createPanoramaScroll } from '../src/integrations/panorama-scroll.js';
 import { cadenzaShowcase, furElise, moonlight, prelude20, raindrop } from './classical-presets.js';
 
@@ -978,102 +979,6 @@ standaloneToggle.addEventListener('change', () => {
 
 bpmInput.addEventListener('input', updateBpmUi);
 
-async function loadGrandBackend(ctx: AudioContext): Promise<AudioVoiceBackend> {
-  const { SampleLoader, Scheduler, SplendidGrandPiano } = await import('smplr');
-  const output = ctx.createGain();
-  const requests = new AbortController();
-  const loader = SampleLoader(ctx, {
-    storage: {
-      async fetch(url) {
-        const response = await fetch(url, { signal: requests.signal });
-        if (!response.ok) throw new Error(`Piano sample request failed (${response.status})`);
-        return response;
-      },
-    },
-  });
-  const scheduler = Scheduler(ctx);
-  let decodedBuffers = 0;
-  let failed = false;
-  const fail = () => {
-    if (failed) return;
-    failed = true;
-    const request = playbackRequest;
-    // Let the scheduler finish dispatching before disposing it.
-    queueMicrotask(() => {
-      const replay = request === playbackRequest && player === grandPlayer && player.isPlaying();
-      markGrandLoadFailed();
-      grandPlayer?.dispose();
-      if (replay) void playFromStart();
-    });
-  };
-  const piano = SplendidGrandPiano(ctx, {
-    destination: output,
-    loader: {
-      async load(preset, options) {
-        const buffers = await loader.load(preset, typeof options === 'function' ? { onProgress: options } : options);
-        decodedBuffers = buffers.size;
-        return buffers;
-      },
-    },
-    scheduler: {
-      schedule(event, dispatch) {
-        return scheduler.schedule(event, scheduled => {
-          if (failed || typeof scheduled !== 'object') return;
-          let started = false;
-          try {
-            // start() returns a stop function even if dispatch creates no voice.
-            dispatch({ ...scheduled, onStart: () => { started = true; } });
-            if (!started) fail();
-          } catch {
-            fail();
-          }
-        });
-      },
-      stop: () => scheduler.stop(),
-    },
-  });
-  try {
-    await piano.ready;
-    if (decodedBuffers === 0) throw new Error('No piano samples decoded');
-  } catch (error) {
-    requests.abort();
-    piano.dispose();
-    throw error;
-  }
-
-  let destination: AudioNode | undefined;
-  return {
-    sharedOutput: true,
-    noteOn(_ctx, dest, note) {
-      if (failed) return;
-      try {
-        if (destination !== dest) {
-          output.connect(dest);
-          destination = dest;
-        }
-        piano.start({
-          note: note.midi,
-          time: note.startTime,
-          duration: note.durationSec,
-          velocity: Math.round(note.velocity * 127),
-        });
-      } catch {
-        fail();
-      }
-    },
-    stopAll() {
-      piano.stop();
-      scheduler.stop();
-      output.disconnect();
-      destination = undefined;
-    },
-    dispose() {
-      scheduler.stop();
-      piano.dispose();
-    },
-  };
-}
-
 function markGrandLoadFailed(): void {
   grandBackend = undefined;
   grandLoadFailed = true;
@@ -1097,7 +1002,18 @@ async function prepareGrandPiano(): Promise<AudioVoiceBackend | undefined> {
     }
     if (grandLoadFailed) return undefined;
     if (grandContext) {
-      grandBackend ??= loadGrandBackend(grandContext).catch(() => undefined);
+      grandBackend ??= loadSampledPiano(grandContext, {
+        onRuntimeError() {
+          const request = playbackRequest;
+          // Let the scheduler finish dispatching before disposing it.
+          queueMicrotask(() => {
+            const replay = request === playbackRequest && player === grandPlayer && player.isPlaying();
+            markGrandLoadFailed();
+            grandPlayer?.dispose();
+            if (replay) void playFromStart();
+          });
+        },
+      }).catch(() => undefined);
       const backend = await grandBackend;
       if (backend) {
         if (soundSelect.value === 'smplr') soundStatus.textContent = '';

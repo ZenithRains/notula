@@ -46,6 +46,10 @@ npm ci && npm run dev
 
 Before the npm release, run `npm run build:lib` followed by `npm pack` and install the resulting tarball in your app. With Node.js 22.18 or later, run `npm run docs:assets` after the library build to regenerate the logo and previews.
 
+## Obsidian playback
+
+The Obsidian plugin defaults to **Built-in Synth (Offline)** with zero network requests. Opting into **Grand Piano (smplr)** downloads public-domain Steinway samples from `smpldsnds.github.io` on Play. If samples are unavailable, playback falls back to the offline synth. [Plugin guide and network disclosure](examples/obsidian-plugin/README.md#playback-and-network-use)
+
 ## Harmonic analysis
 
 <picture>

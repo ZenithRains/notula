@@ -104,7 +104,7 @@ export function trackObsidianRenderChild(
   activeCleanups: Set<() => void>,
   onUnload: () => void,
   RenderChildCtor?: ObsidianRenderChildCtor
-): void {
+): () => void {
   let child: ObsidianChildLike | undefined;
   let dispose: (() => void) | undefined = onUnload;
   const release = (): void => {
@@ -131,4 +131,5 @@ export function trackObsidianRenderChild(
       throw error;
     }
   }
+  return cleanup;
 }

@@ -1,4 +1,4 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import type {
   NotulaObsidianSettings,
   ObsidianChildLike,
@@ -14,6 +14,7 @@ export class MockSettingsTab {
 export class MockSetting {
   readonly options = new Map<string, string>();
   name = '';
+  description = '';
   value = '';
   change?: (value: string) => void | Promise<void>;
 
@@ -25,6 +26,11 @@ export class MockSetting {
 
   setName(name: string): this {
     this.name = name;
+    return this;
+  }
+
+  setDesc(description: string): this {
+    this.description = description;
     return this;
   }
 
@@ -157,3 +163,32 @@ export const mockObsidianModule = {
   PluginSettingTab: MockSettingsTab,
   Setting: MockSetting,
 };
+
+export function mockObsidianAudio() {
+  const param = () => ({
+    value: 0,
+    cancelScheduledValues() {},
+    exponentialRampToValueAtTime() {},
+    linearRampToValueAtTime() {},
+    setTargetAtTime() {},
+    setValueAtTime() {},
+  });
+  const node = () => ({ connect() {}, disconnect() {} });
+  const contexts: MockAudioContext[] = [];
+  const synth = vi.fn(() => ({ ...node(), frequency: param(), start() {}, stop() {} }));
+  class MockAudioContext {
+    state: AudioContextState = 'running';
+    currentTime = 1;
+    destination = node();
+    createGain = () => ({ ...node(), gain: param() });
+    createBiquadFilter = () => ({ ...node(), frequency: param() });
+    createDynamicsCompressor = () => ({ ...node(), threshold: param(), ratio: param() });
+    createStereoPanner = () => ({ ...node(), pan: param() });
+    createOscillator = synth;
+    close = vi.fn(async () => { this.state = 'closed'; });
+
+    constructor() { contexts.push(this); }
+  }
+  vi.stubGlobal('window', { AudioContext: MockAudioContext });
+  return { contexts, synth };
+}
