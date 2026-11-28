@@ -23,8 +23,12 @@ export interface MarkdownNotulaOptions {
 
 export type NotulaPluginOptions = MarkdownNotulaOptions;
 
+export function normalizeBlockBudget(maxBlocks?: number): number {
+  return Math.max(0, Math.floor(maxBlocks ?? 128) || 0);
+}
+
 function renderBudget(options: MarkdownNotulaOptions) {
-  return { blocks: Math.floor(options.maxBlocks ?? 128), inline: Math.floor(options.maxInline ?? 512) };
+  return { blocks: normalizeBlockBudget(options.maxBlocks), inline: Math.floor(options.maxInline ?? 512) };
 }
 
 function resolveEmbedColor(color?: string): string {

@@ -636,12 +636,21 @@ export function buildPlaybackTimeline(
   };
 
   const rawAudioEvents: AudioNoteEvent[] = [];
-  const hasRoom = () => rawAudioEvents.length < MAX_TIMELINE_EVENTS;
   const rawVisualSpans: PlaybackVisualSpan[] = [];
   const pedalIntervalsByStaff = new Map<string, PedalInterval[]>();
+  const collectionLimit = MAX_TIMELINE_EVENTS * 4;
+  let truncated = false;
 
   for (const staff of ir.staves) {
-    if (!hasRoom()) break;
+    if (rawAudioEvents.length >= collectionLimit) break;
+    const staffLimit = Math.min(rawAudioEvents.length + MAX_TIMELINE_EVENTS, collectionLimit);
+    let staffTruncated = false;
+    const hasRoom = () => !staffTruncated;
+    // Check on emission so an exact fit can still retain any trailing rests.
+    const addEvent = (event: AudioNoteEvent): void => {
+      if (rawAudioEvents.length < staffLimit) rawAudioEvents.push(event);
+      else staffTruncated = truncated = true;
+    };
     // Index forward ties within staff
     const forwardTie = new Map<string, string>();
     for (const tie of staff.ties) {
@@ -974,7 +983,7 @@ export function buildPlaybackTimeline(
           const graceVel = Math.max(0.1, graceBaseVel * 0.76);
           for (const gp of ge.notes) {
             if (!hasRoom()) break;
-            rawAudioEvents.push({
+            addEvent({
               eventId: ge.id,
               staffId: staff.id,
               voiceId,
@@ -1107,7 +1116,7 @@ export function buildPlaybackTimeline(
           const subContour = hasStaffHairpins
             ? buildGainContour(contourSegments, startSec, startSec + durationSec)
             : undefined;
-          rawAudioEvents.push({
+          addEvent({
             eventId: ev.id,
             staffId: staff.id,
             voiceId,
@@ -1307,13 +1316,17 @@ export function buildPlaybackTimeline(
       : rawVisualSpans;
 
   audioEvents.sort((a, b) => a.startSec - b.startSec || a.midi - b.midi);
+  if (audioEvents.length > MAX_TIMELINE_EVENTS) {
+    audioEvents.length = MAX_TIMELINE_EVENTS;
+    truncated = true;
+  }
   visualSpans.sort(
     (a, b) =>
       a.startSec - b.startSec ||
       a.endSec - b.endSec ||
       (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0)
   );
-  let totalDurationSec = tCursor + shiftSec;
+  let totalDurationSec = truncated ? 0 : tCursor + shiftSec;
   for (const ev of audioEvents) {
     totalDurationSec = Math.max(totalDurationSec, ev.startSec + ev.durationSec);
   }

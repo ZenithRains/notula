@@ -281,11 +281,91 @@ it('caps the whole playback timeline even when repeats expand dense tremolo chor
   expect(expanded.events).toHaveLength(4_096);
   expect(expanded.events.slice(0, once.events.length)).toEqual(once.events);
   expect(expanded.events.every(event => Number.isFinite(event.startSec) && event.durationSec > 0)).toBe(true);
+  expect(expanded.totalDurationSec).toBe(Math.max(...expanded.events.map(event => event.startSec + event.durationSec)));
+
+  const exact = buildPlaybackTimeline(analyze(parse((chord + ' | ').repeat(8) + 'r1 |.')), { bpm: 120 });
+  expect(exact.events).toHaveLength(4_096);
+  expect(exact.totalDurationSec).toBe(18);
 
   const denseScore = analyze(parse('|: ' + (chord + ' | ').repeat(127) + chord + ' :|'));
   const denseStart = performance.now();
   expect(buildPlaybackTimeline(denseScore).events).toHaveLength(4_096);
   expect(performance.now() - denseStart).toBeLessThan(500);
+});
+
+it('keeps the earliest 4,096 events across both staves of a dense nine-bar Grand Staff', () => {
+  const treble = String.raw`<c' d' e' f' g' a' b' c'' d'' e'' f'' g'' a'' b'' c''' d'''>1\tremolo 32`;
+  const bass = String.raw`<c, d, e, f, g, a, b, c d e f g a b c' d'>1\tremolo 32`;
+  const score = (bars: number) => analyze(parse(String.raw`\grandStaff {
+    \staff { \clef treble \time 4/4 ${(treble + ' | ').repeat(bars)} }
+    \staff { \clef bass \time 4/4 ${(bass + ' | ').repeat(bars)} }
+  }`));
+  const ir = score(9);
+  expect(ir.diagnostics).toEqual([]);
+  expect(ir.staves.map(staff => staff.measures.length)).toEqual([9, 9]);
+
+  const timeline = buildPlaybackTimeline(ir, { bpm: 120 });
+  expect(new Set(timeline.events.filter(event => event.startSec === 0).map(event => event.staffId)))
+    .toEqual(new Set(ir.staves.map(staff => staff.id)));
+  expect(timeline.events).toHaveLength(4_096);
+  // Global event IDs depend on how many notes precede each staff in the source.
+  const playbackEvents = (events: typeof timeline.events) => events.map(({ eventId, ...playback }) => playback);
+  expect(playbackEvents(timeline.events))
+    .toEqual(playbackEvents(buildPlaybackTimeline(score(4), { bpm: 120 }).events));
+  expect(timeline.totalDurationSec).toBe(Math.max(...timeline.events.map(event => event.startSec + event.durationSec)));
+  expect(timeline.totalDurationSec).toBeLessThan(8);
+});
+
+it('caps live Obsidian fences, reuses freed slots and allows an unlimited opt-out', async () => {
+  const source = "  c'4 % <img src=x onerror=alert(1)> &\n";
+  const root = makeRoot();
+  const Plugin = createNotulaObsidianPluginClass(MockObsidianPlugin, { enableAudio: false });
+  const plugin = new Plugin();
+  const children: ObsidianChildLike[] = [];
+  await plugin.onload();
+  const process = plugin.codeProcessors.get('notula')!;
+  const mount = (host: MockElement, dsl = source) => process(dsl, asHtml(host), mockMarkdownContext(host, children));
+  const hosts = Array.from({ length: 129 }, () => root.appendChild(makeRoot()));
+  for (const host of hosts) mount(host);
+  const overflow = hosts[128]!;
+  const [pre] = overflow.children;
+  const [code] = pre?.children ?? [];
+  expect(overflow.children).toHaveLength(1);
+  expect(pre?.tagName).toBe('pre');
+  expect(pre?.children).toHaveLength(1);
+  expect(code?.tagName).toBe('code');
+  expect(code?.children).toHaveLength(0);
+  expect(code?.textContent).toBe(source);
+  await plugin.postProcessors[0]!(asHtml(root), mockMarkdownContext(root, children));
+  expect(root.querySelectorAll('svg')).toHaveLength(128);
+  expect(children).toHaveLength(128);
+
+  const first = hosts[0]!;
+  const edited = "d'4";
+  mount(first, edited);
+  expect(first.querySelectorAll('svg')).toHaveLength(1);
+  expect(first.querySelectorAll('code')[0]?.textContent).toBe(edited);
+  expect(children).toHaveLength(129);
+  children[128]!.unload();
+  first.replaceChildren();
+  mount(overflow);
+  expect(overflow.querySelectorAll('svg')).toHaveLength(1);
+  expect(root.querySelectorAll('svg')).toHaveLength(128);
+  expect(children).toHaveLength(130);
+  plugin.onunload();
+
+  const Unlimited = createNotulaObsidianPluginClass(MockObsidianPlugin, { enableAudio: false, maxBlocks: Infinity });
+  const unlimited = new Unlimited();
+  await unlimited.onload();
+  const unlimitedRoot = makeRoot();
+  const unlimitedChildren: ObsidianChildLike[] = [];
+  for (let i = 0; i < 130; i++) {
+    const host = unlimitedRoot.appendChild(makeRoot());
+    unlimited.codeProcessors.get('notula')!(source, asHtml(host), mockMarkdownContext(host, unlimitedChildren));
+  }
+  expect(unlimitedRoot.querySelectorAll('svg')).toHaveLength(130);
+  expect(unlimitedChildren).toHaveLength(130);
+  unlimited.onunload();
 });
 
 it('discards stale sampled loads across rapid toggles, engine changes, source view and unmount', async () => {

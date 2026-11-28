@@ -9,7 +9,7 @@ import { emitSvgTree } from '../svg/emitter.js';
 import { clearElementSafe, mountSvgNode } from '../svg/dom.js';
 import type { PlaybackTimeline } from '../audio/timeline.js';
 import { attachPlaybackHighlight, type PlaybackHighlightController } from '../audio/highlight.js';
-import { renderNotulaInElement } from './markdown.js';
+import { normalizeBlockBudget, renderNotulaInElement } from './markdown.js';
 import { observeResize } from './resize.js';
 import { isNotulaInlineCode, isRenderedNotula } from './markdown-dom.js';
 import { createPanoramaScroll } from './panorama-scroll.js';
@@ -99,6 +99,7 @@ interface SettingRow {
 export interface NotulaObsidianOptions<T extends ObsidianPluginLike = ObsidianPluginLike> {
   readonly pxPerSp?: number;
   readonly maxWidthSp?: number;
+  readonly maxBlocks?: number; // default 128, Infinity disables the limit
   readonly emPerSp?: number;
   readonly standalone?: boolean;
   readonly color?: string;
@@ -193,6 +194,14 @@ interface BlockHost {
 interface BlockRenderOptions extends RenderOptions {
   readonly pxPerSp: number;
   readonly maxWidth?: number;
+}
+
+function createSourcePre(doc: Document, source: string): HTMLPreElement {
+  const pre = doc.createElement('pre');
+  const code = doc.createElement('code');
+  code.textContent = source;
+  pre.appendChild(code);
+  return pre;
 }
 
 function mountBlock(
@@ -462,12 +471,8 @@ function mountBlock(
   sourceEl.hidden = true;
   const sourceBar = doc.createElement('div');
   sourceBar.className = 'notula-obsidian-source-bar';
-  const pre = doc.createElement('pre');
-  const code = doc.createElement('code');
-  code.textContent = source;
-  pre.appendChild(code);
   sourceEl.appendChild(sourceBar);
-  sourceEl.appendChild(pre);
+  sourceEl.appendChild(createSourcePre(doc, source));
 
   let disposed = false;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -649,6 +654,7 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
 ): ObsidianPluginCtor<T> {
   const pxPerSp = clampFinite(opts.pxPerSp, 4, 64) ?? 12;
   const maxWidth = clampFinite(opts.maxWidthSp, 12, 500);
+  const blockBudget = normalizeBlockBudget(opts.maxBlocks);
   const emPerSp = clampFinite(opts.emPerSp, 0.05, 2) ?? 0.25;
   const standalone = opts.standalone ?? true;
   const color = isSafeCssColor(opts.color) ? opts.color : 'currentColor';
@@ -724,9 +730,14 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
       };
       this.registerMarkdownCodeBlockProcessor('notula', (source, el, ctx) => {
         if (generation !== this.generation) return;
+        mountedBlocks.get(el)?.();
         const doc = el.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined);
         if (!doc) return;
-        mountedBlocks.get(el)?.();
+        if (this.liveBlocks.size >= blockBudget) {
+          clearElementSafe(el);
+          el.appendChild(createSourcePre(doc, source));
+          return;
+        }
         const block = mountBlock(source, el, doc, host, { pxPerSp, maxWidth, standalone, color, palette },
           opts.enableAudio !== false);
         this.liveBlocks.add(block.update);
