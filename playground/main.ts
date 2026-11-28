@@ -15,6 +15,7 @@ import {
   type PlaybackTimeline,
   type RenderOptions,
 } from '../src/index.js';
+import { createPanoramaScroll } from '../src/integrations/panorama-scroll.js';
 import { furElise, moonlight, prelude20, raindrop } from './classical-presets.js';
 
 interface Preset {
@@ -538,6 +539,7 @@ const resumeFollowBtn = document.getElementById('resumeFollowBtn') as HTMLButton
 const maxWidthInput = document.getElementById('maxWidthInput') as HTMLInputElement;
 const standaloneToggle = document.getElementById('standaloneToggle') as HTMLInputElement;
 const playBtn = document.getElementById('playBtn') as HTMLButtonElement;
+const speedSelect = document.getElementById('speedSelect') as HTMLSelectElement;
 const bpmInput = document.getElementById('bpmInput') as HTMLInputElement;
 const bpmHint = document.getElementById('bpmHint') as HTMLSpanElement;
 const copySvgBtn = document.getElementById('copySvgBtn') as HTMLButtonElement;
@@ -558,7 +560,7 @@ const player = new NotulaPlayer();
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const panoramaPaddingX = 1.2;
 let followActive = true;
-let followTarget: number | undefined;
+const panoramaScroll = createPanoramaScroll(previewStage);
 let playbackTimeline: PlaybackTimeline | undefined;
 let noteheadCenters = new Map<string, number>();
 let activeX: number | undefined;
@@ -571,16 +573,10 @@ function isPanorama(): boolean {
   return modeSelect.value === 'display' && panoramaToggle.checked;
 }
 
-function cancelFollowScroll(): void {
-  if (followTarget === undefined) return;
-  previewStage.scrollTo({ left: previewStage.scrollLeft, behavior: 'auto' });
-  followTarget = undefined;
-}
-
 function stopPlaybackUi(): void {
   player.stop();
   activeHighlight?.clear();
-  cancelFollowScroll();
+  panoramaScroll.cancel();
   followActive = true;
   activeX = undefined;
   playbackTimeline = undefined;
@@ -734,14 +730,12 @@ function scrollToActiveNote(): void {
   const inset = svg.getBoundingClientRect().left - previewStage.getBoundingClientRect().left
     + scrollLeft - previewStage.clientLeft + svg.clientLeft;
   const x = activeX + inset;
-  if (followTarget !== undefined && Math.abs(followTarget - scrollLeft) < 1) followTarget = undefined;
   // A pending smooth scroll already covers this note if it falls inside the destination window.
-  const left = followTarget ?? scrollLeft;
+  const left = panoramaScroll.target ?? scrollLeft;
   if (x >= left + 0.15 * clientWidth && x <= left + 0.65 * clientWidth) return;
   const target = Math.max(0, Math.min(x - 0.35 * clientWidth, scrollWidth - clientWidth));
   if (Math.abs(target - left) < 1) return;
-  followTarget = target;
-  previewStage.scrollTo({ left: target, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  panoramaScroll.to(target, !reducedMotion.matches);
 }
 
 function onActiveEvents(ids: readonly string[], elapsedSec: number): void {
@@ -768,9 +762,8 @@ function onActiveEvents(ids: readonly string[], elapsedSec: number): void {
 }
 
 function suspendFollow(): void {
-  // Only direct input can suspend follow. Scroll events also fire for our smooth scrolls.
   if (!isPanorama() || !player.isPlaying() || !followActive) return;
-  cancelFollowScroll();
+  panoramaScroll.cancel();
   followActive = false;
   resumeFollowBtn.hidden = false;
 }
@@ -790,7 +783,7 @@ function updateScore(): void {
   const pxPerSp = Number(zoomRange.value) || 12;
   const standalone = standaloneToggle.checked;
   zoomValue.textContent = `${pxPerSp} px/sp`;
-  playBtn.disabled = mode === 'micro';
+  playBtn.disabled = speedSelect.disabled = mode === 'micro';
   const panorama = isPanorama();
   const wasPanorama = previewStage.classList.contains('is-panorama');
   panoramaToggle.disabled = mode !== 'display';
@@ -831,7 +824,8 @@ function updateScore(): void {
     layoutStats.textContent = `mode: ${mode}${pathText} · width: ${res.layout.width.toFixed(2)} sp · y: [${res.layout.minY.toFixed(2)}, ${res.layout.maxY.toFixed(2)}] sp · measures: ${res.ir.measures.length}${sysText}${res.layout.overflowed ? ' · OVERFLOW' : ''}`;
   }
 
-  if (panorama !== wasPanorama) previewStage.scrollLeft = 0;
+  if (panorama !== wasPanorama) panoramaScroll.to(0);
+  panoramaScroll.movedManually();
 
   diagList.innerHTML = '';
   if (res.diagnostics.length === 0) {
@@ -908,8 +902,13 @@ panoramaToggle.addEventListener('change', () => {
 const interactiveControl = 'a, button, input, select, textarea, [role="button"], [contenteditable]';
 previewStage.addEventListener('pointerdown', event => {
   if (!isPanorama() || !event.isPrimary || event.button !== 0 || event.pointerType === 'touch') return;
+  if (previewStage.scrollWidth <= previewStage.clientWidth) return;
+  if (event.target === previewStage) {
+    if (event.clientY >= previewStage.getBoundingClientRect().top + previewStage.clientTop + previewStage.clientHeight) suspendFollow();
+    return;
+  }
   if (!(event.target instanceof Element) || event.target.closest(interactiveControl)) return;
-  if (!event.target.closest('svg') || previewStage.scrollWidth <= previewStage.clientWidth) return;
+  if (!event.target.closest('svg')) return;
   previewStage.setPointerCapture(event.pointerId);
   pan = { id: event.pointerId, startX: event.clientX, scrollLeft: previewStage.scrollLeft, moved: false };
 });
@@ -934,6 +933,9 @@ previewStage.addEventListener('wheel', event => {
   if (!event.ctrlKey && (event.deltaX !== 0 || (event.shiftKey && event.deltaY !== 0))
       && previewStage.scrollWidth > previewStage.clientWidth) suspendFollow();
 }, { passive: true });
+previewStage.addEventListener('scroll', () => {
+  if (panoramaScroll.movedManually()) suspendFollow();
+}, { passive: true });
 previewStage.addEventListener('touchstart', event => {
   const touch = event.touches.length === 1 ? event.touches[0] : undefined;
   touchStart = touch ? { x: touch.clientX, y: touch.clientY } : undefined;
@@ -949,10 +951,12 @@ previewStage.addEventListener('keydown', event => {
       && previewStage.scrollWidth > previewStage.clientWidth) suspendFollow();
 });
 resumeFollowBtn.addEventListener('click', () => {
-  followActive = true;
   previewStage.focus({ preventScroll: true });
-  resumeFollowBtn.hidden = true;
-  scrollToActiveNote();
+  panoramaScroll.resumeWhenIdle(() => {
+    followActive = true;
+    resumeFollowBtn.hidden = true;
+    scrollToActiveNote();
+  });
 });
 standaloneToggle.addEventListener('change', () => {
   renderProseShowcase();
@@ -961,21 +965,29 @@ standaloneToggle.addEventListener('change', () => {
 
 bpmInput.addEventListener('input', updateBpmUi);
 
-playBtn.addEventListener('click', () => {
-  if (player.isPlaying()) {
-    stopPlaybackUi();
-    return;
-  }
+function playFromStart(): void {
+  stopPlaybackUi();
   const rawBpm = bpmInput.value.trim();
   const parsedBpm = rawBpm === '' ? undefined : Number(rawBpm);
   const bpm = parsedBpm !== undefined && Number.isFinite(parsedBpm) ? parsedBpm : undefined;
   playBtn.textContent = '■ Stop';
   playBtn.classList.add('playing');
-  playbackTimeline = player.play(lastCompiledRes.ir, {
+  const timeline = player.play(lastCompiledRes.ir, {
     bpm,
+    playbackRate: Number(speedSelect.value) || 1,
     onActiveEvents,
     onEnd: stopPlaybackUi,
   });
+  if (player.isPlaying()) playbackTimeline = timeline;
+}
+
+playBtn.addEventListener('click', () => {
+  if (player.isPlaying()) stopPlaybackUi();
+  else playFromStart();
+});
+
+speedSelect.addEventListener('change', () => {
+  if (player.isPlaying()) playFromStart();
 });
 
 downloadSvgBtn.addEventListener('click', () => {

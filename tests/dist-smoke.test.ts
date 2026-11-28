@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { ObsidianChildLike, ObsidianMarkdownContextLike } from '../src/integrations/obsidian.js';
-import { MockMarkdownRenderChild, mockMarkdownContext } from './helpers/obsidian.js';
+import { createNotulaObsidianPluginClass, type ObsidianChildLike } from '../src/integrations/obsidian.js';
+import {
+  MockMarkdownRenderChild, MockObsidianPlugin, mockMarkdownContext, mockObsidianModule, settingsRows,
+} from './helpers/obsidian.js';
 
 interface NodeFsLike {
   existsSync(path: string): boolean;
@@ -73,6 +75,8 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(fs.existsSync(ENTRY_INDEX)).toBe(true);
     expect(fs.existsSync(ENTRY_AUDIO)).toBe(true);
     expect(fs.existsSync(ENTRY_INTEGRATIONS)).toBe(true);
+    const obsidianDeclaration = fs.readFileSync(path.resolve(DIST_LIB_DIR, 'integrations/obsidian.d.ts'), 'utf8');
+    expect(obsidianDeclaration).not.toMatch(/['"]obsidian['"]/);
     const integrationsClosure = collectReachableFiles(ENTRY_INTEGRATIONS);
     expect(integrationsClosure).not.toContain(ENTRY_INDEX);
 
@@ -186,9 +190,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(distIndex.compileMicroHast('Bb \\note 8', { standalone: true }).tagName).toBe('svg');
 
     // Obsidian plugin smoke (per-block child cleanup + stage-only resize preserving Play/Stop button)
-    const obsidianEntry = '../examples/obsidian-plugin/main.js';
-    const { default: NotulaObsidianPlugin } =
-      (await import(obsidianEntry)) as typeof import('../examples/obsidian-plugin/main.js');
+    const NotulaObsidianPlugin = createNotulaObsidianPluginClass(MockObsidianPlugin, mockObsidianModule);
     const origDocument = (globalThis as { document?: unknown }).document;
     const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
     const origWindow = (globalThis as { window?: unknown }).window;
@@ -261,14 +263,8 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     };
     try {
       const obsPlugin = new NotulaObsidianPlugin();
-      let registeredHandler:
-        | ((source: string, el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void)
-        | null = null;
-      obsPlugin.onload({
-        registerMarkdownCodeBlockProcessor(_lang, handler) {
-          registeredHandler = handler;
-        },
-      }, MockMarkdownRenderChild);
+      await obsPlugin.onload();
+      const registeredHandler = obsPlugin.codeProcessors.get('notula');
       const blockEl = makeMockEl(0);
       const childrenAdded: ObsidianChildLike[] = [];
       registeredHandler!("\\clef treble c'4 d'4 e'4 f'4 |.", blockEl as unknown as HTMLElement,
@@ -283,10 +279,10 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       const stage = wrap.children[1]!;
       const initialSvg = stage.innerHTML;
       expect(initialSvg).toContain('<svg');
-      playBtn.textContent = 'Stop';
+      playBtn.textContent = '■';
       obsRecords[0]!.cb([{ contentRect: { width: 360 } }]);
       expect(stage.innerHTML).not.toBe(initialSvg);
-      expect(playBtn.textContent).toBe('Stop');
+      expect(playBtn.textContent).toBe('■');
       childrenAdded[0]!.unload();
       expect(obsRecords[0]!.disconnected).toBe(true);
       const resizedSvg = stage.innerHTML;
@@ -359,7 +355,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
 });
 
 describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', () => {
-  it('bundles manifest.json, styles.css, and a self-contained CJS main.js with only obsidian external', () => {
+  it('bundles manifest.json, styles.css, and a self-contained CJS main.js with only obsidian external', async () => {
     const mainPath = path.resolve(DIST_OBSIDIAN_DIR, 'main.js');
     const manifestPath = path.resolve(DIST_OBSIDIAN_DIR, 'manifest.json');
     const stylesPath = path.resolve(DIST_OBSIDIAN_DIR, 'styles.css');
@@ -378,10 +374,12 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     expect(manifest.isDesktopOnly).toBe(false);
 
     const css = fs.readFileSync(stylesPath, 'utf8');
+    expect(css).toBe(fs.readFileSync(path.resolve(ROOT_DIR, 'examples/obsidian-plugin/styles.css'), 'utf8'));
     expect(css).toContain('.notula-obsidian-block');
     expect(css).toContain('.notula-obsidian-toolbar');
     expect(css).toContain('.notula-obsidian-play-btn');
-    expect(css).toContain('.notula-playing');
+    expect(css).toContain('.notula-playing.notula-notehead');
+    expect(css).toContain('.notula-playing.notula-graceSlash');
 
     const code = fs.readFileSync(mainPath, 'utf8');
     const reqSpecifiers: string[] = [];
@@ -392,40 +390,16 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     }
     expect(reqSpecifiers).toEqual(['obsidian']);
 
-    class MockPlugin {
-      codeProcessors = new Map<
-        string,
-        (source: string, el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void
-      >();
-      postProcessors: Array<
-        (el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void
-      > = [];
+    class MockPlugin extends MockObsidianPlugin {
       registered: Array<() => void> = [];
-      registerMarkdownCodeBlockProcessor(
-        lang: string,
-        handler: (
-          source: string,
-          el: HTMLElement,
-          ctx: ObsidianMarkdownContextLike
-        ) => void
-      ) {
-        this.codeProcessors.set(lang, handler);
-      }
-      registerMarkdownPostProcessor(
-        processor: (el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void
-      ) {
-        this.postProcessors.push(processor);
-      }
-      register(cb: () => void) {
+      override register(cb: () => void) {
         this.registered.push(cb);
       }
-      onload() {}
-      onunload() {}
     }
 
     const cjsMod: { exports: unknown } = { exports: {} };
     const fakeRequire = (spec: string) => {
-      if (spec === 'obsidian') return { Plugin: MockPlugin, MarkdownRenderChild: MockMarkdownRenderChild };
+      if (spec === 'obsidian') return { ...mockObsidianModule, Plugin: MockPlugin };
       throw new Error(`Unexpected runtime require in dist-obsidian/main.js: ${spec}`);
     };
     const factory = new Function('require', 'module', 'exports', code) as (
@@ -505,9 +479,15 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     };
     try {
       const plugin = new ExportedCtor();
-      plugin.onload();
+      await plugin.onload();
       expect(plugin.codeProcessors.has('notula')).toBe(true);
       expect(plugin.postProcessors.length).toBe(1);
+      expect(plugin.postProcessorOrders).toEqual([1]);
+      expect(plugin.settingsTabs).toHaveLength(1);
+      const tab = plugin.settingsTabs[0]!;
+      tab.display();
+      expect(settingsRows.get(tab.containerEl)?.map(row => row.name))
+        .toEqual(['Default Zoom', 'Default View', 'Default Speed']);
 
       const blockEl = makeEl('div', '', '', 600);
       const addedChildren: ObsidianChildLike[] = [];
@@ -521,7 +501,8 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       expect(wrap.className).toBe('notula-obsidian-block notula-block');
       expect(wrap.getAttribute('data-notula-rendered')).toBe('1');
       const playBtn = wrap.children[0]!.children[0]!;
-      expect(playBtn.textContent).toBe('▶ Play');
+      expect(playBtn.textContent).toBe('▶');
+      expect(playBtn.getAttribute('aria-label')).toBe('Play music snippet');
       const stage = wrap.children[1]!;
       expect(stage.innerHTML).toContain('<path class="notula-glyph');
       expect(stage.innerHTML).not.toContain('font-family="Bravura');

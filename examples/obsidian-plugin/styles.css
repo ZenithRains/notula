@@ -1,0 +1,135 @@
+/* Notula Music Scores for Obsidian */
+
+.notula-obsidian-block {
+  margin: 0.75rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--background-modifier-border, rgba(128, 128, 128, 0.2));
+  border-radius: 6px;
+  background: var(--background-primary-alt, transparent);
+  color: var(--text-normal, currentColor);
+}
+
+.notula-obsidian-toolbar,
+.notula-obsidian-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.notula-obsidian-toolbar {
+  margin-bottom: 0.35rem;
+}
+
+.notula-obsidian-secondary {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.notula-obsidian-block:hover > .notula-obsidian-toolbar .notula-obsidian-secondary,
+.notula-obsidian-block:focus-within > .notula-obsidian-toolbar .notula-obsidian-secondary,
+.notula-obsidian-toolbar.is-follow-paused .notula-obsidian-secondary {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .notula-obsidian-secondary {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notula-obsidian-secondary {
+    transition: none;
+  }
+}
+
+.notula-obsidian-toolbar button,
+.notula-obsidian-toolbar select {
+  cursor: pointer;
+  min-height: 1.65rem;
+  height: auto;
+  padding: 0.2rem 0.42rem;
+  border: 1px solid var(--background-modifier-border, rgba(128, 128, 128, 0.35));
+  border-radius: 4px;
+  background-color: var(--background-secondary, transparent);
+  color: var(--text-normal, currentColor);
+  font-size: 0.78rem;
+  line-height: 1.2;
+}
+
+.notula-obsidian-toolbar button:hover,
+.notula-obsidian-toolbar select:hover {
+  background-color: var(--background-modifier-hover, rgba(128, 128, 128, 0.2));
+}
+
+.notula-obsidian-toolbar button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.notula-obsidian-play-btn {
+  min-width: 1.8rem;
+}
+
+.notula-obsidian-play-btn.is-playing,
+.notula-obsidian-toolbar .notula-obsidian-resume {
+  border-color: var(--interactive-accent, #2563eb);
+}
+
+.notula-obsidian-toolbar .notula-obsidian-resume {
+  border-radius: 999px;
+}
+
+.notula-obsidian-toolbar .notula-obsidian-resume[hidden] {
+  display: none;
+}
+
+.notula-obsidian-stage {
+  width: 100%;
+}
+
+.notula-block svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.notula-obsidian-stage.is-panorama {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-behavior: auto;
+  cursor: grab;
+}
+
+.notula-obsidian-stage.is-panorama > svg {
+  max-width: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.notula-obsidian-stage.is-panning {
+  cursor: grabbing;
+}
+
+.notula-inline svg {
+  display: inline-block;
+  vertical-align: -0.25em;
+}
+
+.notula-score .notula-playing.notula-notehead,
+.notula-score .notula-playing.notula-flag,
+.notula-score .notula-playing.notula-dot,
+.notula-score .notula-playing.notula-accidental,
+.notula-score .notula-playing.notula-stem,
+.notula-score .notula-playing.notula-ledgerLine {
+  fill: var(--interactive-accent, var(--accent, #2563eb)) !important;
+}
+
+.notula-score .notula-playing.notula-graceSlash {
+  stroke: var(--interactive-accent, var(--accent, #2563eb)) !important;
+}

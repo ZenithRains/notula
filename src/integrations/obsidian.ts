@@ -1,8 +1,13 @@
 import { compile, type RenderOptions } from '../render.js';
+import type { ScoreIR } from '../ir/types.js';
+import { layoutScore } from '../layout/layout.js';
+import { emitSvg } from '../svg/emitter.js';
 import { NotulaPlayer } from '../audio/player.js';
+import type { PlaybackTimeline } from '../audio/timeline.js';
 import { attachPlaybackHighlight, type PlaybackHighlightController } from '../audio/highlight.js';
 import { renderNotulaInElement } from './markdown.js';
 import { isNotulaInlineCode, isRenderedNotula } from './markdown-dom.js';
+import { createPanoramaScroll } from './panorama-scroll.js';
 import {
   trackObsidianRenderChild,
   type ObsidianMarkdownContextLike,
@@ -11,7 +16,13 @@ import {
 
 export type { ObsidianChildLike, ObsidianMarkdownContextLike, ObsidianRenderChildCtor } from './obsidian-child.js';
 
+export type ObsidianAppLike = object;
+
 export interface ObsidianPluginLike {
+  app?: ObsidianAppLike;
+  loadData?(): Promise<unknown>;
+  saveData?(settings: NotulaObsidianSettings): Promise<void>;
+  addSettingTab?(tab: SettingsTab): void;
   registerMarkdownCodeBlockProcessor(
     language: string,
     handler: (
@@ -21,7 +32,8 @@ export interface ObsidianPluginLike {
     ) => void | Promise<void>
   ): unknown;
   registerMarkdownPostProcessor(
-    processor: (el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void | Promise<void>
+    processor: (el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void | Promise<void>,
+    sortOrder?: number
   ): unknown;
   register(cb: () => void): void;
   onload(): void | Promise<void>;
@@ -31,7 +43,45 @@ export interface ObsidianPluginLike {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type ObsidianPluginCtor<T extends ObsidianPluginLike> = new (...args: any[]) => T;
 
-export interface NotulaObsidianOptions {
+type ScoreView = 'wrap' | 'panorama';
+
+export interface NotulaBlockHeader {
+  zoom?: number;
+  view?: ScoreView;
+  speed?: number;
+  audio?: 'on' | 'off';
+  theme?: 'inherit';
+}
+
+export interface NotulaObsidianSettings {
+  readonly defaultZoom: number;
+  readonly defaultView: ScoreView;
+  readonly defaultSpeed: number;
+}
+
+export const DEFAULT_OBSIDIAN_SETTINGS: NotulaObsidianSettings = Object.freeze({
+  defaultZoom: 1,
+  defaultView: 'wrap',
+  defaultSpeed: 1,
+});
+
+interface SettingsTab {
+  containerEl: HTMLElement;
+  display(): void;
+}
+
+interface SettingDropdown {
+  addOption(value: string, label: string): unknown;
+  setValue(value: string): unknown;
+  onChange(cb: (value: string) => void | Promise<void>): unknown;
+}
+
+interface SettingRow {
+  setName(name: string): SettingRow;
+  addDropdown(cb: (dropdown: SettingDropdown) => void): unknown;
+}
+
+export interface NotulaObsidianOptions<T extends ObsidianPluginLike = ObsidianPluginLike> {
   readonly pxPerSp?: number;
   readonly maxWidthSp?: number;
   readonly emPerSp?: number;
@@ -40,50 +90,53 @@ export interface NotulaObsidianOptions {
   readonly palette?: Readonly<Record<string, string>>;
   readonly enableAudio?: boolean;
   readonly MarkdownRenderChild?: ObsidianRenderChildCtor;
+  readonly PluginSettingTab?: abstract new (app: NonNullable<T['app']>, plugin: T) => SettingsTab;
+  readonly Setting?: new (containerEl: HTMLElement) => SettingRow;
 }
 
-interface PluginRuntimeState {
-  readonly activeCleanups: Set<() => void>;
-  stopActiveBlock: (() => void) | null;
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
+const ZOOMS = [0.75, 0.9, 1, 1.15, 1.25, 1.5];
+const zoomLabel = (value: number): string => Math.round(value * 100) + '%';
+const speedLabel = (value: number): string => value + '×';
+
+function validFactor(value: unknown): number | undefined {
+  return typeof value === 'number' && value >= 0.5 && value <= 2 ? value : undefined;
 }
 
-const pluginStates = new WeakMap<object, PluginRuntimeState>();
+function validView(value: unknown): ScoreView | undefined {
+  return value === 'wrap' || value === 'panorama' ? value : undefined;
+}
 
-function getPluginState(instance: object): PluginRuntimeState {
-  let state = pluginStates.get(instance);
-  if (!state) {
-    state = {
-      activeCleanups: new Set(),
-      stopActiveBlock: null,
-    };
-    pluginStates.set(instance, state);
+export function parseNotulaBlockHeader(source: string): NotulaBlockHeader {
+  const firstLine = source.trimStart().split(/\r\n?|\n/, 1)[0]!.trim();
+  const directives = /^%\s*notula\s*:\s*(.+)$/i.exec(firstLine)?.[1];
+  const header: NotulaBlockHeader = {};
+  if (!directives) return header;
+  for (const token of directives.toLowerCase().split(/\s+/)) {
+    const pair = /^([a-z]+)=(.+)$/.exec(token);
+    if (!pair) continue;
+    const [, key, value] = pair;
+    if ((key === 'zoom' || key === 'speed') && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value!)) {
+      const factor = validFactor(Number(value));
+      if (factor !== undefined) header[key] = factor;
+    } else if (key === 'view') {
+      const view = validView(value);
+      if (view) header.view = view;
+    } else if (key === 'audio' && (value === 'on' || value === 'off')) {
+      header.audio = value;
+    } else if (key === 'theme' && value === 'inherit') {
+      header.theme = value;
+    }
   }
-  return state;
+  return header;
 }
 
-function sanitizeOptionalFinite(
-  val: number | undefined,
-  min: number,
-  max: number
-): number | undefined {
+function sanitizeOptionalFinite(val: number | undefined, min: number, max: number): number | undefined {
   return val === undefined || !Number.isFinite(val) ? undefined : Math.max(min, Math.min(max, val));
 }
 
-function sanitizeFinite(
-  val: number | undefined,
-  fallback: number,
-  min: number,
-  max: number
-): number {
-  return sanitizeOptionalFinite(val, min, max) ?? fallback;
-}
-
-function resolveEmbedColor(color?: string): string {
-  return typeof color === 'string' && color.trim().length > 0 ? color : 'currentColor';
-}
-
 function quantizeObsidianWidthSp(rawWidthPx: number, pxPerSp: number): number {
-  return Math.floor(Math.max(24, rawWidthPx / pxPerSp - 2) * 2) / 2;
+  return Math.floor(Math.max(16, rawWidthPx / pxPerSp - 2.4) * 2) / 2;
 }
 
 function hasNotulaCode(el: HTMLElement): boolean {
@@ -96,210 +149,546 @@ function hasNotulaCode(el: HTMLElement): boolean {
 
 function clearElement(el: HTMLElement): void {
   const maybeEmpty = (el as HTMLElement & { empty?: () => void }).empty;
-  if (typeof maybeEmpty === 'function') {
-    maybeEmpty.call(el);
-    return;
+  if (typeof maybeEmpty === 'function') maybeEmpty.call(el);
+  else el.innerHTML = '';
+}
+
+function withoutBreaks(ir: ScoreIR): ScoreIR {
+  const clearBreaks = (measures: ScoreIR['measures']): ScoreIR['measures'] =>
+    measures.map(measure => measure.breakAfter ? { ...measure, breakAfter: undefined } : measure);
+  return {
+    ...ir,
+    measures: clearBreaks(ir.measures),
+    staves: ir.staves.map(staff => ({ ...staff, measures: clearBreaks(staff.measures) })),
+  };
+}
+
+function numericChoices(
+  presets: readonly number[],
+  current: number,
+  label: (value: number) => string
+): Array<[string, string]> {
+  const values = presets.includes(current) ? presets : [...presets, current].sort((a, b) => a - b);
+  return values.map(value => [String(value), label(value)]);
+}
+
+interface BlockHost {
+  getSettings(): NotulaObsidianSettings;
+  getPlayer(): NotulaPlayer;
+  setActiveBlock(stop: (() => void) | null): void;
+  getActiveBlock(): (() => void) | null;
+}
+
+interface BlockRenderOptions extends RenderOptions {
+  readonly pxPerSp: number;
+  readonly maxWidth?: number;
+}
+
+function mountBlock(
+  source: string,
+  el: HTMLElement,
+  doc: Document,
+  host: BlockHost,
+  baseOptions: BlockRenderOptions,
+  enableAudio: boolean
+): { update: () => void; dispose: () => void } {
+  const header = parseNotulaBlockHeader(source);
+  let localZoom: number | undefined;
+  let localView: ScoreView | undefined;
+  let localSpeed: number | undefined;
+  const getZoom = () => localZoom ?? header.zoom ?? host.getSettings().defaultZoom;
+  const getView = () => localView ?? header.view ?? host.getSettings().defaultView;
+  const getSpeed = () => localSpeed ?? header.speed ?? host.getSettings().defaultSpeed;
+  let rawWidth = el.clientWidth;
+  const renderOptions = (): BlockRenderOptions => {
+    const pxPerSp = baseOptions.pxPerSp * getZoom();
+    const containerWidth = Number.isFinite(rawWidth) && rawWidth > 0
+      ? quantizeObsidianWidthSp(rawWidth, pxPerSp)
+      : undefined;
+    const maxWidth = baseOptions.maxWidth === undefined
+      ? containerWidth
+      : Math.min(baseOptions.maxWidth, containerWidth ?? Infinity);
+    return {
+      ...baseOptions,
+      pxPerSp,
+      maxWidth: getView() === 'panorama' ? undefined : maxWidth,
+      color: header.theme === 'inherit' ? 'currentColor' : baseOptions.color,
+    };
+  };
+
+  let lastOptions = renderOptions();
+  let lastView = getView();
+  const { ir, svg } = compile(source, lastOptions);
+  let panoramaIr: ScoreIR | undefined;
+  const makeSvg = (options: BlockRenderOptions): string => {
+    const renderIr = getView() === 'panorama' ? (panoramaIr ??= withoutBreaks(ir)) : ir;
+    return emitSvg(layoutScore(renderIr, options), options);
+  };
+
+  const wrap = doc.createElement('div');
+  wrap.className = 'notula-obsidian-block notula-block';
+  wrap.setAttribute?.('data-notula-rendered', '1');
+  const toolbar = doc.createElement('div');
+  toolbar.className = 'notula-obsidian-toolbar';
+  const secondary = doc.createElement('div');
+  secondary.className = 'notula-obsidian-secondary';
+  const stage = doc.createElement('div');
+  const applyView = (): void => {
+    const panorama = getView() === 'panorama';
+    stage.className = panorama ? 'notula-obsidian-stage is-panorama' : 'notula-obsidian-stage';
+    stage.tabIndex = panorama ? 0 : -1;
+    stage.setAttribute?.('aria-label', 'Music score');
+  };
+  applyView();
+  stage.innerHTML = lastView === 'panorama' ? makeSvg(lastOptions) : svg;
+
+  const removeListeners: Array<() => void> = [];
+  const listen = <K extends keyof HTMLElementEventMap>(
+    target: HTMLElement,
+    type: K,
+    handler: (event: HTMLElementEventMap[K]) => void,
+    options?: AddEventListenerOptions
+  ): void => {
+    target.addEventListener(type, handler, options);
+    removeListeners.push(() => target.removeEventListener?.(type, handler, options));
+  };
+  const button = (parent: HTMLElement, text: string, label: string, action: () => void): HTMLButtonElement => {
+    const control = doc.createElement('button');
+    control.type = 'button';
+    control.textContent = text;
+    control.setAttribute?.('aria-label', label);
+    listen(control, 'click', action);
+    parent.appendChild(control);
+    return control;
+  };
+
+  let highlighter: PlaybackHighlightController | undefined;
+  let timeline: PlaybackTimeline | undefined;
+  let activeIds: readonly string[] = [];
+  let elapsed = 0;
+  let followPaused = false;
+  let noteheads: Element[] = [];
+  let playBtn: HTMLButtonElement | undefined;
+
+  const isActive = () => host.getActiveBlock() === stopBlockPlayback;
+  const canPan = () => getView() === 'panorama' && stage.scrollWidth > stage.clientWidth;
+  const scroll = createPanoramaScroll(stage);
+
+  const followNote = (): void => {
+    if (!timeline || !canPan() || !activeIds.length || followPaused) return;
+
+    const latest = new Set<string>();
+    let latestStart = -Infinity;
+    for (const span of timeline.visualSpans) {
+      if (span.startSec > elapsed + 1e-9) break;
+      if (span.endSec <= elapsed + 1e-9 || !activeIds.includes(span.eventId)) continue;
+      if (span.startSec > latestStart + 1e-9) {
+        latest.clear();
+        latestStart = span.startSec;
+      }
+      latest.add(span.eventId);
+    }
+
+    let sum = 0;
+    let count = 0;
+    const { scrollLeft, clientWidth, scrollWidth } = stage;
+    const origin = stage.getBoundingClientRect().left + stage.clientLeft - scrollLeft;
+    for (const head of noteheads) {
+      const ids = head.getAttribute('data-event-id')?.split(/\s+/);
+      if (!ids?.some(id => latest.has(id))) continue;
+      const rect = head.getBoundingClientRect();
+      sum += rect.left + rect.width / 2 - origin;
+      count++;
+    }
+    if (!count) return;
+
+    const x = sum / count;
+    const left = scroll.target ?? scrollLeft;
+    if (x >= left + 0.15 * clientWidth && x <= left + 0.65 * clientWidth) return;
+    const target = Math.max(0, Math.min(x - 0.35 * clientWidth, scrollWidth - clientWidth));
+    if (Math.abs(target - left) < 1) return;
+    const reducedMotion = doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    scroll.to(target, !reducedMotion);
+  };
+
+  const indexNoteheads = (): void => {
+    noteheads = getView() === 'panorama'
+      ? Array.from(stage.querySelectorAll?.('.notula-notehead[data-event-id]') ?? [])
+      : [];
+  };
+
+  const setPlaying = (playing: boolean): void => {
+    if (!playBtn) return;
+    playBtn.textContent = playing ? '■' : '▶';
+    playBtn.setAttribute?.('aria-label', playing ? 'Stop music snippet' : 'Play music snippet');
+    if (playing) playBtn.classList?.add('is-playing');
+    else playBtn.classList?.remove('is-playing');
+  };
+
+  const setFollowPaused = (paused: boolean): void => {
+    followPaused = paused;
+    resume.hidden = !paused;
+    if (paused) toolbar.classList?.add('is-follow-paused');
+    else toolbar.classList?.remove('is-follow-paused');
+  };
+
+  const resetPlayback = (): void => {
+    timeline = undefined;
+    activeIds = [];
+    highlighter?.clear();
+    scroll.cancel();
+    setFollowPaused(false);
+    setPlaying(false);
+    if (isActive()) host.setActiveBlock(null);
+  };
+
+  function stopBlockPlayback(): void {
+    host.getPlayer().stop();
+    resetPlayback();
   }
-  el.innerHTML = '';
+
+  const startPlayback = (): void => {
+    host.getActiveBlock()?.();
+    const player = host.getPlayer();
+    if (getView() === 'panorama') scroll.to(0);
+    highlighter ??= attachPlaybackHighlight(stage);
+    indexNoteheads();
+    host.setActiveBlock(stopBlockPlayback);
+    setPlaying(true);
+    const nextTimeline = player.play(ir, {
+      playbackRate: getSpeed(),
+      onActiveEvents: (ids, elapsedSec) => {
+        activeIds = ids;
+        elapsed = elapsedSec;
+        highlighter?.update(ids);
+        followNote();
+      },
+      onEnd: resetPlayback,
+    });
+    if (isActive()) {
+      timeline = nextTimeline;
+      followNote();
+    }
+  };
+
+  const hasNotes = ir.staves.some(staff =>
+    staff.measures.some(measure => measure.events.some(ev => ev.kind === 'notes'))
+  );
+  if (enableAudio && header.audio !== 'off' && hasNotes) {
+    playBtn = button(toolbar, '▶', 'Play music snippet', () => {
+      if (isActive()) stopBlockPlayback();
+      else startPlayback();
+    });
+    playBtn.className = 'notula-obsidian-play-btn';
+  }
+
+  const toggleView = button(secondary, '', 'Score view', () => {
+    localView = getView() === 'wrap' ? 'panorama' : 'wrap';
+    update();
+  });
+  const speedSelect = doc.createElement('select');
+  speedSelect.setAttribute?.('aria-label', 'Playback speed');
+  secondary.appendChild(speedSelect);
+  const updateSpeed = (): void => {
+    const speed = getSpeed();
+    if (speedSelect.value === String(speed)) return;
+    clearElement(speedSelect);
+    for (const [value, label] of numericChoices(SPEEDS, speed, speedLabel)) {
+      const option = doc.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      speedSelect.appendChild(option);
+    }
+    speedSelect.value = String(speed);
+  };
+  listen(speedSelect, 'change', () => {
+    const speed = validFactor(Number(speedSelect.value));
+    if (speed === undefined) return;
+    localSpeed = speed;
+    update();
+  });
+
+  const changeZoom = (zoom: number): void => {
+    localZoom = Math.max(0.5, Math.min(2, Math.round(zoom * 100) / 100));
+    update();
+  };
+  const zoomOut = button(secondary, '−', 'Zoom out', () => changeZoom(getZoom() - 0.1));
+  const zoomReset = button(secondary, '', 'Reset zoom to 100%', () => changeZoom(1));
+  const zoomIn = button(secondary, '+', 'Zoom in', () => changeZoom(getZoom() + 0.1));
+  const resume = button(secondary, 'Resume follow', 'Resume follow for this score', () => {
+    stage.focus?.({ preventScroll: true });
+    scroll.resumeWhenIdle(() => {
+      setFollowPaused(false);
+      followNote();
+    });
+  });
+  resume.className = 'notula-obsidian-resume';
+  resume.hidden = true;
+  toolbar.appendChild(secondary);
+  wrap.appendChild(toolbar);
+  wrap.appendChild(stage);
+  clearElement(el);
+  el.appendChild(wrap);
+  if (stage.clientWidth > 0 && stage.clientWidth < rawWidth) rawWidth = stage.clientWidth;
+
+  let drag: { id: number; startX: number; startScroll: number; moved: boolean } | undefined;
+  let touch: { x: number; y: number } | undefined;
+  const pauseFollow = (): void => {
+    if (!canPan() || !isActive() || followPaused) return;
+    scroll.cancel();
+    setFollowPaused(true);
+  };
+  const finishDrag = (): void => {
+    const id = drag?.id;
+    drag = undefined;
+    stage.classList?.remove('is-panning');
+    if (id !== undefined && stage.hasPointerCapture?.(id)) stage.releasePointerCapture(id);
+  };
+  listen(stage, 'pointerdown', event => {
+    if (!canPan() || !event.isPrimary || event.button !== 0 || event.pointerType === 'touch') return;
+    if (event.target === stage) {
+      if (event.clientY >= stage.getBoundingClientRect().top + stage.clientTop + stage.clientHeight) pauseFollow();
+      return;
+    }
+    drag = { id: event.pointerId, startX: event.clientX, startScroll: stage.scrollLeft, moved: false };
+    stage.setPointerCapture?.(event.pointerId);
+  });
+  listen(stage, 'pointermove', event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    if (!drag.moved) {
+      if (Math.abs(dx) < 3) return;
+      pauseFollow();
+      drag.moved = true;
+      drag.startScroll = stage.scrollLeft;
+      stage.classList?.add('is-panning');
+    }
+    stage.scrollLeft = drag.startScroll - dx;
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+    listen(stage, type, event => {
+      if (event.pointerId === drag?.id) finishDrag();
+    });
+  }
+  listen(stage, 'wheel', event => {
+    if (!event.ctrlKey && (event.deltaX || (event.shiftKey && event.deltaY))) pauseFollow();
+  }, { passive: true });
+  listen(stage, 'scroll', () => {
+    if (scroll.movedManually()) pauseFollow();
+  }, { passive: true });
+  listen(stage, 'touchstart', event => {
+    const point = event.touches.length === 1 ? event.touches[0] : undefined;
+    touch = point ? { x: point.clientX, y: point.clientY } : undefined;
+  }, { passive: true });
+  listen(stage, 'touchmove', event => {
+    const point = event.touches.length === 1 ? event.touches[0] : undefined;
+    if (!point || !touch) return;
+    const dx = Math.abs(point.clientX - touch.x);
+    if (dx > 4 && dx > Math.abs(point.clientY - touch.y)) pauseFollow();
+  }, { passive: true });
+  listen(stage, 'keydown', event => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') pauseFollow();
+  });
+
+  let lastSpeed = getSpeed();
+  function update(): void {
+    const zoom = getZoom();
+    const view = getView();
+    const speed = getSpeed();
+    toggleView.textContent = view === 'wrap' ? 'Wrap' : 'Pano';
+    toggleView.setAttribute?.('aria-label', view === 'wrap' ? 'Switch to Panorama view' : 'Switch to Wrap view');
+    zoomReset.textContent = zoomLabel(zoom);
+    zoomOut.disabled = zoom <= 0.5;
+    zoomIn.disabled = zoom >= 2;
+    updateSpeed();
+
+    const options = renderOptions();
+    const viewChanged = view !== lastView;
+    if (viewChanged || options.pxPerSp !== lastOptions.pxPerSp || options.maxWidth !== lastOptions.maxWidth) {
+      if (viewChanged) {
+        finishDrag();
+        setFollowPaused(false);
+        applyView();
+        scroll.to(0);
+      }
+      scroll.cancel();
+      highlighter?.dispose();
+      stage.innerHTML = makeSvg(options);
+      scroll.movedManually(); // Reflow can clamp the current scroll offset.
+      if (highlighter) highlighter = attachPlaybackHighlight(stage);
+      highlighter?.update(activeIds);
+      indexNoteheads();
+      followNote();
+      lastOptions = options;
+      lastView = view;
+    }
+
+    const speedChanged = speed !== lastSpeed;
+    lastSpeed = speed;
+    if (speedChanged && isActive()) startPlayback();
+  }
+  update();
+
+  const Observer = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
+  let observer = Observer ? new Observer(entries => {
+    if (!observer) return;
+    const width = entries[0]?.contentRect.width ?? stage.clientWidth;
+    if (!Number.isFinite(width) || width <= 0 || width === rawWidth) return;
+    rawWidth = width;
+    update();
+    if (getView() === 'panorama') followNote();
+  }) : null;
+  observer?.observe(stage);
+
+  return {
+    update,
+    dispose() {
+      if (isActive()) stopBlockPlayback();
+      highlighter?.dispose();
+      finishDrag();
+      for (const remove of removeListeners) remove();
+      observer?.disconnect();
+      observer = null;
+    },
+  };
 }
 
 export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
   BasePlugin: abstract new (...args: ConstructorParameters<ObsidianPluginCtor<T>>) => T,
-  opts: NotulaObsidianOptions = {}
+  opts: NotulaObsidianOptions<T> = {}
 ): ObsidianPluginCtor<T> {
-  const pxPerSp = sanitizeFinite(opts.pxPerSp, 12, 4, 64);
-  const fixedMaxWidthSp = sanitizeOptionalFinite(opts.maxWidthSp, 12, 500);
-  const emPerSp = sanitizeFinite(opts.emPerSp, 0.25, 0.05, 2);
+  const pxPerSp = sanitizeOptionalFinite(opts.pxPerSp, 4, 64) ?? 12;
+  const maxWidth = sanitizeOptionalFinite(opts.maxWidthSp, 12, 500);
+  const emPerSp = sanitizeOptionalFinite(opts.emPerSp, 0.05, 2) ?? 0.25;
   const standalone = opts.standalone ?? true;
-  const color = resolveEmbedColor(opts.color);
+  const color = opts.color?.trim() ? opts.color : 'currentColor';
   const palette = opts.palette;
-  const enableAudio = opts.enableAudio !== false;
+  const { PluginSettingTab, Setting, MarkdownRenderChild } = opts;
 
-  const RuntimeBase = BasePlugin as unknown as ObsidianPluginCtor<ObsidianPluginLike>;
-
+  const RuntimeBase: abstract new (...args: ConstructorParameters<ObsidianPluginCtor<T>>) => ObsidianPluginLike = BasePlugin;
   class NotulaObsidianPlugin extends RuntimeBase {
-    override onload(): void | Promise<void> {
-      const superResult = super.onload?.();
-      const state = getPluginState(this);
+    private readonly cleanups = new Set<() => void>();
+    private readonly liveBlocks = new Set<() => void>();
+    private settings = DEFAULT_OBSIDIAN_SETTINGS;
+    private saveQueue = Promise.resolve();
+    private generation = 0;
+    private player?: NotulaPlayer;
+    private activeBlock: (() => void) | null = null;
 
-      this.registerMarkdownCodeBlockProcessor('notula', (source, el, ctx) => {
-        const doc = el.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined);
-        if (!doc) return;
+    private getPlayer(): NotulaPlayer {
+      return this.player ??= new NotulaPlayer();
+    }
 
-        const makeRenderOpts = (maxWidth: number | undefined): RenderOptions => ({
-          pxPerSp,
-          maxWidth,
-          standalone,
-          color,
-          palette,
-        });
+    private updateSettings(settings: NotulaObsidianSettings): void {
+      this.settings = settings;
+      for (const update of this.liveBlocks) update();
+    }
 
-        const rawWidth = (el as { clientWidth?: number }).clientWidth ?? 0;
-        let lastMaxWidth =
-          fixedMaxWidthSp ??
-          (Number.isFinite(rawWidth) && rawWidth > 0
-            ? quantizeObsidianWidthSp(rawWidth, pxPerSp)
-            : undefined);
+    private saveSetting<K extends keyof NotulaObsidianSettings>(
+      key: K,
+      value: NotulaObsidianSettings[K]
+    ): Promise<void> {
+      const settings = { ...this.settings, [key]: value };
+      this.updateSettings(settings);
+      this.saveQueue = this.saveQueue.catch(() => {}).then(() => this.saveData?.(settings));
+      return this.saveQueue;
+    }
 
-        let res = compile(source, makeRenderOpts(lastMaxWidth));
-
-        clearElement(el);
-
-        const wrap = doc.createElement('div');
-        wrap.className = 'notula-obsidian-block notula-block';
-        wrap.setAttribute?.('data-notula-rendered', '1');
-
-        const stageEl = doc.createElement('div');
-        stageEl.className = 'notula-obsidian-stage';
-        stageEl.innerHTML = res.svg;
-
-        const hasNotes =
-          enableAudio &&
-          res.ir.staves.some((staff) =>
-            staff.measures.some((measure) => measure.events.some((ev) => ev.kind === 'notes'))
-          );
-
-        let player: NotulaPlayer | null = null;
-        let highlighter: PlaybackHighlightController | null = null;
-        let playBtn: HTMLButtonElement | null = null;
-        let onPlayClick: (() => void) | undefined;
-        let cleaned = false;
-
-        const stopBlockPlayback = (): void => {
-          player?.stop();
-          highlighter?.clear();
-          if (playBtn) {
-            playBtn.textContent = '▶ Play';
-            playBtn.classList?.remove('is-playing');
-          }
-          if (state.stopActiveBlock === stopBlockPlayback) {
-            state.stopActiveBlock = null;
-          }
-        };
-
-        if (hasNotes) {
-          const toolbar = doc.createElement('div');
-          toolbar.className = 'notula-obsidian-toolbar';
-
-          const btn = doc.createElement('button');
-          btn.className = 'notula-obsidian-play-btn';
-          btn.type = 'button';
-          btn.textContent = '▶ Play';
-          btn.setAttribute?.('aria-label', 'Play music snippet');
-          playBtn = btn;
-
-          onPlayClick = () => {
-            if (cleaned) return;
-            if (player?.isPlaying()) {
-              stopBlockPlayback();
-              return;
-            }
-            if (state.stopActiveBlock && state.stopActiveBlock !== stopBlockPlayback) {
-              state.stopActiveBlock();
-            }
-            if (!player) {
-              player = new NotulaPlayer();
-            }
-            if (!highlighter) {
-              highlighter = attachPlaybackHighlight(stageEl);
-            }
-            btn.textContent = '■ Stop';
-            btn.classList?.add('is-playing');
-            state.stopActiveBlock = stopBlockPlayback;
-
-            player.play(res.ir, {
-              onActiveEvents: (activeEventIds, elapsedSec) => {
-                highlighter?.onActiveEvents(activeEventIds, elapsedSec);
-              },
-              onEnd: () => {
-                highlighter?.clear();
-                btn.textContent = '▶ Play';
-                btn.classList?.remove('is-playing');
-                if (state.stopActiveBlock === stopBlockPlayback) {
-                  state.stopActiveBlock = null;
-                }
-              },
+    private registerSettings(): void {
+      if (!PluginSettingTab || !Setting || !this.app || typeof this.addSettingTab !== 'function') return;
+      const plugin = this;
+      const SettingClass = Setting;
+      class NotulaSettingsTab extends PluginSettingTab {
+        override display(): void {
+          clearElement(this.containerEl);
+          const addDropdown = (
+            name: string, choices: Array<[string, string]>, value: string,
+            onChange: (selected: string) => void | Promise<void>
+          ): void => {
+            new SettingClass(this.containerEl).setName(name).addDropdown(dropdown => {
+              for (const [key, label] of choices) dropdown.addOption(key, label);
+              dropdown.setValue(value);
+              dropdown.onChange(onChange);
             });
           };
-          btn.addEventListener('click', onPlayClick);
-
-          toolbar.appendChild(btn);
-          wrap.appendChild(toolbar);
+          const { defaultZoom, defaultView, defaultSpeed } = plugin.settings;
+          addDropdown('Default Zoom', numericChoices(ZOOMS, defaultZoom, zoomLabel), String(defaultZoom),
+            value => plugin.saveSetting('defaultZoom', Number(value)));
+          addDropdown('Default View', [['wrap', 'Wrap'], ['panorama', 'Panorama']], defaultView,
+            value => plugin.saveSetting('defaultView', validView(value) ?? DEFAULT_OBSIDIAN_SETTINGS.defaultView));
+          addDropdown('Default Speed', numericChoices(SPEEDS, defaultSpeed, speedLabel), String(defaultSpeed),
+            value => plugin.saveSetting('defaultSpeed', Number(value)));
         }
+      }
+      this.addSettingTab(new NotulaSettingsTab(this.app as NonNullable<T['app']>, this as unknown as T));
+    }
 
-        wrap.appendChild(stageEl);
-        el.appendChild(wrap);
-
-        let observer: ResizeObserver | null = null;
-        const Observer = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
-        if (fixedMaxWidthSp === undefined && Observer) {
-          observer = new Observer((entries) => {
-            if (!observer) return;
-            const entry = entries[0];
-            const nextRawW =
-              entry?.contentRect && Number.isFinite(entry.contentRect.width)
-                ? entry.contentRect.width
-                : ((el as { clientWidth?: number }).clientWidth ?? 0);
-            if (!Number.isFinite(nextRawW) || nextRawW <= 0) return;
-
-            const nextMaxWidth = quantizeObsidianWidthSp(nextRawW, pxPerSp);
-            if (nextMaxWidth === lastMaxWidth) return;
-            lastMaxWidth = nextMaxWidth;
-
-            res = compile(source, makeRenderOpts(nextMaxWidth));
-            if (highlighter) {
-              highlighter.dispose();
-              stageEl.innerHTML = res.svg;
-              highlighter = attachPlaybackHighlight(stageEl);
-            } else {
-              stageEl.innerHTML = res.svg;
-            }
-          });
-          observer.observe(el);
-        }
-
-        trackObsidianRenderChild(el, ctx, state.activeCleanups, () => {
-          cleaned = true;
-          const currentObserver = observer;
-          observer = null;
-          try {
-            player?.dispose();
-          } finally {
-            player = null;
-            stopBlockPlayback();
-            highlighter?.dispose();
-            highlighter = null;
-            if (onPlayClick) playBtn?.removeEventListener?.('click', onPlayClick);
-            currentObserver?.disconnect();
-          }
-        }, opts.MarkdownRenderChild);
+    override onload(): void | Promise<void> {
+      const superResult = super.onload?.();
+      const generation = ++this.generation;
+      const host: BlockHost = {
+        getSettings: () => this.settings,
+        getPlayer: () => this.getPlayer(),
+        getActiveBlock: () => this.activeBlock,
+        setActiveBlock: stop => { this.activeBlock = stop; },
+      };
+      this.registerMarkdownCodeBlockProcessor('notula', (source, el, ctx) => {
+        if (generation !== this.generation) return;
+        const doc = el.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined);
+        if (!doc) return;
+        const block = mountBlock(source, el, doc, host, { pxPerSp, maxWidth, standalone, color, palette },
+          opts.enableAudio !== false);
+        this.liveBlocks.add(block.update);
+        trackObsidianRenderChild(el, ctx, this.cleanups, () => {
+          this.liveBlocks.delete(block.update);
+          block.dispose();
+        }, MarkdownRenderChild);
       });
 
+      // Let Obsidian mount interactive fenced blocks before the generic Markdown fallback.
       this.registerMarkdownPostProcessor((el, ctx) => {
+        if (generation !== this.generation) return;
         if (!el || typeof el.querySelectorAll !== 'function') return;
         if (isRenderedNotula(el) || !hasNotulaCode(el)) return;
-
         const handle = renderNotulaInElement(el, {
           defaultPxPerSp: pxPerSp,
-          maxWidthSp: fixedMaxWidthSp,
+          maxWidthSp: maxWidth,
           emPerSp,
           standalone,
           color,
           palette,
           autoResize: true,
         });
+        trackObsidianRenderChild(el, ctx, this.cleanups, handle.destroy, MarkdownRenderChild);
+      }, 1);
 
-        trackObsidianRenderChild(el, ctx, state.activeCleanups, handle.destroy, opts.MarkdownRenderChild);
+      if (typeof this.loadData !== 'function') {
+        this.registerSettings();
+        return superResult;
+      }
+      return Promise.resolve(superResult).then(async () => {
+        let data: Partial<NotulaObsidianSettings> | null | undefined;
+        try {
+          data = await this.loadData?.() as typeof data;
+        } catch {
+          // A failed settings read still leaves the plugin usable with defaults.
+        }
+        if (generation !== this.generation) return;
+        this.updateSettings({
+          defaultZoom: validFactor(data?.defaultZoom) ?? DEFAULT_OBSIDIAN_SETTINGS.defaultZoom,
+          defaultView: validView(data?.defaultView) ?? DEFAULT_OBSIDIAN_SETTINGS.defaultView,
+          defaultSpeed: validFactor(data?.defaultSpeed) ?? DEFAULT_OBSIDIAN_SETTINGS.defaultSpeed,
+        });
+        this.registerSettings();
       });
-
-      return superResult;
     }
 
     override onunload(): void {
-      const state = getPluginState(this);
+      this.generation++;
       let firstError: unknown;
+      const player = this.player;
       try {
-        for (const cleanup of [...Array.from(state.activeCleanups), () => super.onunload?.()]) {
+        for (const cleanup of [...this.cleanups, () => player?.dispose(), () => super.onunload?.()]) {
           try {
             cleanup();
           } catch (err) {
@@ -307,12 +696,13 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
           }
         }
       } finally {
-        state.activeCleanups.clear();
-        state.stopActiveBlock = null;
+        this.cleanups.clear();
+        this.liveBlocks.clear();
+        this.activeBlock = null;
+        this.player = undefined;
       }
       if (firstError !== undefined) throw firstError;
     }
   }
-
   return NotulaObsidianPlugin as unknown as ObsidianPluginCtor<T>;
 }

@@ -245,6 +245,10 @@ body {
   color: var(--text);
 }
 
+#speedSelect {
+  min-height: 28px;
+}
+
 .prose-showcase {
   border-top: 1px solid var(--border);
   background: #faf8f5;

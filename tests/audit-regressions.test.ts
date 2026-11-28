@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { expect, expectTypeOf, it, vi } from 'vitest';
-import type { MarkdownPostProcessorContext, MarkdownRenderChild, Plugin } from 'obsidian';
-import NotulaObsidianAdapter from '../examples/obsidian-plugin/main.js';
+import type { MarkdownPostProcessorContext, MarkdownRenderChild, Plugin, PluginSettingTab, Setting } from 'obsidian';
+import type NotulaObsidianPlugin from '../examples/obsidian-plugin/main.js';
 import {
   BRAVURA_GLYPH_PATHS, buildPlaybackTimeline, compile, createRehypeNotulaPlugin,
   emitSvg, renderNotulaInElement, type HastNode, type LayoutTree,
@@ -22,22 +22,14 @@ it('accepts the official Obsidian plugin and render child types under strict Typ
   expectTypeOf<MarkdownRenderChild>().toExtend<ObsidianChildLike>();
   expectTypeOf<MarkdownPostProcessorContext>().toExtend<ObsidianMarkdownContextLike>();
 
-  function wirePlugins(BasePlugin: typeof Plugin, RenderChild: typeof MarkdownRenderChild) {
-    class ExamplePlugin extends BasePlugin {
-      private readonly adapter = new NotulaObsidianAdapter();
-
-      override onload(): void {
-        this.adapter.onload(this, RenderChild);
-      }
-    }
-
-    return {
-      example: ExamplePlugin,
-      bundled: createNotulaObsidianPluginClass(BasePlugin, { MarkdownRenderChild: RenderChild }),
-    };
+  function wirePlugins(
+    BasePlugin: typeof Plugin, RenderChild: typeof MarkdownRenderChild, Tab: typeof PluginSettingTab, Row: typeof Setting
+  ) {
+    return createNotulaObsidianPluginClass(BasePlugin, { MarkdownRenderChild: RenderChild, PluginSettingTab: Tab, Setting: Row });
   }
 
-  expectTypeOf(wirePlugins).returns.toExtend<{ example: typeof Plugin; bundled: typeof Plugin }>();
+  expectTypeOf<typeof NotulaObsidianPlugin>().toExtend<typeof Plugin>();
+  expectTypeOf(wirePlugins).returns.toExtend<typeof Plugin>();
 });
 
 function glyphs(tree: LayoutTree, role: GlyphRole) {

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  compile,
   compileMicro,
   compileMicroHast,
   createRehypeNotulaPlugin,
@@ -13,11 +14,17 @@ import {
 } from '../src/index.js';
 import {
   createNotulaObsidianPluginClass,
+  DEFAULT_OBSIDIAN_SETTINGS,
+  parseNotulaBlockHeader,
   type ObsidianChildLike,
   type ObsidianMarkdownContextLike,
   type ObsidianPluginLike,
 } from '../src/integrations/obsidian.js';
-import { MockMarkdownRenderChild, mockMarkdownContext } from './helpers/obsidian.js';
+import { NotulaPlayer } from '../src/audio/player.js';
+import { buildPlaybackTimeline } from '../src/audio/timeline.js';
+import {
+  MockMarkdownRenderChild, MockObsidianPlugin, mockMarkdownContext, mockObsidianModule, settingsRows,
+} from './helpers/obsidian.js';
 
 const obsidianFences = [
   String.raw`\tempo "Allegretto" 8 = 108
@@ -869,7 +876,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(toolbar.className).toBe('notula-obsidian-toolbar');
       const playBtn = toolbar.children[0]!;
       expect(playBtn.className).toBe('notula-obsidian-play-btn');
-      expect(playBtn.textContent).toBe('▶ Play');
+      expect(playBtn.textContent).toBe('▶');
       const stage = wrap.children[1]!;
       expect(stage.className).toBe('notula-obsidian-stage');
       expect(stage.innerHTML).toContain('<path class="notula-glyph');
@@ -879,7 +886,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       // Clicking Play lazily creates player + highlighter and activates .notula-playing
       playBtn.listeners['click']![0]!();
       expect(audioContexts).toHaveLength(1);
-      expect(playBtn.textContent).toBe('■ Stop');
+      expect(playBtn.textContent).toBe('■');
       expect(playBtn.classList.contains('is-playing')).toBe(true);
       mockAudioTime = 0.1;
       for (const [id, cb] of Array.from(rafCallbacks)) {
@@ -893,7 +900,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
 
       // Clicking again stops playback and clears .notula-playing
       playBtn.listeners['click']![0]!();
-      expect(playBtn.textContent).toBe('▶ Play');
+      expect(playBtn.textContent).toBe('▶');
       expect(playBtn.classList.contains('is-playing')).toBe(false);
       expect(queriedGlyphs.every((g) => !g.classList.contains('notula-playing'))).toBe(true);
       expect(audioContexts[0]?.state).toBe('running');
@@ -905,11 +912,13 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(stage.innerHTML).not.toBe(svgBeforeResize);
       expect(wrap.children[0]).toBe(toolbar);
 
-      // Rest-only block omits play toolbar
+      // Rest-only blocks still offer score controls.
       const restEl = makeMockEl('div', '', '', 600);
       blockProcessor('\\clef treble r1 |.', restEl as unknown as HTMLElement, {});
-      expect(restEl.children[0]!.children.length).toBe(1);
-      expect(restEl.children[0]!.children[0]!.className).toBe('notula-obsidian-stage');
+      const restWrap = restEl.children[0]!;
+      expect(restWrap.children).toHaveLength(2);
+      expect(restWrap.children[0]!.children.map(child => child.className)).toEqual(['notula-obsidian-secondary']);
+      expect(restWrap.children[1]!.className).toBe('notula-obsidian-stage');
 
       // Inline markdown post-processor handles notula: and notula-compact:
       const postEl = makeMockEl('p');
@@ -934,7 +943,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(stage.innerHTML).toBe(untouchedSvg);
 
       playBtn.listeners['click']![0]!();
-      expect(playBtn.textContent).toBe('■ Stop');
+      expect(playBtn.textContent).toBe('■');
       const child = children[0]!;
       let registeredDisposals = 0;
       child.register!(() => { registeredDisposals += 1; });
@@ -949,10 +958,10 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(nested.unloadCount).toBe(1);
       expect(removed.unloadCount).toBe(1);
       expect(observers[0]!.disconnected).toBe(true);
-      expect(playBtn.textContent).toBe('▶ Play');
+      expect(playBtn.textContent).toBe('▶');
       expect(rafCallbacks.size).toBe(0);
-      expect(audioContexts[0]?.state).toBe('closed');
-      expect(closedAudioContexts).toBe(1);
+      expect(audioContexts[0]?.state).toBe('running');
+      expect(closedAudioContexts).toBe(0);
       observers[0]!.cb([{ target: blockEl as unknown as Element, contentRect: { width: 800 } }]);
       expect(stage.innerHTML).toBe(untouchedSvg);
 
@@ -1055,8 +1064,9 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       }
       const playingOnDisable = activePlayButtons.at(-1)!;
       playingOnDisable.listeners['click']![0]!();
-      expect(playingOnDisable.textContent).toBe('■ Stop');
-      expect(audioContexts[1]?.state).toBe('running');
+      expect(playingOnDisable.textContent).toBe('■');
+      expect(audioContexts).toHaveLength(1);
+      expect(audioContexts[0]?.state).toBe('running');
       const cleanupError = new Error('first child cleanup failed');
       activeChildren[0]!.register!(() => { throw cleanupError; });
       activeChildren[1]!.register!(() => { throw new Error('second child cleanup failed'); });
@@ -1066,10 +1076,10 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(plugin.superUnloaded).toBe(true);
       expect(observers.every(({ disconnected }) => disconnected)).toBe(true);
       expect(disabledChildren).toBe(activeChildren.length);
-      expect(playingOnDisable.textContent).toBe('▶ Play');
+      expect(playingOnDisable.textContent).toBe('▶');
       expect(rafCallbacks.size).toBe(0);
-      expect(audioContexts[1]?.state).toBe('closed');
-      expect(closedAudioContexts).toBe(2);
+      expect(audioContexts[0]?.state).toBe('closed');
+      expect(closedAudioContexts).toBe(1);
       expect(() => plugin.onunload()).not.toThrow();
       expect(observers.every(({ disconnectCount }) => disconnectCount === 1)).toBe(true);
       const afterDisable = processedBlocks.map((el) => el.innerHTML);
@@ -1082,5 +1092,348 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = origRaf;
       (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = origCancelRaf;
     }
+  });
+});
+
+describe('Obsidian 2.0', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('reads only the first non-empty line and ignores unsupported tokens', () => {
+    expect(parseNotulaBlockHeader('\r\n \t\r\n   %  NoTuLa : ZOOM=1.25 view=Panorama speed=.75 audio=OFF theme=inherit\r\nc4'))
+      .toEqual({ zoom: 1.25, view: 'panorama', speed: 0.75, audio: 'off', theme: 'inherit' });
+    expect(parseNotulaBlockHeader('% notula: zoom=0.5 speed=2 view=wrap audio=on unknown=1 zoom=3'))
+      .toEqual({ zoom: 0.5, speed: 2, view: 'wrap', audio: 'on' });
+    expect(parseNotulaBlockHeader('% notula: zoom=NaN speed=Infinity view=wide audio=false theme=light speed=0x1 zoom= speed=0.25 __proto__=x'))
+      .toEqual({});
+    for (const source of ['', '   ', 'c4\n% notula: zoom=1.5', '% comment\n% notula: zoom=1.5', '% notula:']) {
+      expect(parseNotulaBlockHeader(source)).toEqual({});
+    }
+  });
+
+  function mountPlugin(options: Parameters<typeof createNotulaObsidianPluginClass>[1] = {}) {
+    let reducedMotion = false;
+    let nextFrame = 0;
+    let frameTime = 0;
+    const frames = new Map<number, FrameRequestCallback>();
+    const doc = {
+      createElement: (tag: string) => new MockElement(tag),
+      defaultView: {
+        matchMedia: () => ({ matches: reducedMotion }),
+        performance: { now: () => frameTime },
+        requestAnimationFrame(callback: FrameRequestCallback) {
+          frames.set(++nextFrame, callback);
+          return nextFrame;
+        },
+        cancelAnimationFrame: (id: number) => frames.delete(id),
+      },
+    };
+    class MockElement {
+      readonly ownerDocument = doc;
+      readonly attrs = new Map<string, string>();
+      readonly children: MockElement[] = [];
+      readonly listeners = new Map<string, (event: Record<string, unknown>) => void>();
+      readonly classes = new Set<string>();
+      readonly classList = {
+        add: (name: string) => this.classes.add(name),
+        remove: (name: string) => this.classes.delete(name),
+      };
+      textContent = '';
+      innerHTML = '';
+      className = '';
+      value = '';
+      hidden = false;
+      disabled = false;
+      clientLeft = 0;
+      clientTop = 0;
+      clientHeight = 200;
+      clientWidth = 600;
+      scrollWidth = 600;
+      scrollLeft = 0;
+      capturedPointer?: number;
+
+      constructor(readonly tag: string) {}
+
+      appendChild(child: MockElement): void { this.children.push(child); }
+      empty(): void { this.children.length = 0; }
+      setAttribute(key: string, value: string): void { this.attrs.set(key, value); }
+      addEventListener(type: string, handler: (event: Record<string, unknown>) => void): void {
+        this.listeners.set(type, handler);
+      }
+      removeEventListener(type: string): void { this.listeners.delete(type); }
+      fire(type: string, data: Record<string, unknown> = {}): void { this.listeners.get(type)?.(data); }
+      getBoundingClientRect() { return { left: 20, top: 10 }; }
+      scrollTo = vi.fn(({ left }: { left: number }) => { this.scrollLeft = left; });
+      setPointerCapture(id: number): void { this.capturedPointer = id; }
+      hasPointerCapture(id: number): boolean { return this.capturedPointer === id; }
+      releasePointerCapture(): void { this.capturedPointer = undefined; }
+
+      querySelectorAll(selector: string) {
+        if (!selector.includes('[data-event-id]')) return [];
+        const ownerIds = Array.from(this.innerHTML.matchAll(/class="[^"]*\bnotula-notehead\b[^"]*"[^>]*data-event-id="([^"]+)"/g),
+          match => match[1]!);
+        return ownerIds.map((ids, index) => ({
+          getAttribute: () => ids,
+          getBoundingClientRect: () => ({ left: 55 + index * 160 - this.scrollLeft, width: 10 }),
+          classList: { add: vi.fn(), remove: vi.fn() },
+        }));
+      }
+    }
+
+    vi.stubGlobal('document', doc);
+    const Plugin = createNotulaObsidianPluginClass(MockObsidianPlugin, { ...mockObsidianModule, ...options });
+    const plugin = new Plugin();
+    const children: ObsidianChildLike[] = [];
+    const mount = (score: string, width = 600) => {
+      const target = new MockElement('div');
+      target.clientWidth = width;
+      const el = target as unknown as HTMLElement;
+      plugin.codeProcessors.get('notula')!(score, el, mockMarkdownContext(el, children));
+      const [toolbar, stage] = target.children[0]!.children;
+      const secondary = toolbar!.children.at(-1)!;
+      const [view, speed, zoomOut, zoom, zoomIn, resume] = secondary.children;
+      const play = toolbar!.children.find(child => child.className === 'notula-obsidian-play-btn');
+      const controls = {
+        view: view!, speed: speed!, zoomOut: zoomOut!, zoom: zoom!, zoomIn: zoomIn!, resume: resume!,
+      };
+      const selected = () => [controls.zoom.textContent, controls.view.textContent, controls.speed.value];
+      return { stage: stage!, toolbar: toolbar!, play, selected, ...controls };
+    };
+    const advanceFrame = (time: number) => {
+      frameTime = time;
+      const pending = [...frames.values()];
+      frames.clear();
+      for (const callback of pending) callback(time);
+    };
+    return { plugin, mount, children, advanceFrame, reduceMotion: () => { reducedMotion = true; } };
+  }
+
+  it('loads and saves defaults and updates only the settings inherited by mounted blocks', async () => {
+    const { plugin, mount, children } = mountPlugin();
+    const loaded = { defaultZoom: 0.9, defaultView: 'panorama', defaultSpeed: 0.75 };
+    plugin.data = loaded;
+    const load = vi.spyOn(plugin, 'loadData');
+    const save = vi.spyOn(plugin, 'saveData');
+    const ready = plugin.onload();
+    const inherited = mount("c'1");
+    expect(inherited.selected()).toEqual([
+      '100%', 'Wrap', String(DEFAULT_OBSIDIAN_SETTINGS.defaultSpeed),
+    ]);
+    await ready;
+    expect(load).toHaveBeenCalledOnce();
+    expect(inherited.selected()).toEqual(['90%', 'Pano', '0.75']);
+    expect(inherited.stage.className).toContain('is-panorama');
+
+    const explicit = mount("% notula: zoom=1.25 view=wrap speed=1.4 audio=off\nc'1");
+    expect(explicit.selected()).toEqual(['125%', 'Wrap', '1.4']);
+    expect(explicit.speed.children.map(option => option.value)).toContain('1.4');
+    expect(explicit.play).toBeUndefined();
+
+    const local = mount("% notula: zoom=1.5 view=wrap speed=1.25\nc'1");
+    local.zoom.fire('click');
+    local.view.fire('click');
+    local.speed.value = '0.5';
+    local.speed.fire('change');
+    expect(local.selected()).toEqual(['100%', 'Pano', '0.5']);
+
+    expect(plugin.settingsTabs).toHaveLength(1);
+    const tab = plugin.settingsTabs[0]!;
+    tab.display();
+    const [zoom, view, speed] = settingsRows.get(tab.containerEl)!;
+    expect([zoom!.name, view!.name, speed!.name]).toEqual(['Default Zoom', 'Default View', 'Default Speed']);
+    expect([zoom!.value, view!.value, speed!.value]).toEqual(['0.9', 'panorama', '0.75']);
+    expect([...zoom!.options.values()]).toEqual(['75%', '90%', '100%', '115%', '125%', '150%']);
+    expect([...view!.options.values()]).toEqual(['Wrap', 'Panorama']);
+    expect([...speed!.options.values()]).toEqual(['0.5×', '0.75×', '1×', '1.25×', '1.5×']);
+
+    const zoomSave = zoom!.change!('1.15');
+    const viewSave = view!.change!('wrap');
+    const speedSave = speed!.change!('1.5');
+    await Promise.all([zoomSave, viewSave, speedSave]);
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(plugin.savedData).toEqual([
+      { ...loaded, defaultZoom: 1.15 },
+      { defaultZoom: 1.15, defaultView: 'wrap', defaultSpeed: 0.75 },
+      { defaultZoom: 1.15, defaultView: 'wrap', defaultSpeed: 1.5 },
+    ]);
+    expect(inherited.selected()).toEqual(['115%', 'Wrap', '1.5']);
+    expect(explicit.selected()).toEqual(['125%', 'Wrap', '1.4']);
+    expect(local.selected()).toEqual(['100%', 'Pano', '0.5']);
+    expect(inherited.stage.className).toBe('notula-obsidian-stage');
+
+    const detached = mount("d'1");
+    children.at(-1)!.unload();
+    await zoom!.change!('0.75');
+    expect(detached.selected()).toEqual(['115%', 'Wrap', '1.5']);
+    plugin.onunload();
+  });
+
+  it.each(['invalid', 'unavailable'])('uses the built-in defaults when saved settings are %s', async (state) => {
+    const { plugin, mount } = mountPlugin();
+    plugin.data = { defaultZoom: NaN, defaultView: 'wide', defaultSpeed: 10 };
+    if (state === 'unavailable') vi.spyOn(plugin, 'loadData').mockRejectedValue(new Error('read failed'));
+    await plugin.onload();
+    expect(plugin.settingsTabs).toHaveLength(1);
+    expect(mount("c'4").selected()).toEqual(['100%', 'Wrap', '1']);
+    plugin.onunload();
+  });
+
+  it('removes explicit breaks only in Panorama and reflows Wrap at the effective zoom', async () => {
+    const { plugin, mount } = mountPlugin({ color: '#123456' });
+    await plugin.onload();
+    const score = "\\time 4/4 c'4 d' e' f' | \\break e'4 f' g' a' | g'4 a' b' c'' |.";
+    const options = { standalone: true, color: 'currentColor', pxPerSp: 15 };
+    const block = mount('% notula: zoom=1.25 view=panorama theme=inherit\n' + score);
+    expect(block.stage.className).toBe('notula-obsidian-stage is-panorama');
+    expect(block.stage.innerHTML).toBe(compile(score.replace('\\break', ''), options).svg);
+    expect(block.toolbar.className).toBe('notula-obsidian-toolbar');
+    expect(block.toolbar.children).not.toContain(block.stage);
+
+    block.view.fire('click');
+    expect(block.stage.className).toBe('notula-obsidian-stage');
+    const at125 = compile(score, { ...options, maxWidth: 37.5 });
+    expect(at125.layout.systems!.length).toBeGreaterThan(1);
+    expect(block.stage.innerHTML).toBe(at125.svg);
+    block.zoomIn.fire('click');
+    expect(block.zoom.textContent).toBe('135%');
+    expect(block.stage.innerHTML).toBe(compile(score, { ...options, pxPerSp: 16.2, maxWidth: 34.5 }).svg);
+
+    for (let i = 0; i < 10; i++) block.zoomIn.fire('click');
+    expect(block.zoom.textContent).toBe('200%');
+    expect(block.zoomIn.disabled).toBe(true);
+    for (let i = 0; i < 20; i++) block.zoomOut.fire('click');
+    expect(block.zoom.textContent).toBe('50%');
+    expect(block.zoomOut.disabled).toBe(true);
+    block.zoom.fire('click');
+    expect(block.zoom.textContent).toBe('100%');
+    const narrow = mount('% notula: zoom=2 theme=inherit\n' + score, 390);
+    expect(narrow.stage.innerHTML).toBe(compile(score, { ...options, pxPerSp: 24, maxWidth: 16 }).svg);
+    plugin.onunload();
+  });
+
+  it('follows the newest active note, pauses on a captured drag, and switches blocks on one player', async () => {
+    const { plugin, mount, children, advanceFrame, reduceMotion } = mountPlugin();
+    const play = vi.spyOn(NotulaPlayer.prototype, 'play').mockImplementation(ir => {
+      if (typeof ir === 'string') throw new Error('Playback needs the compiled score.');
+      return buildPlaybackTimeline(ir);
+    });
+    const stop = vi.spyOn(NotulaPlayer.prototype, 'stop');
+    const dispose = vi.spyOn(NotulaPlayer.prototype, 'dispose');
+    await plugin.onload();
+    const a = mount("% notula: view=panorama speed=1.25\nc'4 d'4 e'4 f'4 |.");
+    const b = mount("a'4");
+    expect(play).not.toHaveBeenCalled();
+
+    a.stage.clientWidth = 200;
+    a.stage.scrollWidth = 800;
+    a.play!.fire('click');
+    expect(a.play!.attrs.get('aria-label')).toBe('Stop music snippet');
+    const call = play.mock.calls[0]![1]!;
+    expect(call.playbackRate).toBe(1.25);
+    const timeline = play.mock.results[0]!.value;
+    const [first, second, third] = timeline.visualSpans;
+    a.stage.scrollTo.mockClear();
+    call.onActiveEvents!([first!.eventId], first!.startSec);
+    expect(a.stage.scrollTo).not.toHaveBeenCalled();
+    call.onActiveEvents!([first!.eventId, second!.eventId], second!.startSec);
+    advanceFrame(0);
+    advanceFrame(180);
+    expect(a.stage.scrollLeft).toBe(130);
+
+    a.stage.fire('pointerdown', { isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 4, clientX: 0 });
+    expect(a.stage.capturedPointer).toBe(4);
+    a.stage.fire('pointermove', { pointerId: 4, clientX: 30 });
+    expect(a.stage.scrollLeft).toBe(100);
+    expect(a.resume.hidden).toBe(false);
+    a.stage.fire('pointerup', { pointerId: 4 });
+    expect(a.stage.capturedPointer).toBeUndefined();
+    a.stage.scrollTo.mockClear();
+    call.onActiveEvents!([third!.eventId], third!.startSec);
+    expect(a.stage.scrollTo).not.toHaveBeenCalled();
+
+    reduceMotion();
+    a.resume.fire('click');
+    expect(a.resume.hidden).toBe(true);
+    expect(a.stage.scrollTo).toHaveBeenLastCalledWith({ left: 290, behavior: 'auto' });
+    a.stage.fire('wheel', { deltaX: 40 });
+    expect(a.resume.hidden).toBe(false);
+
+    a.speed.value = '0.75';
+    a.speed.fire('change');
+    expect(play.mock.lastCall?.[1]?.playbackRate).toBe(0.75);
+    expect(a.resume.hidden).toBe(true);
+    expect(a.stage.scrollLeft).toBe(0);
+    b.play!.fire('click');
+    expect(play.mock.lastCall?.[1]?.playbackRate).toBe(1);
+    expect(new Set(play.mock.contexts).size).toBe(1);
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(a.play!.textContent).toBe('▶');
+    expect(b.play!.textContent).toBe('■');
+
+    children[0]!.unload();
+    expect(a.stage.listeners.size).toBe(0);
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(dispose).not.toHaveBeenCalled();
+    plugin.onunload();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(b.play!.textContent).toBe('▶');
+  });
+
+  it('pauses Panorama follow on native scrollbar movement during an automatic scroll', async () => {
+    const { plugin, mount, advanceFrame, reduceMotion } = mountPlugin();
+    const play = vi.spyOn(NotulaPlayer.prototype, 'play').mockImplementation(ir => {
+      if (typeof ir === 'string') throw new Error('Playback needs the compiled score.');
+      return buildPlaybackTimeline(ir);
+    });
+    await plugin.onload();
+    const { stage, play: playButton, resume } = mount("% notula: view=panorama\nc'4 d'4 e'4 f'4 |.");
+    stage.clientWidth = 200;
+    stage.scrollWidth = 800;
+    stage.scrollLeft = 20;
+    stage.fire('scroll');
+    expect(resume.hidden).toBe(true);
+
+    playButton!.fire('click');
+    stage.fire('scroll');
+    expect(stage.scrollLeft).toBe(0);
+    expect(resume.hidden).toBe(true);
+    const onActiveEvents = play.mock.lastCall![1]!.onActiveEvents!;
+    const [, second, third] = play.mock.results[0]!.value.visualSpans;
+    onActiveEvents([second!.eventId], second!.startSec);
+    advanceFrame(0);
+    advanceFrame(45);
+    expect(stage.scrollLeft).toBeGreaterThan(0);
+    expect(stage.scrollLeft).toBeLessThan(75);
+    stage.fire('scroll');
+    expect(resume.hidden).toBe(true);
+
+    // Native scrollbar input can move in the same direction and emit only a scroll event.
+    stage.scrollLeft = 75;
+    stage.fire('scroll');
+    expect(resume.hidden).toBe(false);
+    onActiveEvents([third!.eventId], third!.startSec);
+    advanceFrame(90);
+    expect(stage.scrollLeft).toBe(75);
+
+    reduceMotion();
+    resume.fire('click');
+    expect(resume.hidden).toBe(false);
+    stage.scrollLeft = 80;
+    stage.fire('scroll');
+    advanceFrame(135);
+    expect(resume.hidden).toBe(false);
+    advanceFrame(180);
+    stage.fire('scroll');
+    expect(stage.scrollLeft).toBe(290);
+    expect(resume.hidden).toBe(true);
+
+    stage.fire('pointerdown', {
+      target: stage, isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 5, clientY: 215,
+    });
+    expect(stage.capturedPointer).toBeUndefined();
+    expect(resume.hidden).toBe(false);
+    plugin.onunload();
   });
 });
