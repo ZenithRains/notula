@@ -65,6 +65,13 @@ export class MockElement {
     this.parentElement = null;
   }
 
+  remove(): void {
+    if (!this.parentElement) return;
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
+
   empty(): void { this.replaceChildren(); }
   setAttribute(key: string, value: string): void {
     this.attrs.set(key, value);

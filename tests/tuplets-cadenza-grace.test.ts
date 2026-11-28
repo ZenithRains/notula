@@ -1,8 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import { rational } from '../src/core/rational.js';
 import { analyze, BRAVURA_METRICS, layoutScore, parse } from '../src/index.js';
+import { getItemBBox } from '../src/layout/annotations.js';
 import { computeSMin, resolveScoreDMin } from '../src/layout/spacing.js';
-import type { GlyphBox, LineShape } from '../src/layout/types.js';
+import type { BBox, GlyphBox, LineShape } from '../src/layout/types.js';
+
+function tupletGeometry(source: string) {
+  const ir = analyze(parse(source));
+  expect(ir.diagnostics).toHaveLength(0);
+  expect(ir.tuplets).toHaveLength(1);
+  const { items } = layoutScore(ir, { metrics: BRAVURA_METRICS });
+  const brackets = items.filter((i): i is LineShape => i.kind === 'line' && i.role === 'tupletBracket');
+  const digits = items.filter((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'tupletDigit');
+  expect(brackets).toHaveLength(4);
+  expect(digits.length).toBeGreaterThan(0);
+  return { items, brackets, digits, memberIds: ir.tuplets[0]!.eventIds };
+}
+
+function expectTupletClears(obstacle: BBox, marks: readonly (GlyphBox | LineShape)[], dir: 1 | -1) {
+  const roles = new Set<string>();
+  for (const mark of marks) {
+    const box = getItemBBox(mark);
+    const halfWidth = mark.kind === 'line' ? mark.thickness / 2 : 0;
+    if (box.maxX + halfWidth < obstacle.minX || box.minX - halfWidth > obstacle.maxX) continue;
+    const gap = dir === 1 ? box.minY - obstacle.maxY : obstacle.minY - box.maxY;
+    expect(Number(gap.toFixed(3))).toBeGreaterThanOrEqual(0.25);
+    roles.add(mark.role);
+  }
+  return roles;
+}
 
 describe('Tuplets, Cadenza, Grace Notes, Repeat Barlines, Relative, and !/? (spec/08)', () => {
   it('computes exact tuplet Rational sums and omits bracket iff exact beam match (TUP-01, TUP-02)', () => {
@@ -180,5 +206,182 @@ describe('Tuplets, Cadenza, Grace Notes, Repeat Barlines, Relative, and !/? (spe
         }
       }
     }
+  });
+
+  it('places the downward bracket and ratio below the neighboring sharp and natural', () => {
+    const { items, brackets, digits, memberIds } = tupletGeometry(
+      String.raw`<< { cis4 c4 d4 } \\ { \tuplet 2/3 { a'4 bis'4 } } >>`
+    );
+    const neighbors = items.filter((i): i is GlyphBox =>
+      i.kind === 'glyph' && i.role === 'accidental' && !memberIds.includes(i.sourceId!)
+    );
+    expect(neighbors.map(i => i.glyphName)).toEqual(['accidentalSharp', 'accidentalNatural']);
+    expect(digits.map(i => i.glyphName)).toEqual(['tuplet2', 'tupletColon', 'tuplet3']);
+    const marks = [...brackets, ...digits];
+    expect(expectTupletClears(neighbors[0]!.bbox, marks, -1)).toContain('tupletBracket');
+    expect(expectTupletClears(neighbors[1]!.bbox, marks, -1)).toContain('tupletDigit');
+  });
+
+  it.each([
+    String.raw`\tuplet 2/3 { \grace { b''8 } g''32 f'4 }`,
+    String.raw`\tuplet 3/2 { c'4 \grace { e''8 } d'4 e'4 }`,
+  ])('clears the grace prefix in %s', source => {
+    const { items, brackets, digits } = tupletGeometry(source);
+    const flag = items.find((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'flag' && i.scale < 1);
+    expect(flag).toBeDefined();
+    const graceInk = items.filter(i => 'sourceId' in i && i.sourceId === flag!.sourceId);
+    expect(graceInk.map(i => i.role)).toEqual(expect.arrayContaining(['notehead', 'stem', 'flag']));
+    const marks = [...brackets, ...digits];
+    for (const item of graceInk) expectTupletClears(getItemBBox(item), marks, 1);
+    expect(expectTupletClears(flag!.bbox, marks, 1)).toContain('tupletBracket');
+  });
+
+  it('clears both the neighboring voice tie and the member tie', () => {
+    const { items, brackets, digits } = tupletGeometry(
+      String.raw`<< { d4~ d4 bes'''4 } \\ { \tuplet 3/2 { <cis'' d'' eis'' f''>4 a'4~ a'4 } } >>`
+    );
+    const ties = items.filter(i => i.kind === 'bezierPath' && i.role === 'tie').map(getItemBBox);
+    expect(ties).toHaveLength(2);
+    const marks = [...brackets, ...digits];
+    expect(expectTupletClears(ties[0]!, marks, -1)).toEqual(new Set(['tupletBracket', 'tupletDigit']));
+    expect(expectTupletClears(ties[1]!, marks, -1)).toContain('tupletBracket');
+  });
+
+  it.each([
+    String.raw`\tuplet 3/2 { r4 r4 r4 }`,
+    String.raw`\tuplet 2/3 { r4 r4 }`,
+  ])('keeps both hooks and the numeral outside the staff in %s', source => {
+    const { items, brackets, digits } = tupletGeometry(source);
+    const staffLines = items.filter(i => i.kind === 'line' && i.role === 'staffLine');
+    expect(staffLines).toHaveLength(5);
+    const staffTop = Math.max(...staffLines.map(i => getItemBBox(i).maxY));
+    const hooks = brackets.filter(i => i.x1 === i.x2);
+    expect(hooks).toHaveLength(2);
+    for (const hook of hooks) expect(Number(getItemBBox(hook).minY.toFixed(3))).toBeGreaterThanOrEqual(2.35);
+    for (const digit of digits) expect(digit.bbox.minY).toBeGreaterThan(staffTop);
+  });
+
+  it('clears stems, noteheads, and hook tips on unbeamed tuplets across contours and two-voice directions (0.001 sp)', () => {
+    const assertUnbeamedTupletsClean = (source: string, expectedTupletCount: number, expectedDir: 1 | -1) => {
+      const ir = analyze(parse(source));
+      expect(ir.diagnostics).toHaveLength(0);
+      const tree = layoutScore(ir, { metrics: BRAVURA_METRICS });
+
+      const digits = tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'tupletDigit'
+      );
+      const brackets = tree.items.filter(
+        (i): i is LineShape => i.kind === 'line' && i.role === 'tupletBracket'
+      );
+      const heads = tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'notehead'
+      );
+      const stems = tree.items.filter(
+        (i): i is LineShape => i.kind === 'line' && i.role === 'stem'
+      );
+      const ledgers = tree.items.filter(
+        (i): i is LineShape => i.kind === 'line' && i.role === 'ledgerLine'
+      );
+      const rests = tree.items.filter(
+        (i): i is GlyphBox => i.kind === 'glyph' && i.role === 'rest'
+      );
+
+      expect(digits).toHaveLength(expectedTupletCount);
+      expect(brackets).toHaveLength(expectedTupletCount * 4);
+
+      const obstacles = [
+        ...heads.map((h) => h.bbox),
+        ...rests.map((r) => r.bbox),
+        ...stems.map((s) => ({
+          minX: Math.min(s.x1, s.x2) - s.thickness / 2,
+          maxX: Math.max(s.x1, s.x2) + s.thickness / 2,
+          minY: Math.min(s.y1, s.y2) - s.thickness / 2,
+          maxY: Math.max(s.y1, s.y2) + s.thickness / 2,
+        })),
+        ...ledgers.map((l) => ({
+          minX: Math.min(l.x1, l.x2) - l.thickness / 2,
+          maxX: Math.max(l.x1, l.x2) + l.thickness / 2,
+          minY: Math.min(l.y1, l.y2) - l.thickness / 2,
+          maxY: Math.max(l.y1, l.y2) + l.thickness / 2,
+        })),
+      ];
+
+      for (let t = 0; t < expectedTupletCount; t++) {
+        const digit = digits[t]!;
+        const groupLines = brackets.slice(t * 4, (t + 1) * 4);
+        const leftHook = groupLines[0]!;
+        const rightHook = groupLines[3]!;
+        expect(Math.abs(leftHook.x1 - leftHook.x2)).toBeLessThan(0.001);
+        expect(Math.abs(rightHook.x1 - rightHook.x2)).toBeLessThan(0.001);
+
+        // 1. Numeral bbox clears every horizontally overlapping head/stem/ledger/rest (> 0.25 sp),
+        //    including near stems inside the numeral cutout window without floating absurdly far (< 4.5 sp).
+        const overlappingMid = obstacles.filter(
+          (o) => o.maxX >= digit.bbox.minX - 0.3 && o.minX <= digit.bbox.maxX + 0.3
+        );
+        expect(overlappingMid.length).toBeGreaterThan(0);
+        if (expectedDir === 1) {
+          const maxMemberY = Math.max(...overlappingMid.map((o) => o.maxY));
+          expect(Number((digit.bbox.minY - maxMemberY).toFixed(3))).toBeGreaterThan(0.25);
+          expect(Number((digit.bbox.minY - maxMemberY).toFixed(3))).toBeLessThan(4.5);
+        } else {
+          const minMemberY = Math.min(...overlappingMid.map((o) => o.minY));
+          expect(Number((minMemberY - digit.bbox.maxY).toFixed(3))).toBeGreaterThan(0.25);
+          expect(Number((minMemberY - digit.bbox.maxY).toFixed(3))).toBeLessThan(4.5);
+        }
+
+        // 2. Both left and right hook tips clear stems & heads at bracket ends (>= 0.35 sp)
+        for (const hook of [leftHook, rightHook]) {
+          const nearHook = obstacles.filter(
+            (o) =>
+              o.maxX >= hook.x1 - hook.thickness / 2 - 0.3 &&
+              o.minX <= hook.x1 + hook.thickness / 2 + 0.3
+          );
+          expect(nearHook.length).toBeGreaterThan(0);
+          if (expectedDir === 1) {
+            const hookTipY = Math.min(hook.y1, hook.y2) - hook.thickness / 2;
+            const relevant = nearHook.filter((o) => o.minY < Math.max(hook.y1, hook.y2));
+            const maxEndY = Math.max(...relevant.map((o) => o.maxY));
+            expect(Number((hookTipY - maxEndY).toFixed(3))).toBeGreaterThanOrEqual(0.35);
+          } else {
+            const hookTipY = Math.max(hook.y1, hook.y2) + hook.thickness / 2;
+            const relevant = nearHook.filter((o) => o.maxY > Math.min(hook.y1, hook.y2));
+            const minEndY = Math.min(...relevant.map((o) => o.minY));
+            expect(Number((minEndY - hookTipY).toFixed(3))).toBeGreaterThanOrEqual(0.35);
+          }
+        }
+      }
+    };
+
+    // Exact GPT repro: Labyrinth of Shadows m. 10 (ascending + descending two-voice triplets)
+    assertUnbeamedTupletsClean(
+      "\\clef treble \\key d \\minor \\time 4/4 << { \\tuplet 3/2 { <f'' a''>4\\ff <a'' c'''>4 <c''' f'''>4 } \\tuplet 3/2 { <bes'' e'''>4 <a'' d'''>4 <g'' cis'''>4 } | } \\\\ { c''8[ f'' e'' d''] cis''8[ d'' e'' g''] | } >>",
+      2,
+      1
+    );
+
+    // Downward two-voice quarter-note triplets (hooks on first stem left side)
+    assertUnbeamedTupletsClean(
+      "\\clef treble \\key d \\minor \\time 4/4 << { a''8[ g'' f'' e''] d''8[ e'' f'' a''] | } \\\\ { \\tuplet 3/2 { <f' a'>4 <d' g'>4 <c' e'>4 } \\tuplet 3/2 { <b d'>4 <c' e'>4 <d' g'>4 } | } >>",
+      2,
+      -1
+    );
+
+    // Arch-contour triplets (middle note spikes well above/below outer notes, testing numeral & hook clearance)
+    assertUnbeamedTupletsClean("\\clef treble \\time 4/4 \\tuplet 3/2 { c'4 c'''4 c'4 } r2", 1, 1);
+    assertUnbeamedTupletsClean("\\clef treble \\time 4/4 \\tuplet 3/2 { f''4 b'4 f''4 } r2", 1, -1);
+
+    // Mixed rest + chord/note unbeamed triplets (all-downward and upward mixed-stem)
+    assertUnbeamedTupletsClean("\\clef treble \\time 4/4 \\tuplet 3/2 { r4 <c'' e''>4 d''4 } \\tuplet 3/2 { c''4 r4 e''4 } |", 2, -1);
+    assertUnbeamedTupletsClean("\\clef treble \\time 4/4 \\tuplet 3/2 { r4 <f' a'>4 g'4 } \\tuplet 3/2 { e'4 r4 <c'' e''>4 } |", 2, 1);
+
+    // Standard beamed triplet preserves exactBeamMatch (no bracket emitted)
+    const beamed = layoutScore(analyze(parse("\\clef treble \\time 4/4 \\tuplet 3/2 { c''8 d'' e'' } r4 r2")), {
+      metrics: BRAVURA_METRICS,
+    });
+    expect(beamed.items.some((i) => i.kind === 'line' && i.role === 'tupletBracket')).toBe(false);
+    const beamPoly = beamed.items.find((i) => i.kind === 'polygon' && i.role === 'beam');
+    const beamedDigit = beamed.items.find((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'tupletDigit');
+    expect(beamPoly && beamedDigit).toBeTruthy();
   });
 });

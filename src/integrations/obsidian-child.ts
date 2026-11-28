@@ -12,6 +12,7 @@ export interface ObsidianChildLike {
 export type ObsidianRenderChildCtor = new (containerEl: HTMLElement) => ObsidianChildLike;
 
 export interface ObsidianMarkdownContextLike {
+  readonly sourcePath?: string;
   addChild?(child: ObsidianChildLike): void;
 }
 
