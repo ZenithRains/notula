@@ -364,6 +364,8 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     const lh = lhBars.join(' | ');
     const grand16 = `\\grandStaff {\n  \\staff { \\clef treble \\time 4/4 ${rh} |. }\n  \\staff { \\clef bass \\time 4/4 ${lh} |. }\n}`;
 
+    distIndex.compile("c'4 |.", { standalone: true });
+
     const t0 = performance.now();
     const pass1 = distIndex.compile(grand16, { maxWidth: 68, standalone: true });
     const pass2 = distIndex.compile(grand16, { maxWidth: 46, standalone: true });

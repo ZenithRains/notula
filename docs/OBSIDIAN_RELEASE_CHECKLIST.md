@@ -1,12 +1,12 @@
 # Obsidian Community Plugins release checklist
 
-Plugin ID `notula-scores` · First release target `0.6.1`
+Plugin ID `notula-scores`. Current release target is `0.6.1`. <!-- x-release-please-version -->
 
 ## Release repository
 
 - [ ] Prepare a public GitHub repository dedicated to the plugin. Keep `manifest.json`, `versions.json`, the plugin README, the MIT `LICENSE`, and third-party notices at the root. Include a reproducible build tied to the matching Notula source revision so reviewers can inspect the source and verify the build.
-- [ ] Copy the built `manifest.json` to the repository root. Commit it on the default branch. Check `id: "notula-scores"`, `version: "0.6.1"`, `minAppVersion: "1.4.0"`, and `isDesktopOnly: false` against the actual build and compatibility results.
-- [ ] Add `versions.json` with the compatibility mapping `{"0.6.1": "1.4.0"}`. Update the mapping if the minimum supported Obsidian version changes. [Versions reference](https://docs.obsidian.md/Reference/Versions)
+- [ ] Copy the built `manifest.json` to the repository root. Commit it on the default branch. Check `id: "notula-scores"`, the current release version, `minAppVersion: "1.4.0"`, and `isDesktopOnly: false` against the actual build and compatibility results.
+- [ ] Add a `versions.json` entry mapping the current release version to the minimum supported Obsidian version (`1.4.0`). Update the mapping if the minimum supported Obsidian version changes. [Versions reference](https://docs.obsidian.md/Reference/Versions)
 - [ ] Run `npm ci`, `npm run build:obsidian`, and `npm test` from the matching Notula checkout. Confirm the release repository can reproduce the artifacts in `dist-obsidian/`.
 - [ ] Define a `"build"` script in the dedicated repository's `package.json` that produces the release's CommonJS `main.js`. The Obsidian directory scanner runs the first available script in this order: `build`, `build:plugin`, `compile`. In the Notula monorepo, `npm run build:obsidian` builds the plugin and `npm run build` builds the Playground. [Obsidian scanner FAQ](https://docs.obsidian.md/community-directory/faq#Which+build+script+is+used+when+scanning%3F)
 
@@ -33,6 +33,6 @@ Plugin ID `notula-scores` · First release target `0.6.1`
 
 ## Publish and submit
 
-- [ ] Create a GitHub Release with tag `0.6.1`. The tag must match `manifest.json` exactly, with no leading `v`. Attach the bare `main.js`, `manifest.json`, and `styles.css` files from `dist-obsidian/` individually.
+- [ ] Create a GitHub Release in the dedicated plugin repository. The tag must match `manifest.json` exactly, with no leading `v`. Attach the bare `main.js`, `manifest.json`, and `styles.css` files from `dist-obsidian/` individually.
 - [ ] Sign in to the Obsidian Community directory, link the GitHub account that owns the release repository, and submit its URL for `notula-scores`. Obsidian maintains the registry in `obsidianmd/obsidian-releases` and accepts new submissions through the Community directory. [Submission guide](https://docs.obsidian.md/Plugins/Releasing/Submit%20your%20plugin) · [Community registry](https://github.com/obsidianmd/obsidian-releases)
 - [ ] Address the review feedback and verify installation from Community plugins after approval.

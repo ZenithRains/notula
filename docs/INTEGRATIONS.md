@@ -1,10 +1,12 @@
 # Integrate Notula into a site or vault
 
-The examples use the `notula`, `notula/integrations`, and `notula/audio` package entry points. To install from a checkout before the npm release, run `npm ci`, `npm run build:lib`, and `npm pack` in the Notula repository. Then run `npm install /path/to/notula-0.5.0.tgz` in your site project.
+Once Notula is published to npm, install it with `npm install notula`. To install from a checkout, run `npm ci` and `npm pack` in the Notula repository. Copy the tarball to your app and run `npm install ./notula-<version>.tgz`, replacing `<version>` with the version in the generated filename.
+
+The package entry points are `notula` for rendering, `notula/integrations` for Markdown and DOM adapters, `notula/audio` for playback, and `notula/obsidian` for the Obsidian adapter.
 
 ## Static HTML and inline SVG
 
-Save this as `score-assets.ts` and run `node score-assets.ts` with Node.js 22.18 or later to produce two SVG files alongside the script. Paste their contents into an HTML template at build time or reference the files with `<img>`. `standalone: true` embeds the music glyphs as paths. Free-form text annotations can still use ordinary text fonts.
+Save this as `score-assets.ts` and run `node score-assets.ts` with Node.js 22.18 or later to produce two SVG files alongside the script. Paste their contents into an HTML template at build time or reference the files with `<img>`. The default, `standalone: true`, embeds music glyphs as SVG `<path>` elements. Pass `{ standalone: false }` to use Bravura font `<text>` elements and load Bravura in the host. Free-form text annotations can still use ordinary text fonts.
 
 ```ts score-assets.ts
 import { writeFileSync } from 'node:fs';
@@ -27,7 +29,7 @@ if (host) render(String.raw`\time 2/4 c'4 d' | e'2 |.`, host, { standalone: true
 
 ## VitePress and markdown-it
 
-In VitePress, add this to `.vitepress/config.ts`, or merge `markdown` into your existing config. In a plain markdown-it project, call `md.use(notulaMarkdownItPlugin, { standalone: true })` on your MarkdownIt instance.
+In VitePress, add this to `.vitepress/config.ts`, or merge `markdown` into your existing config. In a plain markdown-it project, call `md.use(notulaMarkdownItPlugin)` on your MarkdownIt instance.
 
 ```ts vitepress-config.ts
 import { notulaMarkdownItPlugin } from 'notula/integrations';
@@ -160,7 +162,9 @@ For server rendering into a HAST pipeline, `renderToHast` returns an SVG element
 
 ## Obsidian
 
-Add a fenced `notula` block to a note. Use `% notula: zoom=1.25 view=panorama speed=0.75 audio=on theme=inherit` as its first non-empty line to override the vault defaults. Use the `</>` toolbar toggle to inspect the source, and click again to return to the score. Choose default zoom, view, and playback speed in **Settings → Notula Music Scores**. Panorama keeps the music on one scrollable system and follows the active notes during playback. [Installation and plugin controls](../examples/obsidian-plugin/README.md)
+Add a fenced `notula` block to a note. Use `% notula: zoom=1.25 view=panorama speed=0.75 audio=on sound=builtin theme=inherit` as its first non-empty line to override the vault defaults. Choose `sound=builtin` for the offline synth or `sound=smplr` for the sampled grand piano. Use the `</>` toolbar toggle to switch between source and score. Panorama keeps the music on one scrollable system and follows the active notes during playback.
+
+Open **Export image** in the score toolbar for **Copy PNG**, **Save PNG (2×)**, and **Save SVG**. Set **Export theme**, default zoom, view, and playback options in **Settings → Notula Music Scores**. [Installation and plugin controls](../examples/obsidian-plugin/README.md)
 
 ## Optional sampled piano
 

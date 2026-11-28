@@ -618,6 +618,9 @@ describe('Stage 1 rendering boundaries', () => {
   });
 
   it('bounds pathological inputs longer than 10,000 characters', () => {
+    parse("c'4");
+    compileMicroSvgTree('C');
+
     for (const ch of ['x', '[', '(', '"', '\\', '%', '{', '\0', '\ud800', '\u202e']) {
       const input = ch.repeat(10_001);
       const start = performance.now();

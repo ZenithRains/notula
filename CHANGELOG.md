@@ -4,6 +4,16 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Added
+
+- Added the `./obsidian` package export for the Obsidian adapter and configured Release Please and monthly grouped development dependency updates.
+
+### Changed
+
+- Defaulted rendering to `standalone: true`. Pass `{ standalone: false }` to render music glyphs with the Bravura font.
+- Updated the Obsidian plugin for Community Plugins review requirements, including public APIs for attachment paths and playback network disclosures.
+- Synchronized the syntax, integration, and `llms.txt` guides with the package and added CI checks for doc drift. CI runs timing suites serially with the existing limits.
+
 ## [0.6.1] - 2026-11-28
 
 ### Added
