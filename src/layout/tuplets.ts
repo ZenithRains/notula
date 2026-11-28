@@ -1,5 +1,6 @@
 import type { BeamGroupIR, TupletIR } from '../ir/types.js';
 import type { SmuflGlyphName, SmuflMetrics } from '../metrics/bravura-metrics.js';
+import { graceItemBBox } from './grace.js';
 import {
   makeGlyphBox,
   type BBox,
@@ -20,6 +21,7 @@ export const TUPLET_CONSTANTS = {
 } as const;
 
 type TupletEntry = { col: ColumnLayout; x: number };
+type TupletObstacle = BBox & { readonly sourceId?: string };
 
 function spanX(entry: TupletEntry): [number, number] {
   let minX = Infinity;
@@ -72,6 +74,7 @@ function collectMemberBoxes(
     addLine(entry.x + s.x1, s.y1, entry.x + s.x2, s.y2, s.thickness / 2);
   }
   if (entry.col.unBeamedFlag) boxes.push(shiftBox(entry.col.unBeamedFlag.bbox));
+  for (const item of entry.col.graceItems) boxes.push(shiftBox(graceItemBBox(item)));
 
   const stemX = entry.col.stemCenterXRel !== null ? entry.x + entry.col.stemCenterXRel : null;
   if (stemX !== null) {
@@ -157,7 +160,7 @@ export function layoutTuplets(
   beams: readonly PolygonShape[],
   beamedStems: readonly LineShape[],
   metrics: SmuflMetrics,
-  extraObstacles: readonly BBox[] = []
+  staffObstacles: readonly TupletObstacle[] = []
 ): TupletLayoutResult {
   const glyphs: GlyphBox[] = [];
   const lines: LineShape[] = [];
@@ -206,6 +209,11 @@ export function layoutTuplets(
       x1 = c + minSpan / 2;
     }
     const xSpan = x1 - x0;
+    const hookHalfW = bracketThickness / 2 + 0.35;
+    const extraObstacles = staffObstacles.filter((box) =>
+      box.maxX >= x0 - hookHalfW && box.minX <= x1 + hookHalfW &&
+      (box.sourceId === undefined || !tup.eventIds.includes(box.sourceId))
+    );
 
     // Collect vertical extremes for all events in this tuplet using real stem/glyph coordinates
     const colInfos = entries.map((entry) => collectMemberBoxes(entry, dir, beams, beamedStems));
@@ -243,7 +251,10 @@ export function layoutTuplets(
 
     const yAtProbe = (x: number): number => lineY0 + slope * (x - x0);
     if (!exactBeamMatch) {
-      const hookHalfW = bracketThickness / 2 + 0.35;
+      if (entries.some(({ col }) => col.restGlyph)) {
+        const staffClearance = 2.35 + Math.max(numHalfH, TUPLET_CONSTANTS.hookLength + bracketThickness / 2);
+        lineY0 = dir * Math.max(dir * lineY0, staffClearance - Math.min(0, dir * slope * xSpan));
+      }
       const clearHooks = (boxesToClear: readonly BBox[], gap: number): void => {
         for (const hookX of [x0, x1]) {
           for (const box of boxesToClear) {

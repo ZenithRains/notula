@@ -1,8 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import { rational } from '../src/core/rational.js';
 import { analyze, BRAVURA_METRICS, layoutScore, parse } from '../src/index.js';
+import { getItemBBox } from '../src/layout/annotations.js';
 import { computeSMin, resolveScoreDMin } from '../src/layout/spacing.js';
-import type { GlyphBox, LineShape } from '../src/layout/types.js';
+import type { BBox, GlyphBox, LineShape } from '../src/layout/types.js';
+
+function tupletGeometry(source: string) {
+  const ir = analyze(parse(source));
+  expect(ir.diagnostics).toHaveLength(0);
+  expect(ir.tuplets).toHaveLength(1);
+  const { items } = layoutScore(ir, { metrics: BRAVURA_METRICS });
+  const brackets = items.filter((i): i is LineShape => i.kind === 'line' && i.role === 'tupletBracket');
+  const digits = items.filter((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'tupletDigit');
+  expect(brackets).toHaveLength(4);
+  expect(digits.length).toBeGreaterThan(0);
+  return { items, brackets, digits, memberIds: ir.tuplets[0]!.eventIds };
+}
+
+function expectTupletClears(obstacle: BBox, marks: readonly (GlyphBox | LineShape)[], dir: 1 | -1) {
+  const roles = new Set<string>();
+  for (const mark of marks) {
+    const box = getItemBBox(mark);
+    const halfWidth = mark.kind === 'line' ? mark.thickness / 2 : 0;
+    if (box.maxX + halfWidth < obstacle.minX || box.minX - halfWidth > obstacle.maxX) continue;
+    const gap = dir === 1 ? box.minY - obstacle.maxY : obstacle.minY - box.maxY;
+    expect(Number(gap.toFixed(3))).toBeGreaterThanOrEqual(0.25);
+    roles.add(mark.role);
+  }
+  return roles;
+}
 
 describe('Tuplets, Cadenza, Grace Notes, Repeat Barlines, Relative, and !/? (spec/08)', () => {
   it('computes exact tuplet Rational sums and omits bracket iff exact beam match (TUP-01, TUP-02)', () => {
@@ -180,6 +206,59 @@ describe('Tuplets, Cadenza, Grace Notes, Repeat Barlines, Relative, and !/? (spe
         }
       }
     }
+  });
+
+  it('places the downward bracket and ratio below the neighboring sharp and natural', () => {
+    const { items, brackets, digits, memberIds } = tupletGeometry(
+      String.raw`<< { cis4 c4 d4 } \\ { \tuplet 2/3 { a'4 bis'4 } } >>`
+    );
+    const neighbors = items.filter((i): i is GlyphBox =>
+      i.kind === 'glyph' && i.role === 'accidental' && !memberIds.includes(i.sourceId!)
+    );
+    expect(neighbors.map(i => i.glyphName)).toEqual(['accidentalSharp', 'accidentalNatural']);
+    expect(digits.map(i => i.glyphName)).toEqual(['tuplet2', 'tupletColon', 'tuplet3']);
+    const marks = [...brackets, ...digits];
+    expect(expectTupletClears(neighbors[0]!.bbox, marks, -1)).toContain('tupletBracket');
+    expect(expectTupletClears(neighbors[1]!.bbox, marks, -1)).toContain('tupletDigit');
+  });
+
+  it.each([
+    String.raw`\tuplet 2/3 { \grace { b''8 } g''32 f'4 }`,
+    String.raw`\tuplet 3/2 { c'4 \grace { e''8 } d'4 e'4 }`,
+  ])('clears the grace prefix in %s', source => {
+    const { items, brackets, digits } = tupletGeometry(source);
+    const flag = items.find((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'flag' && i.scale < 1);
+    expect(flag).toBeDefined();
+    const graceInk = items.filter(i => 'sourceId' in i && i.sourceId === flag!.sourceId);
+    expect(graceInk.map(i => i.role)).toEqual(expect.arrayContaining(['notehead', 'stem', 'flag']));
+    const marks = [...brackets, ...digits];
+    for (const item of graceInk) expectTupletClears(getItemBBox(item), marks, 1);
+    expect(expectTupletClears(flag!.bbox, marks, 1)).toContain('tupletBracket');
+  });
+
+  it('clears both the neighboring voice tie and the member tie', () => {
+    const { items, brackets, digits } = tupletGeometry(
+      String.raw`<< { d4~ d4 bes'''4 } \\ { \tuplet 3/2 { <cis'' d'' eis'' f''>4 a'4~ a'4 } } >>`
+    );
+    const ties = items.filter(i => i.kind === 'bezierPath' && i.role === 'tie').map(getItemBBox);
+    expect(ties).toHaveLength(2);
+    const marks = [...brackets, ...digits];
+    expect(expectTupletClears(ties[0]!, marks, -1)).toEqual(new Set(['tupletBracket', 'tupletDigit']));
+    expect(expectTupletClears(ties[1]!, marks, -1)).toContain('tupletBracket');
+  });
+
+  it.each([
+    String.raw`\tuplet 3/2 { r4 r4 r4 }`,
+    String.raw`\tuplet 2/3 { r4 r4 }`,
+  ])('keeps both hooks and the numeral outside the staff in %s', source => {
+    const { items, brackets, digits } = tupletGeometry(source);
+    const staffLines = items.filter(i => i.kind === 'line' && i.role === 'staffLine');
+    expect(staffLines).toHaveLength(5);
+    const staffTop = Math.max(...staffLines.map(i => getItemBBox(i).maxY));
+    const hooks = brackets.filter(i => i.x1 === i.x2);
+    expect(hooks).toHaveLength(2);
+    for (const hook of hooks) expect(Number(getItemBBox(hook).minY.toFixed(3))).toBeGreaterThanOrEqual(2.35);
+    for (const digit of digits) expect(digit.bbox.minY).toBeGreaterThan(staffTop);
   });
 
   it('clears stems, noteheads, and hook tips on unbeamed tuplets across contours and two-voice directions (0.001 sp)', () => {

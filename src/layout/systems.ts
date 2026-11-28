@@ -2691,11 +2691,17 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
       ];
       const stageA = layoutInnerArticulations(staffCols, [...preInnerItems, ...crossBeamObstacles], options.palette, metrics);
 
-      // Tuplets (clearing Stage A inner articulations)
+      // Tuplets clear neighboring staff ink and inner articulations.
       const sysTuplets = staffIr.tuplets.filter((t) =>
         t.eventIds.some((id) => linkColumns.has(id)) &&
         (final || !t.eventIds.some((id) => systemColumns.has(id) && !columnsById.has(id)))
       );
+      const tupletObstacles = sysTuplets.length ? [
+        ...stageA.boxes.map((b) => b.bbox),
+        ...preInnerItems.flatMap((item) => item.kind === 'bezierPath'
+          ? collectObstacleBoxes([item])
+          : [{ ...getItemBBox(item), sourceId: 'sourceId' in item ? item.sourceId : undefined }]),
+      ] : [];
       const tupletRes = layoutTuplets(
         sysTuplets,
         routed ? [...beamGroupsByStaff.flat(), ...crossGroups.map(({ group }) => group)] : sysBeamGroups,
@@ -2703,7 +2709,7 @@ export function layoutScoreMultiSystem(ir: ScoreIR, options: LayoutOptions = {})
         beamPolygons,
         linkStems,
         metrics,
-        stageA.boxes.map((b) => b.bbox)
+        tupletObstacles
       );
 
       // Slurs: intra-system + SYS-04 split halves (non-exempt inner articulation clearance)

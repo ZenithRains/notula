@@ -128,30 +128,64 @@ describe('standalone exports', () => {
     expect(forPng.firstElementChild?.localName).toBe('rect');
     expect(forPng.firstElementChild?.getAttribute('fill')).toBe('#ffffff');
   });
+
+  it.each(['print-light', 'transparent'] as const)('neutralizes inherited host ink in %s', theme => {
+    const { stage, svg, glyph } = scoreFixture();
+    svg.setAttribute('color', '#f3f4f6');
+    const group = document.createElementNS(svgNs, 'g');
+    group.setAttribute('color', '#fff');
+    group.appendChild(glyph);
+    svg.appendChild(group);
+    const nested = document.createElementNS(svgNs, 'svg');
+    nested.setAttribute('color', 'var(--paper)');
+    const accent = document.createElementNS(svgNs, 'path');
+    accent.setAttribute('color', '#2563eb');
+    accent.setAttribute('fill', 'currentColor');
+    nested.appendChild(accent);
+    group.appendChild(nested);
+
+    const copy = readSvg(prepareExportSvg(stage, theme, 'svg')!.svg);
+    expect(copy.getAttribute('color')).toBe('#111827');
+    expect(copy.querySelector('g')?.getAttribute('color')).toBe('#111827');
+    expect(copy.querySelector('g > path')?.getAttribute('fill')).toBe('#111827');
+    expect(copy.querySelector('g > svg')?.getAttribute('color')).toBe('#111827');
+    expect(copy.querySelector('g > svg > path')?.getAttribute('fill')).toBe('#2563eb');
+    expect(copy.querySelector('line')?.getAttribute('stroke')).toBe('#dc2626');
+  });
 });
 
-function mockRaster(blob: Blob | null, imageError = false) {
+function mockRaster(blob: Blob | null, imageError = false, pending?: 'decode' | 'encode') {
   const createUrl = vi.spyOn(view.URL, 'createObjectURL').mockReturnValue('blob:notula');
   const revoke = vi.spyOn(view.URL, 'revokeObjectURL').mockImplementation(() => {});
   class FakeImage {
-    onload?: () => void;
-    onerror?: () => void;
-    set src(_src: string) {
-      queueMicrotask(() => (imageError ? this.onerror : this.onload)?.());
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    private source = '';
+    get src() { return this.source; }
+    set src(src: string) {
+      this.source = src;
+      if (src && pending !== 'decode') queueMicrotask(() => (imageError ? this.onerror : this.onload)?.());
     }
   }
-  const image = vi.spyOn(view, 'Image').mockImplementation(() => new FakeImage() as unknown as HTMLImageElement);
+  const images: FakeImage[] = [];
+  const image = vi.spyOn(view, 'Image').mockImplementation(() => {
+    const instance = new FakeImage();
+    images.push(instance);
+    return instance as unknown as HTMLImageElement;
+  });
   const draw = vi.fn();
   const context = vi.spyOn(view.HTMLCanvasElement.prototype, 'getContext')
     .mockReturnValue({ drawImage: draw } as unknown as CanvasRenderingContext2D);
+  const callbacks: BlobCallback[] = [];
   const encode = vi.spyOn(view.HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (
     this: HTMLCanvasElement, callback, type,
   ) {
     dimensions.push([this.width, this.height, type]);
-    callback(blob);
+    callbacks.push(callback);
+    if (pending !== 'encode') callback(blob);
   });
   const dimensions: Array<[number, number, string | undefined]> = [];
-  return { createUrl, revoke, image, draw, context, encode, dimensions };
+  return { createUrl, revoke, image, images, draw, context, encode, dimensions, callbacks };
 }
 
 const samplePng = () => new Blob(['png'], { type: 'image/png' });
@@ -315,21 +349,104 @@ describe('clipboard and attachment delivery', () => {
     expect(app.fileManager.getAvailablePathForAttachment).toHaveBeenLastCalledWith('notula-12345.svg', '');
     expect(notice).toHaveBeenLastCalledWith('Saved Attachments/notula-12345.svg');
   });
+
+  it('saves and deduplicates both formats in an Obsidian 1.4.0 mobile vault', async () => {
+    const files = new Set([
+      'Notes', 'Notes/Exports', 'Notes/Exports/notula-score.png', 'Notes/Exports/notula-score-1.png',
+      'Notes/Exports/notula-score.svg',
+    ]);
+    const vault = {
+      config: { attachmentFolderPath: './Exports' },
+      getAbstractFileByPath: vi.fn((path: string) => files.has(path)),
+      createBinary: vi.fn(async (_path: string, _data: ArrayBuffer) => {}),
+      create: vi.fn(async (_path: string, _data: string) => {}),
+    };
+    const app = { fileManager: {}, vault };
+    const notice = vi.fn();
+    const click = vi.spyOn(view.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    await saveExportFile(document, samplePng(), 'Notes/Score.md', true, app, notice);
+    await saveExportFile(document, '<svg/>', 'Notes/Score.md', true, app, notice);
+
+    expect(click).not.toHaveBeenCalled();
+    expect(vault.createBinary).toHaveBeenCalledExactlyOnceWith('Notes/Exports/notula-score-2.png', expect.any(ArrayBuffer));
+    expect(vault.create).toHaveBeenCalledExactlyOnceWith('Notes/Exports/notula-score-1.svg', '<svg/>');
+    expect(notice.mock.calls).toEqual([
+      ['Saved Notes/Exports/notula-score-2.png'], ['Saved Notes/Exports/notula-score-1.svg'],
+    ]);
+  });
+
+  it.each([
+    ['./../Private', 'Notes/Score.md', 'Notes/notula-score.svg'],
+    ['./../Private', '../Notes/Score.md', 'notula-score.svg'],
+    ['/', 'Notes/Score.md', 'notula-score.svg'],
+    ['./', 'Notes/Score.md', 'Notes/notula-score.svg'],
+  ])('selects a safe fallback path when the folder setting is %s and the note is %s', async (folder, source, path) => {
+    const create = vi.fn(async () => {});
+    await saveExportFile(document, '<svg/>', source, true, { vault: {
+      config: { attachmentFolderPath: folder }, create,
+    } }, vi.fn());
+    expect(create).toHaveBeenCalledExactlyOnceWith(path, '<svg/>');
+  });
+
+  it('creates missing note-relative attachment folders', async () => {
+    const folder = 'Notes/Exports/Scores';
+    const entries = new Set(['Notes']);
+    const createFolder = vi.fn(async (path: string) => { entries.add(path); });
+    const create = vi.fn(async () => {});
+    const vault = {
+      config: { attachmentFolderPath: './Exports/Scores' },
+      getAbstractFileByPath: (path: string) => entries.has(path),
+      createFolder, create,
+    };
+
+    await saveExportFile(document, '<svg/>', 'Notes/Score.md', true, { vault }, vi.fn());
+    expect(createFolder.mock.calls).toEqual([['Notes/Exports'], [folder]]);
+    expect(create).toHaveBeenCalledExactlyOnceWith(folder + '/notula-score.svg', '<svg/>');
+  });
+
+  it('uses a timestamp after 100 occupied names', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(12345);
+    const entries = new Set(Array.from({ length: 100 }, (_, n) =>
+      'notula-score' + (n ? '-' + n : '') + '.svg'));
+    const create = vi.fn(async () => {});
+    const vault = { getAbstractFileByPath: (path: string) => entries.has(path), create };
+    await saveExportFile(document, '<svg/>', 'Score.md', true, { vault }, vi.fn());
+    expect(create).toHaveBeenCalledExactlyOnceWith('notula-score-12345.svg', '<svg/>');
+  });
+
+  it('deduplicates concurrent legacy saves while the vault writes are pending', async () => {
+    const create = vi.fn(async (_path: string, _data: string) => {});
+    let finish!: () => void;
+    create.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const app = { vault: { create, getAbstractFileByPath: () => null } };
+    const save = () => saveExportFile(document, '<svg/>', 'Notes/Score.md', true, app, vi.fn());
+    const first = save();
+    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+    await save();
+    finish();
+    await first;
+    expect(create.mock.calls).toEqual([
+      ['Notes/notula-score.svg', '<svg/>'], ['Notes/notula-score-1.svg', '<svg/>'],
+    ]);
+  });
 });
 
 describe('Obsidian integration', () => {
-  function launch(data: unknown, notice = vi.fn(), Menu?: Parameters<typeof mountExportControl>[1]['Menu']) {
+  function launch(data: unknown, notice = vi.fn(), Menu?: Parameters<typeof mountExportControl>[1]['Menu'], isMobile = true) {
     const create = vi.fn(async (_path: string, _data: string) => {});
+    const createBinary = vi.fn(async (_path: string, _data: ArrayBuffer) => {});
+    const getAvailablePathForAttachment = vi.fn(async (filename: string) => 'Images/' + filename);
     class ExportPlugin extends MockObsidianPlugin {
       override app = {
-        fileManager: { getAvailablePathForAttachment: async (filename: string) => 'Images/' + filename },
-        vault: { create },
+        fileManager: { getAvailablePathForAttachment },
+        vault: { create, createBinary },
       };
     }
     const Plugin = createNotulaObsidianPluginClass(ExportPlugin, {
       ...mockObsidianModule,
       onRenderSettings: renderExportSettings,
-      onMountBlock: ctx => mountExportControl(ctx, { notice, isMobile: true, Menu }),
+      onMountBlock: ctx => mountExportControl(ctx, { notice, isMobile, Menu }),
     });
     const plugin = new Plugin();
     plugin.data = data;
@@ -343,8 +460,107 @@ describe('Obsidian integration', () => {
       });
       return el;
     };
-    return { plugin, ready, children, mount, create, notice };
+    return { plugin, ready, children, mount, create, createBinary, getAvailablePathForAttachment, notice };
   }
+
+  function chooseExport(el: HTMLElement, label: string): void {
+    el.querySelector<HTMLButtonElement>('.notula-obsidian-export-btn')!.click();
+    Array.from(el.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find(item => item.textContent === label)!.click();
+  }
+
+  it('replaces a pending PNG decode with the latest save and delivers only that image', async () => {
+    const png = samplePng();
+    const { images, createUrl, revoke, encode } = mockRaster(png, false, 'decode');
+    createUrl.mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second');
+    const click = vi.spyOn(view.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const { plugin, ready, mount, getAvailablePathForAttachment, createBinary, notice } = launch(undefined);
+    await ready;
+    const el = mount();
+
+    chooseExport(el, 'Save PNG (2×)');
+    const firstLoad = images[0]!.onload!;
+    expect(images[0]!.src).toBe('blob:first');
+    chooseExport(el, 'Save PNG (2×)');
+    expect(images[0]).toMatchObject({ src: '', onload: null, onerror: null });
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:first');
+    expect(getAvailablePathForAttachment).not.toHaveBeenCalled();
+    expect(notice).not.toHaveBeenCalled();
+    firstLoad();
+    expect(encode).not.toHaveBeenCalled();
+
+    images[1]!.onload!();
+    await vi.waitFor(() => expect(notice).toHaveBeenCalledExactlyOnceWith('Saved Images/notula-export-test.png'));
+    expect(encode).toHaveBeenCalledOnce();
+    expect(getAvailablePathForAttachment).toHaveBeenCalledOnce();
+    expect(createBinary).toHaveBeenCalledExactlyOnceWith('Images/notula-export-test.png', expect.any(ArrayBuffer));
+    expect(click).not.toHaveBeenCalled();
+    expect(revoke.mock.calls).toEqual([['blob:first'], ['blob:second']]);
+    plugin.onunload();
+  });
+
+  it.each([
+    { phase: 'decode', action: 'Save PNG (2×)', isMobile: true, unloadPlugin: true },
+    { phase: 'encode', action: 'Save PNG (2×)', isMobile: false, unloadPlugin: false },
+    { phase: 'encode', action: 'Copy PNG', isMobile: false, unloadPlugin: true },
+  ] as const)('cancels $action at $phase on unload and immediately releases its resources', async (
+    { phase, action, isMobile, unloadPlugin },
+  ) => {
+    const png = samplePng();
+    const { images, revoke, context, encode, callbacks } = mockRaster(png, false, phase);
+    const click = vi.spyOn(view.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const clipboard = vi.spyOn(view.navigator.clipboard, 'write').mockResolvedValue();
+    const { plugin, ready, children, mount, getAvailablePathForAttachment, create, createBinary, notice } =
+      launch(undefined, vi.fn(), undefined, isMobile);
+    await ready;
+    const el = mount();
+    const bounds = new DOMRect(0, 0, isMobile ? 3000 : 8000, 100);
+    vi.spyOn(el.querySelector('.notula-obsidian-stage svg')!, 'getBoundingClientRect').mockReturnValue(bounds);
+
+    chooseExport(el, action);
+    const lateLoad = images[0]!.onload!;
+    if (phase === 'encode') await vi.waitFor(() => expect(encode).toHaveBeenCalledOnce());
+    else expect(context).not.toHaveBeenCalled();
+    expect(notice).not.toHaveBeenCalled();
+
+    if (unloadPlugin) plugin.onunload();
+    else children[0]!.unload();
+    expect(images[0]).toMatchObject({ src: '', onload: null, onerror: null });
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:notula');
+    if (phase === 'encode') expect(encode.mock.contexts[0]).toMatchObject({ width: 0, height: 0 });
+    else expect(context).not.toHaveBeenCalled();
+
+    if (phase === 'decode') lateLoad();
+    else callbacks[0]!(png);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(encode).toHaveBeenCalledTimes(phase === 'encode' ? 1 : 0);
+    expect(getAvailablePathForAttachment).not.toHaveBeenCalled();
+    expect(createBinary).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+    expect(clipboard).not.toHaveBeenCalled();
+    expect(notice).not.toHaveBeenCalled();
+    if (!unloadPlugin) plugin.onunload();
+  });
+
+  it('discards a downsampling notice when unloaded during attachment path lookup', async () => {
+    mockRaster(samplePng());
+    const { plugin, ready, mount, getAvailablePathForAttachment, createBinary, notice } = launch(undefined);
+    let finish!: (path: string) => void;
+    getAvailablePathForAttachment.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await ready;
+    const el = mount();
+    vi.spyOn(el.querySelector('.notula-obsidian-stage svg')!, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 3000, 100));
+    chooseExport(el, 'Save PNG (2×)');
+    await vi.waitFor(() => expect(getAvailablePathForAttachment).toHaveBeenCalledOnce());
+    expect(notice).not.toHaveBeenCalled();
+    plugin.onunload();
+    finish('Images/notula-export-test.png');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(createBinary).not.toHaveBeenCalled();
+    expect(notice).not.toHaveBeenCalled();
+  });
 
   it('keeps extension settings and core settings across queued writes and reloads', async () => {
     const data = JSON.parse('{"exportTheme":"current-theme","defaultSound":"smplr","future":7,"__proto__":1,"constructor":2,"prototype":3}');
