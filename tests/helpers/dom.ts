@@ -115,6 +115,30 @@ export function mockDocument() {
   };
 }
 
+export function mockResizeObserver() {
+  const instances: Observer[] = [];
+  class Observer {
+    readonly observed = new Set<MockElement>();
+    readonly unobserved: MockElement[] = [];
+
+    constructor(private readonly callback: (entries: { target: MockElement; contentRect: { width: number } }[]) => void) {
+      instances.push(this);
+    }
+
+    observe(target: MockElement): void { this.observed.add(target); }
+
+    unobserve(target: MockElement): void {
+      this.observed.delete(target);
+      this.unobserved.push(target);
+    }
+
+    notify(targets: Iterable<MockElement>, reportedWidth?: number): void {
+      this.callback(Array.from(targets, target => ({ target, contentRect: { width: reportedWidth ?? target.clientWidth } })));
+    }
+  }
+  return { Observer, instances };
+}
+
 export function readSvgTree(el: MockElement): SvgElementNode {
   return {
     tagName: el.tagName,

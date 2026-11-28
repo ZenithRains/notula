@@ -1,5 +1,5 @@
-import { MockElement, mockDocument, readSvgTree, SVG_NS } from './helpers/dom.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MockElement, mockDocument, mockResizeObserver, readSvgTree, SVG_NS } from './helpers/dom.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   compile,
   compileMicro,
@@ -9,21 +9,20 @@ import {
   emitSvgHast,
   emitSvgTree,
   notulaMarkdownItPlugin,
-  renderNotulaInElement,
   renderToSvgTree,
   type HastNode,
   type LayoutTree,
   type MarkdownItLike,
 } from '../src/index.js';
 import {
-  createNotulaObsidianPluginClass,
+  type createNotulaObsidianPluginClass,
   DEFAULT_OBSIDIAN_SETTINGS,
   parseNotulaBlockHeader,
   type ObsidianChildLike,
   type ObsidianMarkdownContextLike,
   type ObsidianPluginLike,
 } from '../src/integrations/obsidian.js';
-import { NotulaPlayer, type AudioVoiceBackend } from '../src/audio/player.js';
+import type { NotulaPlayer, AudioVoiceBackend } from '../src/audio/player.js';
 import { buildPlaybackTimeline } from '../src/audio/timeline.js';
 import { loadSampledPiano as loadGrandPiano } from '../examples/shared/smplr-piano.js';
 import {
@@ -373,7 +372,10 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     expect(microNodes.some((n) => n.tagName === 'path' && n.properties?.dataGlyph === 'metNoteQuarterUp')).toBe(true);
   });
 
-  it('uses a single quantized per-block ResizeObserver in renderNotulaInElement and cleans up on destroy()', () => {
+  it('quantizes Markdown resize updates and unobserves all hosts on destroy', async () => {
+    vi.resetModules();
+    const { renderNotulaInElement } = await import('../src/integrations/markdown.js');
+    vi.useFakeTimers();
     const makeEl = (tag: string, className = '', text = '', width = 0) =>
       new MockElement(tag, className, text, width);
     const append = (parent: MockElement, child: MockElement) => parent.appendChild(child);
@@ -403,27 +405,9 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     const origDocument = (globalThis as { document?: unknown }).document;
     const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
 
-    const observers: Array<{
-      cb: (entries: Array<{ target: Element; contentRect: { width: number } }>) => void;
-      observed: Set<Element>;
-      disconnected: boolean;
-    }> = [];
-
+    const { Observer, instances: observers } = mockResizeObserver();
     (globalThis as { document: unknown }).document = mockDocument();
-    (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
-      private rec: (typeof observers)[number];
-      constructor(cb: (entries: Array<{ target: Element; contentRect: { width: number } }>) => void) {
-        this.rec = { cb, observed: new Set(), disconnected: false };
-        observers.push(this.rec);
-      }
-      observe(el: Element) {
-        this.rec.observed.add(el);
-      }
-      disconnect() {
-        this.rec.disconnected = true;
-        this.rec.observed.clear();
-      }
-    };
+    (globalThis as { ResizeObserver: unknown }).ResizeObserver = Observer;
 
     try {
       // Fixed maxWidthSp must NOT attach an observer even with autoResize: true
@@ -440,13 +424,13 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(observers.length).toBe(0);
       fixedHandle.destroy();
 
-      // Dynamic autoResize attaches ONE ResizeObserver tracking Map<Element, Set<BlockRecord>>
+      // Dynamic autoResize observes each distinct host.
       const handle = renderNotulaInElement(fakeRoot, { autoResize: true, defaultPxPerSp: 12 });
       expect(observers.length).toBe(1);
       const obs = observers[0]!;
       expect(obs.observed.size).toBe(2);
-      expect(obs.observed.has(hostA as unknown as Element)).toBe(true);
-      expect(obs.observed.has(hostB as unknown as Element)).toBe(true);
+      expect(obs.observed.has(hostA)).toBe(true);
+      expect(obs.observed.has(hostB)).toBe(true);
 
       const block1 = hostA.children[0]!;
       const block2 = hostA.children[1]!;
@@ -458,11 +442,15 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(hostB.children[1]!.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
 
       for (const width of [603, 0, 602]) {
-        obs.cb([{ target: hostA as unknown as Element, contentRect: { width } }]);
+        hostA.clientWidth = width;
+        obs.notify([hostA]);
+        vi.advanceTimersByTime(120);
         mounted().forEach((svg, index) => expect(svg).toBe(initial[index]));
       }
 
-      obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 360 } }]);
+      hostA.clientWidth = 360;
+      obs.notify([hostA]);
+      vi.advanceTimersByTime(120);
       const resized = mounted();
       expect(resized[0]).not.toBe(initial[0]);
       expect(resized[1]).not.toBe(initial[1]);
@@ -475,10 +463,13 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(resized[0]!.getAttribute('viewBox')).not.toBe(initial[0]!.getAttribute('viewBox'));
 
       handle.destroy();
-      expect(obs.disconnected).toBe(true);
-      obs.cb([{ target: hostA as unknown as Element, contentRect: { width: 720 } }]);
+      expect(obs.observed.size).toBe(0);
+      hostA.clientWidth = 720;
+      obs.notify([hostA]);
+      vi.advanceTimersByTime(120);
       expect(mounted()[0]).toBe(resized[0]);
     } finally {
+      vi.useRealTimers();
       (globalThis as { document?: unknown }).document = origDocument;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
     }
@@ -545,7 +536,10 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
   it.each([
     { mode: 'native MarkdownRenderChild', MarkdownRenderChild: MockMarkdownRenderChild },
     { mode: 'fallback Component', MarkdownRenderChild: undefined },
-  ])('renders and resizes vault-style Obsidian fixtures with a $mode', ({ MarkdownRenderChild }) => {
+  ])('renders and resizes vault-style Obsidian fixtures with a $mode', async ({ MarkdownRenderChild }) => {
+    vi.resetModules();
+    const { createNotulaObsidianPluginClass } = await import('../src/integrations/obsidian.js');
+    vi.useFakeTimers();
     const makeMockEl = (tag = 'div', className = '', text = '', width = 600): MockElement => {
       const el = new MockElement(tag, className, text, width);
       el.ownerDocument = mockDoc;
@@ -558,35 +552,20 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
     const origCancelRaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
 
-    const mockDoc = {
-      ...mockDocument(),
-      get defaultView() { return { ResizeObserver: MockResizeObserver }; },
-    };
-    const observers: Array<{
-      cb: (entries: Array<{ target: Element; contentRect: { width: number } }>) => void;
-      disconnected: boolean;
-      disconnectCount: number;
-    }> = [];
-
+    const { Observer, instances: observers } = mockResizeObserver();
+    const mockDoc = { ...mockDocument(), defaultView: { ResizeObserver: Observer } };
     (globalThis as { document: unknown }).document = {
       createElement() { throw new Error('Rendering must use ownerDocument'); },
     };
-    class MockResizeObserver {
-      private rec: (typeof observers)[number];
-      constructor(cb: (entries: Array<{ target: Element; contentRect: { width: number } }>) => void) {
-        this.rec = { cb, disconnected: false, disconnectCount: 0 };
-        observers.push(this.rec);
-      }
-      observe() {}
-      disconnect() {
-        this.rec.disconnected = true;
-        this.rec.disconnectCount += 1;
-      }
-    }
     (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
       constructor() { throw new Error('Rendering must use the observer from ownerDocument'); }
     };
 
+    const resize = (target: MockElement, width: number) => {
+      target.clientWidth = width;
+      observers[0]!.notify([target]);
+      vi.advanceTimersByTime(120);
+    };
     const makeParam = () => ({
       value: 0,
       setValueAtTime() {},
@@ -752,7 +731,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
 
       // ResizeObserver updates stage SVG while preserving toolbar & play button
       const svgBeforeResize = stage.children[0];
-      observers[0]!.cb([{ target: blockEl as unknown as Element, contentRect: { width: 360 } }]);
+      resize(stage, 360);
       expect(stage.children[0]).not.toBe(svgBeforeResize);
       expect(readSvgTree(stage.children[0]!)).toEqual(renderToSvgTree(score, {
         standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 27.5,
@@ -805,12 +784,12 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(registeredDisposals).toBe(1);
       expect(nested.unloadCount).toBe(1);
       expect(removed.unloadCount).toBe(1);
-      expect(observers[0]!.disconnected).toBe(true);
+      expect(observers[0]!.observed.has(stage)).toBe(false);
       expect(playBtn.textContent).toBe('▶');
       expect(rafCallbacks.size).toBe(0);
       expect(audioContexts[0]?.state).toBe('running');
       expect(closedAudioContexts).toBe(0);
-      observers[0]!.cb([{ target: blockEl as unknown as Element, contentRect: { width: 800 } }]);
+      resize(stage, 800);
       expect(stage.children[0]).toBe(untouchedSvg);
 
       const earlyEl = makeMockEl();
@@ -818,20 +797,18 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       blockProcessor("c'4", earlyEl as unknown as HTMLElement, {
         addChild(child) { earlyChild = child; },
       });
-      const earlyObserver = observers.at(-1)!;
+      const observer = observers[0]!;
+      const earlyStage = earlyEl.children[0]!.children[1]!;
       const earlyButton = earlyEl.children[0]!.children[0]!.children[0]!;
-      expect(earlyObserver.disconnectCount).toBe(0);
+      expect(observer.observed.has(earlyStage)).toBe(true);
       expect(earlyButton.listeners['click']).toHaveLength(1);
       earlyChild!.unload();
-      expect(earlyObserver.disconnectCount).toBe(1);
+      expect(observer.unobserved.filter(target => target === earlyStage)).toHaveLength(1);
       expect(earlyButton.listeners['click']).toHaveLength(0);
       earlyChild!.onunload();
       earlyChild!.unload();
-      expect(earlyObserver.disconnectCount).toBe(1);
+      expect(observer.unobserved.filter(target => target === earlyStage)).toHaveLength(1);
 
-      const resize = (observer: (typeof observers)[number], target: MockElement, width: number) => {
-        observer.cb([{ target: target as unknown as Element, contentRect: { width } }]);
-      };
       const activeChildren: ObsidianChildLike[] = [];
       const activePlayButtons: MockElement[] = [];
       for (const source of obsidianFences) {
@@ -842,10 +819,9 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
         const initialSvg = notes.children[0];
         expect(initialSvg).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
         expect(initialSvg?.querySelectorAll('path').length).toBeGreaterThan(0);
-        const observer = observers.at(-1)!;
-        resize(observer, el, 0);
+        resize(notes, 0);
         expect(notes.children[0]).toBe(initialSvg);
-        resize(observer, el, 360);
+        resize(notes, 360);
         expect(notes.children[0]).not.toBe(initialSvg);
         expect(readSvgTree(notes.children[0]!)).toEqual(renderToSvgTree(source, {
           standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 27.5,
@@ -893,9 +869,8 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
         .toEqual(['metNoteQuarterUp', 'metAugmentationDot']);
       expect(skipped.map((code) => code.parentElement)).toEqual(parents);
 
-      const postObserver = observers.at(-1)!;
       const beforeMount = processedBlocks.map((el) => el.children[0]);
-      resize(postObserver, readingView, 360);
+      resize(readingView, 360);
       for (const [index, block] of processedBlocks.entries()) {
         const resized = block.children[0]!;
         expect(resized).not.toBe(beforeMount[index]);
@@ -906,7 +881,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       }
       postProcess(readingView as unknown as HTMLElement, context);
       expect(activeChildren).toHaveLength(4);
-      expect(observers.at(-1)).toBe(postObserver);
+      expect(observers).toHaveLength(1);
 
       const plain = makeMockEl('p');
       plain.appendChild(makeMockEl('code', '', 'example'));
@@ -933,18 +908,19 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(plugin.registered).toEqual([]);
       expect(() => plugin.onunload()).toThrow(cleanupError);
       expect(plugin.superUnloaded).toBe(true);
-      expect(observers.every(({ disconnected }) => disconnected)).toBe(true);
+      expect(observer.observed.size).toBe(0);
       expect(disabledChildren).toBe(activeChildren.length);
       expect(playingOnDisable.textContent).toBe('▶');
       expect(rafCallbacks.size).toBe(0);
       expect(audioContexts[0]?.state).toBe('closed');
       expect(closedAudioContexts).toBe(1);
       expect(() => plugin.onunload()).not.toThrow();
-      expect(observers.every(({ disconnectCount }) => disconnectCount === 1)).toBe(true);
+      expect(new Set(observer.unobserved).size).toBe(observer.unobserved.length);
       const afterDisable = processedBlocks.map((el) => el.children[0]);
-      resize(postObserver, readingView, 800);
+      resize(readingView, 800);
       expect(processedBlocks.map((el) => el.children[0])).toEqual(afterDisable);
     } finally {
+      vi.useRealTimers();
       (globalThis as { document?: unknown }).document = origDocument;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
       (globalThis as { window?: unknown }).window = origWindow;
@@ -955,6 +931,14 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
 });
 
 describe('Obsidian 2.0', () => {
+  let createPlugin: typeof createNotulaObsidianPluginClass;
+  let Player: typeof NotulaPlayer;
+  beforeEach(async () => {
+    vi.resetModules();
+    ({ createNotulaObsidianPluginClass: createPlugin } = await import('../src/integrations/obsidian.js'));
+    ({ NotulaPlayer: Player } = await import('../src/audio/player.js'));
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -978,22 +962,12 @@ describe('Obsidian 2.0', () => {
     let nextFrame = 0;
     let frameTime = 0;
     const frames = new Map<number, FrameRequestCallback>();
-    const resize = new Map<MockElement, (width: number) => void>();
+    const { Observer, instances } = mockResizeObserver();
     const doc = {
       ...mockDocument(),
       createElement: (tag: string) => new StageElement(tag),
       defaultView: {
-        ResizeObserver: class {
-          private target?: MockElement;
-          constructor(private readonly callback: (entries: { contentRect: { width: number } }[]) => void) {}
-          observe(target: MockElement): void {
-            this.target = target;
-            resize.set(target, width => this.callback([{ contentRect: { width } }]));
-          }
-          disconnect(): void {
-            if (this.target) resize.delete(this.target);
-          }
-        },
+        ResizeObserver: Observer,
         matchMedia: () => ({ matches: reducedMotion }),
         performance: { now: () => frameTime },
         requestAnimationFrame(callback: FrameRequestCallback) {
@@ -1031,7 +1005,7 @@ describe('Obsidian 2.0', () => {
     }
 
     vi.stubGlobal('document', doc);
-    const Plugin = createNotulaObsidianPluginClass(MockObsidianPlugin, { ...mockObsidianModule, ...options });
+    const Plugin = createPlugin(MockObsidianPlugin, { ...mockObsidianModule, ...options });
     const plugin = new Plugin();
     const children: ObsidianChildLike[] = [];
     const mount = (score: string, width = 600, target = new StageElement('div')) => {
@@ -1062,7 +1036,11 @@ describe('Obsidian 2.0', () => {
       frames.clear();
       for (const callback of pending) callback(time);
     };
-    return { plugin, mount, children, resize, advanceFrame, reduceMotion: () => { reducedMotion = true; } };
+    const resize = (target: MockElement, width: number) => {
+      target.clientWidth = width;
+      instances[0]!.notify([target]);
+    };
+    return { plugin, mount, children, resize, instances, advanceFrame, reduceMotion: () => { reducedMotion = true; } };
   }
 
   function sampledVoice() {
@@ -1157,7 +1135,7 @@ describe('Obsidian 2.0', () => {
       vi.useFakeTimers();
       const { contexts, synth } = mockObsidianAudio();
       const { load, requests } = deferredSampler();
-      const { plugin, mount, children, resize } = mountPlugin({ loadSampledPiano: load });
+      const { plugin, mount, children, instances } = mountPlugin({ loadSampledPiano: load });
       await plugin.onload();
       const block = mount("% notula: sound=smplr\nc'4");
       block.play!.fire('click');
@@ -1194,7 +1172,7 @@ describe('Obsidian 2.0', () => {
       if (['child unload', 're-render', 'plugin unload'].includes(action)) {
         expect(block.sound?.listeners.click).toHaveLength(0);
         expect(block.codeButton.listeners.click).toHaveLength(0);
-        expect(resize.has(block.stage)).toBe(false);
+        expect(instances[0]?.observed.has(block.stage)).toBe(false);
       }
       expect(contexts[0]?.close).toHaveBeenCalledTimes(action === 'plugin unload' ? 1 : 0);
       const late = sampledVoice();
@@ -1393,12 +1371,13 @@ describe('Obsidian 2.0', () => {
   });
 
   it('toggles literal source and preserves the running score until a visible Wrap reflow is needed', async () => {
+    vi.useFakeTimers();
     const { plugin, mount, resize } = mountPlugin();
-    const play = vi.spyOn(NotulaPlayer.prototype, 'play').mockImplementation(ir => {
+    const play = vi.spyOn(Player.prototype, 'play').mockImplementation(ir => {
       if (typeof ir === 'string') throw new Error('Playback needs the compiled score.');
       return buildPlaybackTimeline(ir);
     });
-    const stop = vi.spyOn(NotulaPlayer.prototype, 'stop');
+    const stop = vi.spyOn(Player.prototype, 'stop');
     await plugin.onload();
     const raw = '% notula: view=wrap\nc\'4^"<script> onload=" d\'4 e\'4 f\'4 |\n';
     const { target, wrap, stage, source, play: playButton, codeButton } = mount(raw);
@@ -1427,7 +1406,8 @@ describe('Obsidian 2.0', () => {
     plugin.postProcessors[0]!(target as unknown as HTMLElement, {});
     expect(source.children[1]!.children[0]).toBe(code);
     onEvents([second!.eventId], second!.startSec);
-    resize.get(stage)!(0);
+    resize(stage, 0);
+    stage.clientWidth = 600;
     codeButton.fire('click');
     expect(wrap.classList.contains('is-source-view')).toBe(false);
     expect(stage.hidden).toBe(false);
@@ -1438,8 +1418,8 @@ describe('Obsidian 2.0', () => {
       .toContain(second!.eventId);
 
     codeButton.fire('click');
-    stage.clientWidth = 285;
-    resize.get(stage)!(285);
+    resize(stage, 285);
+    vi.advanceTimersByTime(120);
     expect(stage.children[0]).toBe(svg);
     codeButton.fire('click');
     expect(stage.children[0]).not.toBe(svg);
@@ -1611,12 +1591,12 @@ describe('Obsidian 2.0', () => {
 
   it('follows the newest active note, pauses on a captured drag, and switches blocks on one player', async () => {
     const { plugin, mount, children, advanceFrame, reduceMotion } = mountPlugin();
-    const play = vi.spyOn(NotulaPlayer.prototype, 'play').mockImplementation(ir => {
+    const play = vi.spyOn(Player.prototype, 'play').mockImplementation(ir => {
       if (typeof ir === 'string') throw new Error('Playback needs the compiled score.');
       return buildPlaybackTimeline(ir);
     });
-    const stop = vi.spyOn(NotulaPlayer.prototype, 'stop');
-    const dispose = vi.spyOn(NotulaPlayer.prototype, 'dispose');
+    const stop = vi.spyOn(Player.prototype, 'stop');
+    const dispose = vi.spyOn(Player.prototype, 'dispose');
     await plugin.onload();
     const a = mount("% notula: view=panorama speed=1.25\nc'4 d'4 e'4 f'4 |.");
     const b = mount("a'4");
@@ -1679,7 +1659,7 @@ describe('Obsidian 2.0', () => {
 
   it('pauses Panorama follow on native scrollbar movement during an automatic scroll', async () => {
     const { plugin, mount, advanceFrame, reduceMotion } = mountPlugin();
-    const play = vi.spyOn(NotulaPlayer.prototype, 'play').mockImplementation(ir => {
+    const play = vi.spyOn(Player.prototype, 'play').mockImplementation(ir => {
       if (typeof ir === 'string') throw new Error('Playback needs the compiled score.');
       return buildPlaybackTimeline(ir);
     });

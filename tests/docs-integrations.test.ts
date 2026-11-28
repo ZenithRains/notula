@@ -142,7 +142,7 @@ describe('integration guide against the built package', () => {
     }
   });
 
-  it.skipIf(!built)('observes the Markdown container and disconnects on cleanup', async () => {
+  it.skipIf(!built)('observes the Markdown container and unobserves it on cleanup', async () => {
     const host = createHost();
     const pre = document.createElement('pre');
     const code = document.createElement('code');
@@ -151,17 +151,17 @@ describe('integration guide against the built package', () => {
     pre.append(code);
     host.append(pre);
     const observe = vi.spyOn(ResizeObserver.prototype, 'observe');
-    const disconnect = vi.spyOn(ResizeObserver.prototype, 'disconnect');
+    const unobserve = vi.spyOn(ResizeObserver.prototype, 'unobserve');
     try {
       const { mountArticle } = await loadExample('responsive-article.js');
       const cleanup = mountArticle(host);
       expect(host.querySelector('svg')?.namespaceURI).toBe(namespace);
       expect(observe).toHaveBeenCalledWith(host);
       cleanup();
-      expect(disconnect).toHaveBeenCalledOnce();
+      expect(unobserve).toHaveBeenCalledExactlyOnceWith(host);
     } finally {
       observe.mockRestore();
-      disconnect.mockRestore();
+      unobserve.mockRestore();
     }
   });
 

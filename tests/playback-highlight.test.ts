@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MockElement, mockDocument, SVG_NS } from './helpers/dom.js';
+import { MockElement, mockDocument, mockResizeObserver, SVG_NS } from './helpers/dom.js';
 import { createNotulaObsidianPluginClass } from '../src/integrations/obsidian.js';
 import { MockObsidianPlugin, mockObsidianModule } from './helpers/obsidian.js';
 import {
@@ -152,14 +152,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
     const origCaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
 
     const makeFakeEl = (tag = 'div', width = 600) => new MockElement(tag, '', '', width);
-    const resizeCallbacks: Array<(entries: Array<{ contentRect: { width: number } }>) => void> = [];
-    class FakeResizeObserver {
-      constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
-        resizeCallbacks.push(cb);
-      }
-      observe = vi.fn();
-      disconnect = vi.fn();
-    }
+    const { Observer, instances } = mockResizeObserver();
 
     const makeAudioParam = () => ({
       value: 0,
@@ -213,7 +206,7 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
     (globalThis as { window: unknown }).window = {
       AudioContext: TrackedAudioContext,
     };
-    (globalThis as { ResizeObserver: unknown }).ResizeObserver = FakeResizeObserver;
+    (globalThis as { ResizeObserver: unknown }).ResizeObserver = Observer;
     (globalThis as { requestAnimationFrame: unknown }).requestAnimationFrame = () => 1;
     (globalThis as { cancelAnimationFrame: unknown }).cancelAnimationFrame = () => {};
 
@@ -252,7 +245,11 @@ describe('Phase 4 / AUD-04: data-event-id provenance & Obsidian multi-block isol
       expect(
         stageA.querySelectorAll('[data-event-id]').some((n) => n.classList.contains('notula-playing'))
       ).toBe(true);
-      resizeCallbacks[0]!([{ contentRect: { width: 420 } }]);
+      const initialSvg = stageA.children[0];
+      stageA.clientWidth = 420;
+      instances[0]!.notify([stageA]);
+      vi.advanceTimersByTime(120);
+      expect(stageA.children[0]).not.toBe(initialSvg);
       const ev1AfterResize = stageA
         .querySelectorAll('[data-event-id]')
         .filter((n) => n.getAttribute('data-event-id')?.split(/\s+/).includes('ev-1'));

@@ -1,3 +1,4 @@
+import { sanitizeXmlChars } from '../core/text.js';
 import {
   hasOwn,
   parseLeadSheetChordText,
@@ -43,7 +44,6 @@ export const MAX_OCTAVE_MARKS = 6;
 const MAX_EVENT_ANNOTATIONS = 64;
 
 const VALID_BASE_DENS = new Set([1, 2, 4, 8, 16, 32, 64, 128]);
-const VALID_TIME_DENS = new Set([1, 2, 4, 8, 16, 32, 64]);
 const VALID_CLEFS = new Set<ClefName>([
   'treble',
   'treble_8',
@@ -135,17 +135,25 @@ function mergeSpan(a: Span, b: Span): Span {
   return { start: a.start, end: b.end };
 }
 
+const MAX_TEXT_LEN = 256;
+const clampText = (text: string): string => text.slice(0, MAX_TEXT_LEN).replace(/[\ud800-\udbff]$/u, '');
+
 export function parse(source: string): AstDocument {
   const { tokens, diagnostics: lexDiags } = tokenize(source);
   const diagnostics: Diagnostic[] = [...lexDiags];
   const diag = (severity: 'error' | 'warning', code: string, message: string, span: Span): void => {
-    diagnostics.push({ severity, code, message, span });
+    diagnostics.push({ severity, code, message: sanitizeXmlChars(message), span });
   };
   const err = (c: string, m: string, s: Span): void => diag('error', c, m, s);
   const warn = (c: string, m: string, s: Span): void => diag('warning', c, m, s);
 
   let idx = 0;
   let nestingDepth = 0;
+  const exceedsNestingLimit = (span: Span): boolean => {
+    if (nestingDepth <= MAX_NESTING_DEPTH) return false;
+    err('PARSE_MAX_NESTING_DEPTH', `Nesting > ${MAX_NESTING_DEPTH}`, span);
+    return true;
+  };
   const peek = (): Token => tokens[idx] ?? tokens[tokens.length - 1]!;
   const next = (): Token => {
     const t = peek();
@@ -172,8 +180,7 @@ export function parse(source: string): AstDocument {
   ): { endSpan: Span; depthExceeded: boolean } => {
     nestingDepth += 1;
     try {
-      if (nestingDepth > MAX_NESTING_DEPTH) {
-        err('PARSE_MAX_NESTING_DEPTH', `Nesting > ${MAX_NESTING_DEPTH}`, open.span);
+      if (exceedsNestingLimit(open.span)) {
         return { endSpan: skipBalanced('ldangle', 'rdangle', open.span), depthExceeded: true };
       }
       bodyFn();
@@ -392,19 +399,17 @@ export function parse(source: string): AstDocument {
       label: string,
       errCode: string,
       missingMsg: string,
-      cmdSpan: Span,
-      placementOpSpan: Span | undefined,
+      commandSpan: Span,
       onToken: (tok: Extract<Token, { type: K }>, sp: Span) => void
     ): void => {
-      const sp0 = placementOpSpan ? mergeSpan(placementOpSpan, cmdSpan) : cmdSpan;
       if (peek().type !== tokType) {
-        if (isRestOrSpacer) pushHostError(`${label} invalid on ${hostKind}`, sp0);
-        else err(errCode, missingMsg, sp0);
+        if (isRestOrSpacer) pushHostError(`${label} invalid on ${hostKind}`, commandSpan);
+        else err(errCode, missingMsg, commandSpan);
         return;
       }
       const tok = next() as Extract<Token, { type: 'int' | 'string' }>;
       endSpan = tok.span;
-      const sp = mergeSpan(placementOpSpan ?? cmdSpan, tok.span);
+      const sp = mergeSpan(commandSpan, tok.span);
       if (isRestOrSpacer) pushHostError(`${label} invalid on ${hostKind}`, sp);
       else onToken(tok as Extract<Token, { type: K }>, sp);
     };
@@ -427,8 +432,7 @@ export function parse(source: string): AstDocument {
           'Tremolo',
           'PARSE_INVALID_TREMOLO',
           'Expected 8/16/32 after \\tremolo',
-          cmdSpan,
-          placementOpSpan,
+          sp,
           (intTok, tokSp) => {
             if (!VALID_TREMOLO_DIVS.has(intTok.value as TremoloDiv)) {
               err('PARSE_INVALID_TREMOLO', `Invalid tremolo "${intTok.raw}"`, tokSp);
@@ -444,8 +448,7 @@ export function parse(source: string): AstDocument {
           '\\deg',
           'PARSE_INVALID_DEGREE',
           'Expected string after \\deg',
-          cmdSpan,
-          placementOpSpan,
+          sp,
           (strTok, tokSp) => {
             const m = !strTok.unclosed ? /^([#bn])?([1-7])$/.exec(strTok.value.trim()) : null;
             if (!m) {
@@ -468,8 +471,7 @@ export function parse(source: string): AstDocument {
           '\\ch',
           'PARSE_INVALID_CHORD',
           'Expected string after \\ch',
-          cmdSpan,
-          placementOpSpan,
+          sp,
           (strTok, tokSp) => {
             if (placement === 'below') {
               err('PARSE_INVALID_CHORD_PLACEMENT', 'Chord symbol \\ch cannot be placed below staff', tokSp);
@@ -493,11 +495,10 @@ export function parse(source: string): AstDocument {
           '\\bracket',
           'PARSE_INVALID_BRACKET',
           'Expected string after \\bracket',
-          cmdSpan,
-          placementOpSpan,
+          sp,
           (strTok, tokSp) => {
             const hasControl = /[\u0000-\u001F\u007F-\u009F]/.test(strTok.value);
-            const trimmed = strTok.value.trim();
+            const trimmed = sanitizeXmlChars(strTok.value).trim();
             const cpLen = [...trimmed].length;
             if (strTok.unclosed || hasControl || cpLen < 1 || cpLen > 24) {
               err('PARSE_INVALID_BRACKET', `Invalid \\bracket "${strTok.value}"`, tokSp);
@@ -620,7 +621,7 @@ export function parse(source: string): AstDocument {
           endSpan = strTok.span;
           if (hostKind === 'spacer') pushHostError('Label invalid on spacer', strTok.span);
           else if (takeAnnotation(strTok.span)) {
-            (placement === 'above' ? aboveLabels : belowLabels).push(strTok.value);
+            (placement === 'above' ? aboveLabels : belowLabels).push(clampText(sanitizeXmlChars(strTok.value)));
           }
         } else if (arg.type === 'int') {
           pushFingering(opTok.span, placement);
@@ -716,8 +717,7 @@ export function parse(source: string): AstDocument {
     next();
     nestingDepth += 1;
     try {
-      if (nestingDepth > MAX_NESTING_DEPTH) {
-        err('PARSE_MAX_NESTING_DEPTH', `Nesting > ${MAX_NESTING_DEPTH}`, openBrace.span);
+      if (exceedsNestingLimit(openBrace.span)) {
         const endSpan = skipBalancedBraces(openBrace.span);
         return { body: [], endSpan, depthExceeded: true };
       }
@@ -873,7 +873,7 @@ export function parse(source: string): AstDocument {
         next();
 
         const denTok = peek();
-        if (denTok.type !== 'int' || !VALID_TIME_DENS.has(denTok.value)) {
+        if (denTok.type !== 'int' || denTok.value > 64 || !VALID_BASE_DENS.has(denTok.value)) {
           err('PARSE_INVALID_TIME_DEN', 'Time denominator must be power of 2 (1, 2, 4, 8, 16, 32, 64)', denTok.span);
           if (denTok.type === 'int') next();
           break;
@@ -1096,7 +1096,7 @@ export function parse(source: string): AstDocument {
             failTempo(endSpan, 'Unclosed \\tempo string');
             break;
           }
-          const trimmed = strTok.value.trim();
+          const trimmed = clampText(sanitizeXmlChars(strTok.value).trim());
           if (!trimmed) {
             failTempo(endSpan, 'Empty \\tempo string');
             break;

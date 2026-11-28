@@ -1,7 +1,7 @@
 import { parse } from '../dsl/parser.js';
+import { clampFinite } from '../core/number.js';
 import { analyze } from '../ir/analyze.js';
 import type { ScoreIR } from '../ir/types.js';
-import { pushMapArray } from '../shared.js';
 import { buildPlaybackTimeline, type AudioNoteEvent, type PlaybackTimeline } from './timeline.js';
 
 export interface AudioVoiceNote {
@@ -75,18 +75,9 @@ export class NotulaPlayer {
     }
 
     const ir = typeof scoreOrDsl === 'string' ? analyze(parse(scoreOrDsl)) : scoreOrDsl;
-    const bpm =
-      options.bpm !== undefined && Number.isFinite(options.bpm)
-        ? Math.max(10, Math.min(600, options.bpm))
-        : undefined;
-    const timeline = buildPlaybackTimeline(ir, {
-      bpm,
-      expandRepeats: options.expandRepeats,
-    });
+    const timeline = buildPlaybackTimeline(ir, options);
     if (this.disposing) return timeline;
-    const rate = Number.isFinite(options.playbackRate)
-      ? Math.max(0.25, Math.min(4, options.playbackRate!))
-      : 1;
+    const rate = clampFinite(options.playbackRate, 0.25, 4) ?? 1;
 
     const AudioCtx =
       typeof window !== 'undefined'
@@ -111,6 +102,7 @@ export class NotulaPlayer {
     const ctx = this.ctx;
     this.playing = true;
     const mySession = ++this.sessionId;
+    const sessionPlaying = () => this.playing && this.sessionId === mySession;
     this.activeCallback = options.onActiveEvents ?? null;
     this.baseStart = null;
     this.playbackRate = rate;
@@ -118,17 +110,19 @@ export class NotulaPlayer {
     this.lastTotalDurationSec = timeline.totalDurationSec;
     this.prevActiveKey = '';
 
-    const volume =
-      options.volume !== undefined && Number.isFinite(options.volume)
-        ? Math.max(0.02, Math.min(1, options.volume))
-        : 0.35;
+    const volume = clampFinite(options.volume, 0.02, 1) ?? 0.35;
     const waveform = options.waveform ?? 'piano';
 
-    const byStartTime = new Map<number, AudioNoteEvent[]>();
+    const byStartTime = new Map<number, Set<string>>();
     const chords = new Map<string, { size: number; rank: number; shortest: number }>();
     const chordKey = (ev: AudioNoteEvent) => `${ev.startSec}:${ev.eventId}`;
     for (const ev of timeline.events) {
-      pushMapArray(byStartTime, Math.round(ev.startSec * 1000), ev);
+      if (options.onEvent) {
+        const millis = Math.round(ev.startSec * 1000);
+        let ids = byStartTime.get(millis);
+        if (!ids) byStartTime.set(millis, ids = new Set());
+        ids.add(ev.eventId);
+      }
       if (ev.expression?.blockChord) {
         const key = chordKey(ev);
         const chord = chords.get(key) ?? { size: 0, rank: 0, shortest: Infinity };
@@ -137,16 +131,12 @@ export class NotulaPlayer {
         chords.set(key, chord);
       }
     }
-    const onsetGroups = Array.from(byStartTime.entries())
-      .map(([ms, group]) => ({
-        onsetSec: ms / 1000,
-        ids: Array.from(new Set(group.map((g) => g.eventId))),
-      }))
-      .sort((a, b) => a.onsetSec - b.onsetSec);
+    // Timeline events are sorted by start time, so the map preserves onset order.
+    const onsetGroups = Array.from(byStartTime, ([ms, ids]) => ({ onsetSec: ms / 1000, ids: Array.from(ids) }));
     let nextOnsetIdx = 0;
 
     const stepTick = (rawElapsed: number): void => {
-      if (!this.playing || this.sessionId !== mySession) return;
+      if (!sessionPlaying()) return;
       if (rawElapsed < 0) return;
       const elapsed = Math.max(0, rawElapsed);
       this.lastElapsedSec = Math.min(timeline.totalDurationSec, elapsed);
@@ -159,7 +149,7 @@ export class NotulaPlayer {
           const grp = onsetGroups[nextOnsetIdx]!;
           nextOnsetIdx += 1;
           options.onEvent(grp.ids, grp.onsetSec);
-          if (!this.playing || this.sessionId !== mySession) return;
+          if (!sessionPlaying()) return;
         }
       }
 
@@ -191,7 +181,7 @@ export class NotulaPlayer {
             activeSet.add(span.eventId);
           }
         }
-        const activeIds = Array.from(activeSet).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        const activeIds = Array.from(activeSet).sort();
         const activeKey = activeIds.join('\u0000');
         if (activeKey !== this.prevActiveKey) {
           this.prevActiveKey = activeKey;
@@ -201,7 +191,7 @@ export class NotulaPlayer {
     };
 
     const abortUnstartedSession = (): void => {
-      if (!this.playing || this.sessionId !== mySession) return;
+      if (!sessionPlaying()) return;
       const cb = this.activeCallback;
       const masterGain = this.masterGain;
       this.stopInternal(false);
@@ -212,7 +202,7 @@ export class NotulaPlayer {
     };
 
     const startClockedPlayback = (): void => {
-      if (!this.playing || this.sessionId !== mySession) return;
+      if (!sessionPlaying()) return;
       if (ctx.state !== 'running') {
         abortUnstartedSession();
         return;
@@ -262,12 +252,11 @@ export class NotulaPlayer {
         const tick = (): void => stepTick((ctx.currentTime - baseStart) * rate);
         const tickFromClock = (): void => {
           this.rafId = null;
-          if (!this.playing || this.sessionId !== mySession) return;
+          if (!sessionPlaying()) return;
           if (ctx.state !== 'running') return;
           tick();
           if (
-            this.playing &&
-            this.sessionId === mySession &&
+            sessionPlaying() &&
             typeof globalThis.requestAnimationFrame === 'function'
           ) {
             this.rafId = globalThis.requestAnimationFrame(tickFromClock);
@@ -279,7 +268,7 @@ export class NotulaPlayer {
         }
 
         this.pollTimer = globalThis.setInterval(() => {
-          if (!this.playing || this.sessionId !== mySession) return;
+          if (!sessionPlaying()) return;
           if (ctx.state === 'closed') {
             this.stopInternal(true);
             if (this.sessionId === mySession + 1) options.onEnd?.();
@@ -415,7 +404,7 @@ export class NotulaPlayer {
       return;
     }
     const env = backend ? null : ctx.createGain();
-    const safeVel = Number.isFinite(velocity) ? Math.max(0.01, Math.min(1, velocity)) : 0.72;
+    const safeVel = clampFinite(velocity, 0.01, 1) ?? 0.72;
     const contour = backend?.sharedOutput ? undefined : ev.gainContour;
     const hasContour =
       contour !== undefined &&
@@ -456,41 +445,43 @@ export class NotulaPlayer {
     const dur = ev.isGrace
       ? durationSec * 0.72
       : Math.max(0.004 / rate, durationSec * (ev.sustainVelocity === undefined ? 0.96 : 1));
-    const attack = ev.isGrace
-      ? Math.min(0.004, dur * 0.25)
-      : Math.min(0.008, dur * 0.25);
+    const attack = Math.min(ev.isGrace ? 0.004 : 0.008, dur * 0.25);
     const release = ev.isGrace
       ? Math.max(0, durationSec - dur)
       : Math.min(0.06, Math.max(0.004, dur * 0.28));
-    const stopTime = startTime + dur + release;
+    const attackEnd = startTime + attack;
+    const noteEnd = startTime + dur;
+    const stopTime = noteEnd + release;
     const hash = Math.imul(ev.midi * 1009 + Math.round(ev.startSec * 1000), 2654435761) >>> 24;
     const effVel = waveform === 'piano' ? safeVel * (0.98 + 0.04 * hash / 255) : safeVel;
     const peakGain = 0.24 * effVel;
 
-    env.gain.setValueAtTime(0.0001, startTime);
-    env.gain.linearRampToValueAtTime(peakGain, startTime + attack);
-    if (ev.sustainVelocity !== undefined && Number.isFinite(ev.sustainVelocity)) {
-      const safeSustainVel = Math.max(0.01, Math.min(1, ev.sustainVelocity));
-      const sustainGain = Math.min(0.32, 0.24 * safeSustainVel);
-      const dropTime = Math.min(
-        startTime + dur,
-        startTime + attack + Math.min(0.04, dur * 0.25)
-      );
-      if (dropTime > startTime + attack) {
-        env.gain.linearRampToValueAtTime(sustainGain, dropTime);
+    const gain = env.gain;
+    gain.setValueAtTime(0.0001, startTime);
+    gain.linearRampToValueAtTime(peakGain, attackEnd);
+    const safeSustainVel = clampFinite(ev.sustainVelocity, 0.01, 1);
+    if (safeSustainVel !== undefined) {
+      const sustainGain = 0.24 * safeSustainVel;
+      const dropTime = Math.min(noteEnd, attackEnd + Math.min(0.04, dur * 0.25));
+      if (dropTime > attackEnd) {
+        gain.linearRampToValueAtTime(sustainGain, dropTime);
       } else {
-        env.gain.setValueAtTime(sustainGain, startTime + attack);
+        gain.setValueAtTime(sustainGain, attackEnd);
       }
-      if (startTime + dur > dropTime) {
-        env.gain.exponentialRampToValueAtTime(
-          Math.max(0.0005, sustainGain * 0.85),
-          startTime + dur
-        );
+      if (noteEnd > dropTime) {
+        gain.exponentialRampToValueAtTime(Math.max(0.0005, sustainGain * 0.85), noteEnd);
       }
     } else {
-      env.gain.exponentialRampToValueAtTime(Math.max(0.0005, peakGain * 0.45), startTime + dur);
+      gain.exponentialRampToValueAtTime(Math.max(0.0005, peakGain * 0.45), noteEnd);
     }
-    env.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+    gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    const startOscillator = (osc: OscillatorNode, output: AudioNode, frequency: number): void => {
+      osc.frequency.setValueAtTime(frequency, startTime);
+      osc.connect(output);
+      osc.start(startTime);
+      osc.stop(stopTime + 0.02);
+    };
 
     if (waveform === 'piano') {
       const register = Math.max(0, Math.min(1, Math.log2(ev.frequencyHz / 55) / 6));
@@ -512,10 +503,7 @@ export class NotulaPlayer {
 
       const osc1 = ctx.createOscillator();
       osc1.type = 'triangle';
-      osc1.frequency.setValueAtTime(ev.frequencyHz, startTime);
-      osc1.connect(filter);
-      osc1.start(startTime);
-      osc1.stop(stopTime + 0.02);
+      startOscillator(osc1, filter, ev.frequencyHz);
 
       const osc2 = ctx.createOscillator();
       const overtoneGain = ctx.createGain();
@@ -531,23 +519,17 @@ export class NotulaPlayer {
         osc2.type = 'sine';
         frequency *= 2;
       }
-      osc2.frequency.setValueAtTime(frequency, startTime);
       overtoneGain.gain.setValueAtTime(0.22, startTime);
       overtoneGain.gain.exponentialRampToValueAtTime(0.001, startTime + Math.min(dur, 0.06));
-      osc2.connect(overtoneGain);
       overtoneGain.connect(filter);
-      osc2.start(startTime);
-      osc2.stop(stopTime + 0.02);
+      startOscillator(osc2, overtoneGain, frequency);
 
       this.activeNodes.push(osc1, osc2);
     } else {
       env.connect(noteOut);
       const osc = ctx.createOscillator();
       osc.type = waveform;
-      osc.frequency.setValueAtTime(ev.frequencyHz, startTime);
-      osc.connect(env);
-      osc.start(startTime);
-      osc.stop(stopTime + 0.02);
+      startOscillator(osc, env, ev.frequencyHz);
       this.activeNodes.push(osc);
     }
   }

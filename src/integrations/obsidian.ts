@@ -1,5 +1,6 @@
 import type { RenderOptions } from '../render.js';
 import { isSafeCssColor } from '../core/color.js';
+import { clampFinite } from '../core/number.js';
 import { parse } from '../dsl/parser.js';
 import { analyze } from '../ir/analyze.js';
 import type { ScoreIR } from '../ir/types.js';
@@ -9,6 +10,7 @@ import { clearElementSafe, mountSvgNode } from '../svg/dom.js';
 import type { PlaybackTimeline } from '../audio/timeline.js';
 import { attachPlaybackHighlight, type PlaybackHighlightController } from '../audio/highlight.js';
 import { renderNotulaInElement } from './markdown.js';
+import { observeResize } from './resize.js';
 import { isNotulaInlineCode, isRenderedNotula } from './markdown-dom.js';
 import { createPanoramaScroll } from './panorama-scroll.js';
 import { ObsidianPlayback, type LoadSampledPiano, type PlaybackBlock } from './obsidian-playback.js';
@@ -150,10 +152,6 @@ export function parseNotulaBlockHeader(source: string): NotulaBlockHeader {
     }
   }
   return header;
-}
-
-function sanitizeOptionalFinite(val: number | undefined, min: number, max: number): number | undefined {
-  return val === undefined || !Number.isFinite(val) ? undefined : Math.max(min, Math.min(max, val));
 }
 
 function quantizeObsidianWidthSp(rawWidthPx: number, pxPerSp: number): number {
@@ -625,25 +623,22 @@ function mountBlock(
     update();
   }
 
-  const Observer = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
-  let observer = Observer ? new Observer(entries => {
-    if (!observer || stage.hidden) return;
-    resize(entries[0]?.contentRect.width ?? stage.clientWidth);
+  const unobserve = observeResize(stage, width => {
+    if (stage.hidden) return;
+    resize(width);
     followNote();
-  }) : null;
-  observer?.observe(stage);
+  }, doc.defaultView?.ResizeObserver);
 
   return {
     update,
     dispose() {
       disposed = true;
+      unobserve();
       clearTimeout(copyTimer);
       host.playback.release(playbackBlock);
       highlighter?.dispose();
       finishDrag();
       for (const remove of removeListeners) remove();
-      observer?.disconnect();
-      observer = null;
     },
   };
 }
@@ -652,9 +647,9 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
   BasePlugin: abstract new (...args: ConstructorParameters<ObsidianPluginCtor<T>>) => T,
   opts: NotulaObsidianOptions<T> = {}
 ): ObsidianPluginCtor<T> {
-  const pxPerSp = sanitizeOptionalFinite(opts.pxPerSp, 4, 64) ?? 12;
-  const maxWidth = sanitizeOptionalFinite(opts.maxWidthSp, 12, 500);
-  const emPerSp = sanitizeOptionalFinite(opts.emPerSp, 0.05, 2) ?? 0.25;
+  const pxPerSp = clampFinite(opts.pxPerSp, 4, 64) ?? 12;
+  const maxWidth = clampFinite(opts.maxWidthSp, 12, 500);
+  const emPerSp = clampFinite(opts.emPerSp, 0.05, 2) ?? 0.25;
   const standalone = opts.standalone ?? true;
   const color = isSafeCssColor(opts.color) ? opts.color : 'currentColor';
   const palette = opts.palette;

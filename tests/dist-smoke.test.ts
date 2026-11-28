@@ -211,18 +211,25 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
     const origWindow = (globalThis as { window?: unknown }).window;
     const makeMockEl = (width = 600) => new MockElement('div', '', '', width);
+    type ResizeEntry = { target: MockElement; contentRect: { width: number } };
     const obsRecords: Array<{
-      cb: (entries: Array<{ contentRect: { width: number } }>) => void;
+      cb: (entries: ResizeEntry[]) => void;
+      observed: Set<Element>;
+      unobserved: Set<Element>;
       disconnected: boolean;
     }> = [];
     (globalThis as { document: unknown }).document = mockDocument();
     (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
       private rec: (typeof obsRecords)[number];
-      constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
-        this.rec = { cb, disconnected: false };
+      constructor(cb: (entries: ResizeEntry[]) => void) {
+        this.rec = { cb, observed: new Set(), unobserved: new Set(), disconnected: false };
         obsRecords.push(this.rec);
       }
-      observe() {}
+      observe(target: Element) { this.rec.observed.add(target); }
+      unobserve(target: Element) {
+        this.rec.observed.delete(target);
+        this.rec.unobserved.add(target);
+      }
       disconnect() {
         this.rec.disconnected = true;
       }
@@ -241,6 +248,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       },
     };
     try {
+      vi.useFakeTimers();
       const obsPlugin = new NotulaObsidianPlugin();
       await obsPlugin.onload();
       const registeredHandler = obsPlugin.codeProcessors.get('notula');
@@ -252,15 +260,26 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       expect(childrenAdded.length).toBe(1);
       let disposals = 0;
       childrenAdded[0]!.register!(() => { disposals += 1; });
+      const activeBlocks = [makeMockEl(), makeMockEl()];
+      for (const activeEl of activeBlocks) {
+        registeredHandler!("c'4", activeEl as unknown as HTMLElement, mockMarkdownContext(activeEl, childrenAdded));
+      }
       expect(obsRecords.length).toBe(1);
       const wrap = blockEl.children[0]!;
       const toolbar = wrap.children[0]!;
       const playBtn = toolbar.children[0]!;
       const stage = wrap.children[1]!;
+      stage.clientWidth = 0;
+      const observer = obsRecords[0]!;
+      const activeStages = activeBlocks.map(el => el.children[0]!.children[1]!);
+      expect(observer.observed).toEqual(new Set([stage, ...activeStages]));
       const initialSvg = stage.children[0];
       expect(initialSvg).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
       playBtn.textContent = '■';
-      obsRecords[0]!.cb([{ contentRect: { width: 360 } }]);
+      observer.cb([{ target: stage, contentRect: { width: 360 } }]);
+      vi.advanceTimersByTime(119);
+      expect(stage.children[0]).toBe(initialSvg);
+      vi.advanceTimersByTime(1);
       expect(stage.children[0]).not.toBe(initialSvg);
       expect(readSvgTree(stage.children[0]!)).toEqual(distIndex.renderToSvgTree(score, {
         standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 27.5,
@@ -268,9 +287,12 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       expect(stage.children[0]!.getAttribute('viewBox')).not.toBe(initialSvg!.getAttribute('viewBox'));
       expect(playBtn.textContent).toBe('■');
       childrenAdded[0]!.unload();
-      expect(obsRecords[0]!.disconnected).toBe(true);
+      expect(observer.unobserved).toContain(stage);
+      expect(observer.observed).not.toContain(stage);
+      expect(observer.disconnected).toBe(false);
       const resizedSvg = stage.children[0];
-      obsRecords[0]!.cb([{ contentRect: { width: 960 } }]);
+      observer.cb([{ target: stage, contentRect: { width: 960 } }]);
+      vi.advanceTimersByTime(120);
       expect(stage.children[0]).toBe(resizedSvg);
       expect(disposals).toBe(1);
 
@@ -280,13 +302,9 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
         addChild(child) { earlyChild = child; },
       });
       earlyChild!.unload();
-      expect(obsRecords[1]!.disconnected).toBe(true);
+      expect(observer.unobserved).toContain(earlyEl.children[0]!.children[1]);
 
-      for (let i = 0; i < 2; i += 1) {
-        const activeEl = makeMockEl();
-        registeredHandler!("c'4", activeEl as unknown as HTMLElement, mockMarkdownContext(activeEl, childrenAdded));
-        if (i === 1) activeEl.children[0]!.children[0]!.children[0]!.fire('click');
-      }
+      activeBlocks[1]!.children[0]!.children[0]!.children[0]!.fire('click');
       const cleanupError = new Error('example child cleanup failed');
       childrenAdded[1]!.register!(() => { throw cleanupError; });
       expect(closedContexts).toBe(0);
@@ -297,6 +315,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       expect(() => obsPlugin.onunload()).not.toThrow();
       expect(closedContexts).toBe(1);
     } finally {
+      vi.useRealTimers();
       (globalThis as { document?: unknown }).document = origDocument;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
       (globalThis as { window?: unknown }).window = origWindow;

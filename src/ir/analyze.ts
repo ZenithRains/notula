@@ -1,4 +1,4 @@
-import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, isSforzando, pushMapArray } from '../shared.js';
+import { FLAT_ORDER, SHARP_ORDER, LETTER_INDEX, LETTER_SEMITONE, STEADY_DYNAMIC_VELOCITIES, isSforzando, pushMapArray } from '../shared.js';
 import {
   add,
   cmp,
@@ -179,20 +179,15 @@ function normalizeArticulations(
   const byKind = new Map<ArticulationKind, ArticulationIR>();
   for (const item of raw) {
     const existing = byKind.get(item.kind);
-    if (!existing) {
+    if (!existing || (existing.placement === 'auto' && item.placement !== 'auto')) {
       byKind.set(item.kind, { kind: item.kind, placement: item.placement });
-      continue;
-    }
-    if (sideConflict(existing.placement, item.placement)) {
+    } else if (sideConflict(existing.placement, item.placement)) {
       warnD(diagnostics, 'IR_CONFLICTING_ARTICULATION', `Conflicting "${item.kind}" placement; keeping ${existing.placement}`, item.span);
-    } else if (existing.placement === 'auto' && item.placement !== 'auto') {
-      byKind.set(item.kind, { kind: item.kind, placement: item.placement });
     }
   }
-  const list = Array.from(byKind.values()).sort(
+  return Array.from(byKind.values()).sort(
     (a, b) => ARTICULATION_ORDER[a.kind] - ARTICULATION_ORDER[b.kind]
   );
-  return list.length > 0 ? list : undefined;
 }
 
 function mergeMarkChoice<K extends string>(
@@ -281,15 +276,10 @@ interface RawPedalDraft {
   readonly sourceOrder: number;
 }
 
-const HAIRPIN_STEADY_VELOCITIES: Readonly<Record<Exclude<DynamicKind, 'sf' | 'sfz' | 'sffff' | 'fp'>, number>> = {
-  ppp: 0.24,
+const HAIRPIN_STEADY_VELOCITIES = {
+  ...STEADY_DYNAMIC_VELOCITIES,
   pp: 0.35,
-  p: 0.46,
-  mp: 0.59,
-  mf: 0.72,
-  f: 0.84,
   ff: 0.92,
-  fff: 1.0,
 };
 const isSteadyDyn = (d: DynamicIR | undefined): boolean =>
   Boolean(d && !isSforzando(d.kind) && d.kind !== 'fp');
@@ -341,11 +331,7 @@ function buildOnsetSlots(measures: readonly MeasureIR[]): OnsetSlot[] {
         slot.events.push({ event: ev, measureIndex: mIdx, voiceIndex: vIdx });
       }
     }
-    const measureSlots = Array.from(slotMap.values()).sort((a, b) => cmp(a.beatStart, b.beatStart));
-    for (const sl of measureSlots) {
-      sl.events.sort((a, b) => a.voiceIndex - b.voiceIndex);
-      slots.push(sl);
-    }
+    slots.push(...Array.from(slotMap.values()).sort((a, b) => cmp(a.beatStart, b.beatStart)));
   }
   return slots;
 }
