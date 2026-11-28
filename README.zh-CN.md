@@ -72,7 +72,7 @@ const svg = renderToString(source, { standalone: true });
 playScore(source, { bpm: 96 });
 ```
 
-从浏览器点击事件调用播放函数。默认音色由 Web Audio 在本地合成。采样钢琴可通过 `AudioVoiceBackend` 接入，示例见[集成指南](docs/INTEGRATIONS.md#optional-sampled-piano)。
+从浏览器点击事件调用播放函数。npm 入口 `notula/audio` 默认使用 Web Audio 本地合成，可离线播放，运行时依赖为零。其他应用可通过 `AudioVoiceBackend` 接入采样钢琴。[集成指南](docs/INTEGRATIONS.md#optional-sampled-piano)
 
 <a name="local-playground"></a>
 ### 本地 Playground
@@ -83,7 +83,13 @@ playScore(source, { bpm: 96 });
 npm ci && npm run dev
 ```
 
+Playground 默认使用 **Grand Piano (smplr)**。渲染和编辑乐谱时不会请求音频采样。点击 **Play** 后，才会按需从 `smpldsnds.github.io` 下载属于公有领域的施坦威钢琴采样。加载失败或达到 2.5 秒超时后，播放器自动使用内置音源并显示 **Offline fallback**。可在音源菜单中一键切换至 **Built-in Piano (Offline)**。
+
 发布到 npm 前，可运行 `npm run build:lib` 后用 `npm pack` 打包，并将生成的压缩包安装到应用中。使用 Node.js 22.18 或更新版本时，可在构建后运行 `npm run docs:assets` 重新生成下方预览和页首图标。
+
+## Obsidian 播放
+
+Obsidian 插件也默认使用 **Grand Piano (smplr)**，仅在点击播放时按需下载采样，加载失败或超时后自动使用离线音源。可在 **Default Sound** 中一键切换至 **Built-in Synth (Offline)**，也可在单个谱例的工具栏选择 **Synth**，或在代码块首行添加 `% notula: sound=builtin`。采样器随 Playground 和 Obsidian 插件提供。[插件指南与联网说明](examples/obsidian-plugin/README.md#playback-and-network-use)
 
 ## 密集和弦
 

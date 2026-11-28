@@ -138,6 +138,21 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(totalSize.gz).toBeLessThanOrEqual(110 * 1024);
   });
 
+  it('ships offline audio without sampler code or runtime dependencies', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(ROOT_DIR, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+    };
+    expect(pkg.dependencies ?? {}).toEqual({});
+    for (const name of fs.readdirSync(DIST_LIB_DIR).filter(name => name.endsWith('.js'))) {
+      const file = path.resolve(DIST_LIB_DIR, name);
+      const js = fs.readFileSync(file, 'utf8');
+      expect(parseStaticSpecifiers(js).every(spec => spec.startsWith('./'))).toBe(true);
+      expect(js).not.toMatch(/\bimport\s*\(|smpldsnds\.github\.io|SplendidGrandPiano/);
+      const map = JSON.parse(fs.readFileSync(`${file}.map`, 'utf8')) as { sources: string[] };
+      expect(map.sources.every(source => !/smplr|node_modules/.test(source))).toBe(true);
+    }
+  });
+
   it('runs runtime HAST, markdown-it, audio, Obsidian, and 16-bar Grand Staff reflow benchmark (< 250 ms) on dist-lib', async () => {
     const distIndex = (await import(url.pathToFileURL(ENTRY_INDEX).href)) as typeof import('../src/index.js');
     const distIntegrations = (await import(
@@ -401,8 +416,11 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     };
     const plugin = new ExportedCtor();
     vi.useFakeTimers();
-    const { contexts, synth } = mockObsidianAudio();
-    const fetchSample = vi.fn(async (_url: string) => { throw new Error('Sample host unavailable'); });
+    const { contexts, synth } = mockObsidianAudio('suspended');
+    const arrayBuffer = vi.fn();
+    const fetchSample = vi.fn(async (_url: string) => ({
+      ok: true, status: 200, headers: new Headers({ 'content-type': 'text/html' }), arrayBuffer,
+    }));
     vi.stubGlobal('fetch', fetchSample);
     try {
       await plugin.onload();
@@ -416,8 +434,8 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       expect(rows.map(row => row.name))
         .toEqual(['Default Zoom', 'Default View', 'Default Speed', 'Default Sound']);
       expect(rows[3]).toMatchObject({
-        value: 'builtin',
-        description: 'Built-in Synth runs 100% offline. Grand Piano (smplr) downloads public-domain Steinway samples lazily when played and falls back offline if unavailable.',
+        value: 'smplr',
+        description: expect.stringMatching(/default.*smpldsnds\.github\.io.*press Play.*2\.5 seconds.*Built-in Synth \(Offline\)/),
       });
 
       const blockEl = makeEl('div', '', '', 600);
@@ -444,9 +462,13 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       const sound = toolbar.querySelectorAll('.notula-obsidian-sound-btn')[0]!;
       const status = toolbar.querySelectorAll('.notula-obsidian-sound-status')[0]!;
       expect(codeButton.textContent).toBe('</>');
-      expect(sound.textContent).toBe('Synth');
+      expect(sound.textContent).toBe('Piano');
       expect(contexts).toHaveLength(0);
+      expect(fetchSample).not.toHaveBeenCalled();
+      sound.fire('click');
+      expect(sound.textContent).toBe('Synth');
       playBtn.fire('click');
+      await vi.advanceTimersByTimeAsync(0);
       expect(synth).toHaveBeenCalledTimes(6);
       expect(fetchSample).not.toHaveBeenCalled();
       playBtn.fire('click');
@@ -455,11 +477,15 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       expect(contexts).toHaveLength(1);
       expect(fetchSample).not.toHaveBeenCalled();
       playBtn.fire('click');
+      expect(contexts).toHaveLength(2);
+      expect(contexts[1]?.resume).toHaveBeenCalledOnce();
+      expect(fetchSample).not.toHaveBeenCalled();
       codeButton.fire('click');
       expect(stage.hidden).toBe(true);
       expect(status.textContent).toBe('Loading…');
       await vi.advanceTimersByTimeAsync(0);
       expect(fetchSample).toHaveBeenCalled();
+      expect(arrayBuffer).not.toHaveBeenCalled();
       expect(fetchSample.mock.calls.every(([url]) =>
         url.startsWith('https://smpldsnds.github.io/sfzinstruments-splendid-grand-piano/samples/')
       )).toBe(true);

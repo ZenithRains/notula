@@ -4,6 +4,7 @@ interface SampledPianoOptions {
   readonly signal?: AbortSignal;
   readonly onRuntimeError?: () => void;
   readonly loadModule?: () => Promise<typeof import('smplr')>;
+  readonly timeoutMs?: number;
 }
 
 async function importPiano() {
@@ -16,7 +17,7 @@ export function loadSampledPiano(ctx: AudioContext, options?: SampledPianoOption
 }
 
 export async function createSampledPianoBackend({
-  ctx, signal, onRuntimeError, loadModule,
+  ctx, signal, onRuntimeError, loadModule, timeoutMs = 2_500,
 }: SampledPianoOptions & { readonly ctx: AudioContext }): Promise<AudioVoiceBackend> {
   const abortError = () => new DOMException('Piano sample loading was aborted', 'AbortError');
   if (signal?.aborted) throw abortError();
@@ -37,7 +38,7 @@ export async function createSampledPianoBackend({
   const abortLoad = () => cancelLoad(abortError());
   const timeout = setTimeout(() => {
     cancelLoad(new DOMException('Piano sample loading timed out', 'TimeoutError'));
-  }, 12_000);
+  }, timeoutMs);
   signal?.addEventListener('abort', abortLoad, { once: true });
 
   try {
@@ -54,6 +55,10 @@ export async function createSampledPianoBackend({
           if (requests.signal.aborted) throw abortError();
           const response = await fetch(url, { signal: requests.signal });
           if (!response.ok) throw new Error(`Piano sample request failed (${response.status})`);
+          const contentType = response.headers?.get?.('content-type');
+          if (contentType && /^(text\/|application\/(json|xml))/i.test(contentType)) {
+            throw new Error(`Unexpected piano sample content type: ${contentType}`);
+          }
           return response;
         },
       },

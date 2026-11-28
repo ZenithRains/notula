@@ -20,7 +20,11 @@ it('aborts an unresolved module import without constructing any audio nodes', as
   expect(loadModule).toHaveBeenCalledOnce();
 });
 
-it.each(['AbortError', 'TimeoutError'])('cleans up a partially loaded instrument on %s', async errorName => {
+it.each([
+  { errorName: 'AbortError', timeoutMs: undefined },
+  { errorName: 'TimeoutError', timeoutMs: undefined },
+  { errorName: 'TimeoutError', timeoutMs: 25 },
+])('cleans up a partially loaded instrument on $errorName (timeout override $timeoutMs)', async ({ errorName, timeoutMs }) => {
   vi.useFakeTimers();
   const controller = new AbortController();
   const requests: AbortSignal[] = [];
@@ -56,14 +60,16 @@ it.each(['AbortError', 'TimeoutError'])('cleans up a partially loaded instrument
     }),
   });
   try {
-    const loading = createSampledPianoBackend({ ctx: ctx as unknown as AudioContext, signal: controller.signal, loadModule });
+    const loading = createSampledPianoBackend({
+      ctx: ctx as unknown as AudioContext, signal: controller.signal, loadModule, timeoutMs,
+    });
     const rejected = expect(loading).rejects.toMatchObject({ name: errorName });
     await requested;
     expect(requests.some(signal => !signal.aborted)).toBe(true);
     if (errorName === 'AbortError') {
       controller.abort();
     } else {
-      await vi.advanceTimersByTimeAsync(11_999);
+      await vi.advanceTimersByTimeAsync((timeoutMs ?? 2_500) - 1);
       expect(dispose).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
     }
@@ -77,3 +83,33 @@ it.each(['AbortError', 'TimeoutError'])('cleans up a partially loaded instrument
     vi.unstubAllGlobals();
   }
 });
+
+it.each(['text/html; charset=utf-8', 'application/json', 'application/xml', 'TEXT/PLAIN'])(
+  'rejects %s before reading an audio buffer and aborts the other requests',
+  async contentType => {
+    vi.useFakeTimers();
+    const smplr = await import('smplr');
+    const arrayBuffer = vi.fn();
+    const fetchSample = vi.fn((_url: string, { signal }: { signal: AbortSignal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    })).mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers({ 'content-type': contentType }), arrayBuffer });
+    vi.stubGlobal('fetch', fetchSample);
+    const node = () => ({ connect() {}, disconnect() {}, gain: { value: 0 }, pan: { value: 0 } });
+    const decodeAudioData = vi.fn();
+    const ctx = { createGain: node, createStereoPanner: node, decodeAudioData } as unknown as AudioContext;
+    try {
+      const loading = createSampledPianoBackend({ ctx, loadModule: async () => smplr });
+      const rejected = expect(loading).rejects.toThrow(`Unexpected piano sample content type: ${contentType}`);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSample.mock.calls.length).toBeGreaterThan(1);
+      expect(fetchSample.mock.calls.every(([, { signal }]) => signal.aborted)).toBe(true);
+      expect(arrayBuffer).not.toHaveBeenCalled();
+      expect(decodeAudioData).not.toHaveBeenCalled();
+      await rejected;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  },
+);

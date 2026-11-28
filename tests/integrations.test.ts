@@ -25,6 +25,7 @@ import {
 } from '../src/integrations/obsidian.js';
 import { NotulaPlayer, type AudioVoiceBackend } from '../src/audio/player.js';
 import { buildPlaybackTimeline } from '../src/audio/timeline.js';
+import { loadSampledPiano as loadGrandPiano } from '../examples/shared/smplr-piano.js';
 import {
   MockMarkdownRenderChild, MockObsidianPlugin, mockMarkdownContext, mockObsidianModule, mockObsidianAudio, settingsRows,
 } from './helpers/obsidian.js';
@@ -1011,6 +1012,7 @@ describe('Obsidian 2.0', () => {
       scrollLeft = 0;
       capturedPointer?: number;
 
+      canPlayType() { return 'probably'; }
       getBoundingClientRect() { return { left: 20, top: 10 }; }
       scrollTo = vi.fn(({ left }: { left: number }) => { this.scrollLeft = left; });
       setPointerCapture(id: number): void { this.capturedPointer = id; }
@@ -1084,17 +1086,22 @@ describe('Obsidian 2.0', () => {
     return { load, requests };
   }
 
-  it('plays the default synth without requesting the sampler', async () => {
+  it.each(['settings', 'header', 'toolbar', 'no loader'])('plays offline with zero sample requests via %s', async origin => {
     vi.useFakeTimers();
     const { contexts, synth } = mockObsidianAudio();
     const { load } = deferredSampler();
-    const { plugin, mount } = mountPlugin({ loadSampledPiano: load });
+    const fetchSample = vi.fn();
+    vi.stubGlobal('fetch', fetchSample);
+    const { plugin, mount } = mountPlugin(origin === 'no loader' ? {} : { loadSampledPiano: load });
+    if (origin === 'settings') plugin.data = { defaultSound: 'builtin' };
     await plugin.onload();
-    const block = mount("c'4");
+    const block = mount(origin === 'header' ? "% notula: sound=builtin\nc'4" : "c'4");
+    if (origin === 'toolbar') block.sound!.fire('click');
     expect(contexts).toHaveLength(0);
-    expect(block.sound?.textContent).toBe('Synth');
+    expect(block.sound?.textContent).toBe(origin === 'no loader' ? 'Piano' : 'Synth');
     block.play!.fire('click');
     expect(load).not.toHaveBeenCalled();
+    expect(fetchSample).not.toHaveBeenCalled();
     expect(synth).toHaveBeenCalledTimes(2);
     expect(block.status?.hidden).toBe(true);
     plugin.onunload();
@@ -1102,12 +1109,13 @@ describe('Obsidian 2.0', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(['settings', 'header', 'toolbar'])('opts into the piano through %s and reuses it on the same block', async origin => {
+  it.each(['default', 'header', 'toolbar'])('loads the selected piano via %s on Play and reuses it on the same block', async origin => {
     vi.useFakeTimers();
-    const { contexts, synth } = mockObsidianAudio();
+    const { contexts, synth } = mockObsidianAudio('suspended');
     const { load, requests } = deferredSampler();
     const { plugin, mount, children } = mountPlugin({ loadSampledPiano: load });
-    if (origin === 'settings') plugin.data = { defaultSound: 'smplr' };
+    expect(DEFAULT_OBSIDIAN_SETTINGS.defaultSound).toBe('smplr');
+    if (origin !== 'default') plugin.data = { defaultSound: 'builtin' };
     await plugin.onload();
     const block = mount(origin === 'header' ? "% notula: sound=smplr\nc'4" : "c'4");
     if (origin === 'toolbar') block.sound!.fire('click');
@@ -1118,7 +1126,12 @@ describe('Obsidian 2.0', () => {
     block.play!.fire('click');
     expect(load).toHaveBeenCalledOnce();
     expect(load.mock.calls[0]?.[0]).toBe(contexts[0]);
+    expect(contexts[0]?.resume).toHaveBeenCalledBefore(load);
     expect(block.status?.textContent).toBe('Loading…');
+    block.speed.value = '0.75';
+    block.speed.fire('change');
+    expect(load).toHaveBeenCalledOnce();
+    expect(requests[0]?.signal.aborted).toBe(false);
     const backend = sampledVoice();
     requests[0]!.resolve(backend);
     await vi.advanceTimersByTimeAsync(0);
@@ -1159,7 +1172,7 @@ describe('Obsidian 2.0', () => {
           block.sound!.fire('click');
           break;
         case 'another block':
-          mount("d'4").play!.fire('click');
+          mount("% notula: sound=builtin\nd'4").play!.fire('click');
           break;
         case 'child unload':
           children[0]!.unload();
@@ -1281,6 +1294,56 @@ describe('Obsidian 2.0', () => {
     block.play!.fire('click');
     expect(block.status?.hidden).toBe(true);
     plugin.onunload();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['timeout', 'HTML response'])('falls back with the real piano loader on %s and can retry', async failure => {
+    vi.useFakeTimers();
+    const { contexts, synth } = mockObsidianAudio('suspended');
+    const arrayBuffer = vi.fn();
+    const fetchSample = vi.fn(async (_url: string, { signal }: { signal: AbortSignal }) => {
+      if (failure === 'timeout') {
+        return new Promise<never>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'text/html' }), arrayBuffer };
+    });
+    vi.stubGlobal('fetch', fetchSample);
+    const loadSampledPiano = vi.fn(loadGrandPiano);
+    const { plugin, mount } = mountPlugin({ loadSampledPiano });
+    await plugin.onload();
+    const block = mount("c'4");
+    expect(loadSampledPiano).not.toHaveBeenCalled();
+    expect(fetchSample).not.toHaveBeenCalled();
+    block.play!.fire('click');
+    expect(contexts[0]?.resume).toHaveBeenCalledBefore(loadSampledPiano);
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchSample).toHaveBeenCalled();
+    if (failure === 'timeout') {
+      await vi.advanceTimersByTimeAsync(2_499);
+      expect(block.status?.textContent).toBe('Loading…');
+      expect(synth).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(fetchSample.mock.calls.every(([, { signal }]) => signal.aborted)).toBe(true);
+    expect(block.status?.textContent).toBe('Offline fallback');
+    expect(synth).toHaveBeenCalledTimes(2);
+    block.speed.value = '0.75';
+    block.speed.fire('change');
+    expect(block.status?.textContent).toBe('Offline fallback');
+    expect(synth).toHaveBeenCalledTimes(4);
+    expect(loadSampledPiano).toHaveBeenCalledOnce();
+    block.play!.fire('click');
+    block.play!.fire('click');
+    expect(loadSampledPiano).toHaveBeenCalledTimes(2);
+    expect(contexts).toHaveLength(1);
+    expect(block.status?.textContent).toBe('Loading…');
+    plugin.onunload();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(contexts[0]?.close).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
 

@@ -164,7 +164,7 @@ export const mockObsidianModule = {
   Setting: MockSetting,
 };
 
-export function mockObsidianAudio() {
+export function mockObsidianAudio(initialState: AudioContextState = 'running') {
   const param = () => ({
     value: 0,
     cancelScheduledValues() {},
@@ -177,7 +177,7 @@ export function mockObsidianAudio() {
   const contexts: MockAudioContext[] = [];
   const synth = vi.fn(() => ({ ...node(), frequency: param(), start() {}, stop() {} }));
   class MockAudioContext {
-    state: AudioContextState = 'running';
+    state: AudioContextState = initialState;
     currentTime = 1;
     destination = node();
     createGain = () => ({ ...node(), gain: param() });
@@ -185,6 +185,7 @@ export function mockObsidianAudio() {
     createDynamicsCompressor = () => ({ ...node(), threshold: param(), ratio: param() });
     createStereoPanner = () => ({ ...node(), pan: param() });
     createOscillator = synth;
+    resume = vi.fn(async () => { this.state = 'running'; });
     close = vi.fn(async () => { this.state = 'closed'; });
 
     constructor() { contexts.push(this); }

@@ -8,7 +8,7 @@ export interface PlaybackBlock {
   begin(): void;
   play(player: NotulaPlayer, backend: AudioVoiceBackend | undefined, onEnd: () => void): void;
   status(message: '' | 'Loading…' | 'Offline fallback'): void;
-  reset(): void;
+  reset(keepSoundStatus?: boolean): void;
 }
 
 interface SampleLoad {
@@ -52,8 +52,18 @@ export class ObsidianPlayback {
     const session = { block, token: ++this.playbackToken };
     this.session = session;
     block.begin();
-    if (sampled) void this.playSampled(session);
+    if (sampled && this.loadSampledPiano) void this.playSampled(session, this.loadSampledPiano);
     else this.start(session, this.builtinPlayer ??= new NotulaPlayer());
+  }
+
+  restart(block: PlaybackBlock): void {
+    const session = this.session;
+    if (session?.block === block && session.player) {
+      session.player.stop();
+      block.reset(true);
+      block.begin();
+      this.start(session, session.player, this.sampledBackend?.voice);
+    }
   }
 
   stop(block: PlaybackBlock): void {
@@ -165,19 +175,19 @@ export class ObsidianPlayback {
     });
   }
 
-  private async playSampled(session: PlaybackSession): Promise<void> {
+  private async playSampled(session: PlaybackSession, loadPiano: LoadSampledPiano): Promise<void> {
     let load: SampleLoad | undefined;
     try {
       const AudioCtx = typeof window === 'undefined' ? undefined :
         window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!this.loadSampledPiano || !AudioCtx) {
+      if (!AudioCtx) {
         this.fallback(session);
         return;
       }
 
       const ctx = this.sampledContext ??= new AudioCtx();
       const player = this.sampledPlayer ??= new NotulaPlayer(ctx);
-      if (ctx.state !== 'running') {
+      if (typeof ctx.resume === 'function' && (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted')) {
         // Request resume during the original play gesture.
         void ctx.resume().catch(() => {});
       }
@@ -185,7 +195,7 @@ export class ObsidianPlayback {
         session.block.status('Loading…');
         const request = { block: session.block, controller: new AbortController(), failed: false };
         load = this.pendingLoad = request;
-        const backend = await this.loadSampledPiano(ctx, {
+        const backend = await loadPiano(ctx, {
           signal: request.controller.signal,
           onRuntimeError: () => this.runtimeFailure(request),
         });

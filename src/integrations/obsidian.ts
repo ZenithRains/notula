@@ -70,11 +70,11 @@ export interface NotulaObsidianSettings {
   readonly defaultSound?: SoundEngine;
 }
 
-export const DEFAULT_OBSIDIAN_SETTINGS: NotulaObsidianSettings = Object.freeze({
+export const DEFAULT_OBSIDIAN_SETTINGS = Object.freeze<Required<NotulaObsidianSettings>>({
   defaultZoom: 1,
   defaultView: 'wrap',
   defaultSpeed: 1,
-  defaultSound: 'builtin',
+  defaultSound: 'smplr',
 });
 
 interface SettingsTab {
@@ -213,7 +213,7 @@ function mountBlock(
   const getZoom = () => localZoom ?? header.zoom ?? host.getSettings().defaultZoom;
   const getView = () => localView ?? header.view ?? host.getSettings().defaultView;
   const getSpeed = () => localSpeed ?? header.speed ?? host.getSettings().defaultSpeed;
-  const getSound = () => localSound ?? header.sound ?? host.getSettings().defaultSound ?? 'builtin';
+  const getSound = () => localSound ?? header.sound ?? host.getSettings().defaultSound ?? DEFAULT_OBSIDIAN_SETTINGS.defaultSound;
   let rawWidth = el.clientWidth;
   const renderOptions = (): BlockRenderOptions => {
     const pxPerSp = baseOptions.pxPerSp * getZoom();
@@ -360,14 +360,14 @@ function mountBlock(
       if (message) secondary.classList.add('has-sound-status');
       else secondary.classList.remove('has-sound-status');
     },
-    reset() {
+    reset(keepSoundStatus) {
       timeline = undefined;
       activeIds = [];
       highlighter?.clear();
       scroll.cancel();
       setFollowPaused(false);
       setPlaying(false);
-      playbackBlock.status('');
+      if (!keepSoundStatus) playbackBlock.status('');
     },
     play(player, backend, onEnd) {
       if (getView() === 'panorama') scroll.to(0);
@@ -615,7 +615,7 @@ function mountBlock(
 
     const speedChanged = speed !== lastSpeed;
     lastSpeed = speed;
-    if (speedChanged && isActive()) startPlayback();
+    if (speedChanged) host.playback.restart(playbackBlock);
   }
   update();
 
@@ -664,7 +664,7 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
   class NotulaObsidianPlugin extends RuntimeBase {
     private readonly cleanups = new Set<() => void>();
     private readonly liveBlocks = new Set<() => void>();
-    private settings = DEFAULT_OBSIDIAN_SETTINGS;
+    private settings: NotulaObsidianSettings = DEFAULT_OBSIDIAN_SETTINGS;
     private saveQueue = Promise.resolve();
     private generation = 0;
     private readonly playback = new ObsidianPlayback(opts.loadSampledPiano);
@@ -710,9 +710,10 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
             value => plugin.saveSetting('defaultView', validView(value) ?? DEFAULT_OBSIDIAN_SETTINGS.defaultView));
           addDropdown('Default Speed', numericChoices(SPEEDS, defaultSpeed, speedLabel), String(defaultSpeed),
             value => plugin.saveSetting('defaultSpeed', Number(value)));
+          const defaultEngine = DEFAULT_OBSIDIAN_SETTINGS.defaultSound;
           addDropdown('Default Sound', [['builtin', 'Built-in Synth (Offline)'], ['smplr', 'Grand Piano (smplr)']],
-            defaultSound ?? 'builtin', value => plugin.saveSetting('defaultSound', validSound(value) ?? 'builtin'),
-            'Built-in Synth runs 100% offline. Grand Piano (smplr) downloads public-domain Steinway samples lazily when played and falls back offline if unavailable.');
+            defaultSound ?? defaultEngine, value => plugin.saveSetting('defaultSound', validSound(value) ?? defaultEngine),
+            'Grand Piano (smplr) is the default. It downloads public-domain Steinway samples from smpldsnds.github.io only when you press Play. If loading fails or takes about 2.5 seconds, playback uses Built-in Synth (Offline).');
         }
       }
       this.addSettingTab(new NotulaSettingsTab(this.app as NonNullable<T['app']>, this as unknown as T));

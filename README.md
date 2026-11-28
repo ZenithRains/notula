@@ -72,7 +72,7 @@ const svg = renderToString(source, { standalone: true });
 playScore(source, { bpm: 96 });
 ```
 
-The default voice is synthesized locally with Web Audio. See the [integration guide](docs/INTEGRATIONS.md#optional-sampled-piano) for sampled piano via `AudioVoiceBackend`.
+The npm entry `notula/audio` defaults to an offline Web Audio synth and has zero runtime dependencies. The npm package includes the `AudioVoiceBackend` interface for optional sampled instruments. [Integration guide](docs/INTEGRATIONS.md#optional-sampled-piano)
 
 ### Local Playground
 
@@ -82,11 +82,13 @@ Run these commands from a checkout and open the URL printed in the terminal.
 npm ci && npm run dev
 ```
 
+The Playground defaults to **Grand Piano (smplr)**. Rendering and editing scores make zero sample requests. Pressing **Play** fetches public-domain Steinway samples from `smpldsnds.github.io` when needed. If loading fails or reaches the 2.5-second timeout, playback switches automatically to the built-in synth and shows **Offline fallback**. Select **Built-in Piano (Offline)** in the sound menu for immediate local playback.
+
 Before the npm release, run `npm run build:lib` followed by `npm pack` and install the resulting tarball in your app. With Node.js 22.18 or later, run `npm run docs:assets` after the library build to regenerate the logo and previews.
 
 ## Obsidian playback
 
-The Obsidian plugin defaults to **Built-in Synth (Offline)** with zero network requests. Opting into **Grand Piano (smplr)** downloads public-domain Steinway samples from `smpldsnds.github.io` on Play. If samples are unavailable, playback falls back to the offline synth. [Plugin guide and network disclosure](examples/obsidian-plugin/README.md#playback-and-network-use)
+The Obsidian plugin also defaults to **Grand Piano (smplr)**, with the same Play-only sample downloads and 2.5-second loading timeout. Choose **Built-in Synth (Offline)** in **Default Sound**, select **Synth** in a block toolbar, or add `% notula: sound=builtin` to a block for local playback. The sampler ships with the Playground and the Obsidian plugin. [Plugin guide and network disclosure](examples/obsidian-plugin/README.md#playback-and-network-use)
 
 ## Dense chords
 
