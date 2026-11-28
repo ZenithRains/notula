@@ -329,3 +329,24 @@ body {
     border-bottom: 1px solid var(--border);
   }
 }
+
+.preview-pane {
+  min-width: 0;
+}
+
+.preview-stage.is-panorama svg {
+  max-width: none;
+  flex-shrink: 0;
+  cursor: grab;
+}
+
+.preview-stage.is-panning,
+.preview-stage.is-panning svg {
+  cursor: grabbing;
+  user-select: none;
+}
+
+#resumeFollowBtn {
+  margin-left: 8px;
+  white-space: nowrap;
+}
