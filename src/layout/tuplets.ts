@@ -102,6 +102,7 @@ export function layoutTuplets(
     const last = entries[entries.length - 1]!;
     const numPack = buildTupletNumeralGlyphs(tup.num, tup.den, metrics);
     const inkW = numPack.inkMaxX - numPack.inkMinX;
+    const numHalfH = (numPack.inkMaxY - numPack.inkMinY) / 2;
     let x0 = first.x + (first.col.heads[0]?.glyph.bbox.minX ?? first.col.leftExtent);
     let x1 = last.x + (last.col.heads[0]?.glyph.bbox.maxX ?? last.col.rightExtent);
     const minSpan = Math.max(1.5, inkW + TUPLET_CONSTANTS.numeralPadding + 0.6);
@@ -145,12 +146,16 @@ export function layoutTuplets(
     const rawSlope = (yLast - yFirst) / xSpan;
     const slope = Math.max(-TUPLET_CONSTANTS.maxSlope, Math.min(TUPLET_CONSTANTS.maxSlope, rawSlope));
 
-    const clearance = exactBeamMatch ? TUPLET_CONSTANTS.numToBeamGap : TUPLET_CONSTANTS.clearance;
+    const midX = (x0 + x1) / 2;
+    const numGap = exactBeamMatch ? TUPLET_CONSTANTS.numToBeamGap : 0.25;
+    const clearance = exactBeamMatch ? numHalfH + numGap : TUPLET_CONSTANTS.clearance;
     let lineY0 = dir === 1 ? -Infinity : Infinity;
     for (const entry of entries) {
       const colX = entry.x + 0.59;
+      // The numeral is flat, so an outward slope at the column cannot count toward its clearance.
+      const probeX = exactBeamMatch && dir * slope * (colX - midX) > 0 ? midX : colX;
       const extY = getColOuterY(entry);
-      const reqY0 = extY + dir * clearance - slope * (colX - x0);
+      const reqY0 = extY + dir * clearance - slope * (probeX - x0);
       lineY0 = dir === 1 ? Math.max(lineY0, reqY0) : Math.min(lineY0, reqY0);
     }
     for (const obs of extraObstacles) {
@@ -195,17 +200,15 @@ export function layoutTuplets(
       }
     }
 
-    const midX = (x0 + x1) / 2;
-    const numHalfH = (numPack.inkMaxY - numPack.inkMinY) / 2;
     const numMinX = midX - inkW / 2;
     const numMaxX = midX + inkW / 2;
     for (const obs of extraObstacles) {
       if (obs.maxX < numMinX - 0.1 || obs.minX > numMaxX + 0.1) continue;
       const midYNow = lineY0 + slope * (midX - x0);
-      if (dir === 1 && midYNow - numHalfH < obs.maxY + 0.25 && midYNow + numHalfH > obs.minY - 0.25) {
-        lineY0 += obs.maxY + 0.25 - (midYNow - numHalfH);
-      } else if (dir === -1 && midYNow + numHalfH > obs.minY - 0.25 && midYNow - numHalfH < obs.maxY + 0.25) {
-        lineY0 -= midYNow + numHalfH - (obs.minY - 0.25);
+      if (midYNow - numHalfH < obs.maxY + numGap && midYNow + numHalfH > obs.minY - numGap) {
+        lineY0 += dir === 1
+          ? obs.maxY + numGap - (midYNow - numHalfH)
+          : obs.minY - numGap - (midYNow + numHalfH);
       }
     }
     const midY = lineY0 + slope * (midX - x0);

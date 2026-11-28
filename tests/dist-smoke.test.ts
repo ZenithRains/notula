@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { ObsidianChildLike, ObsidianMarkdownContextLike } from '../src/integrations/obsidian.js';
+import { MockMarkdownRenderChild, mockMarkdownContext } from './helpers/obsidian.js';
 
 interface NodeFsLike {
   existsSync(path: string): boolean;
@@ -185,23 +187,11 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
 
     // Obsidian plugin smoke (per-block child cleanup + stage-only resize preserving Play/Stop button)
     const obsidianEntry = '../examples/obsidian-plugin/main.js';
-    const { default: NotulaObsidianPlugin } = (await import(obsidianEntry)) as {
-      default: new () => {
-        onload(plugin: {
-          registerMarkdownCodeBlockProcessor(
-            lang: string,
-            handler: (
-              source: string,
-              el: HTMLElement,
-              ctx: { addChild(c: { onunload(): void }): void }
-            ) => void
-          ): void;
-        }): void;
-        onunload(): void;
-      };
-    };
+    const { default: NotulaObsidianPlugin } =
+      (await import(obsidianEntry)) as typeof import('../examples/obsidian-plugin/main.js');
     const origDocument = (globalThis as { document?: unknown }).document;
     const origResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    const origWindow = (globalThis as { window?: unknown }).window;
     interface MockEl {
       className: string;
       textContent: string;
@@ -256,27 +246,36 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
         this.rec.disconnected = true;
       }
     };
+    let closedContexts = 0;
+    (globalThis as { window: unknown }).window = {
+      AudioContext: class {
+        state = 'suspended';
+        currentTime = 0;
+        resume() { return new Promise<void>(() => {}); }
+        close() {
+          this.state = 'closed';
+          closedContexts += 1;
+          return Promise.resolve();
+        }
+      },
+    };
     try {
       const obsPlugin = new NotulaObsidianPlugin();
       let registeredHandler:
-        | ((source: string, el: HTMLElement, ctx: { addChild(c: { onunload(): void }): void }) => void)
+        | ((source: string, el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void)
         | null = null;
       obsPlugin.onload({
         registerMarkdownCodeBlockProcessor(_lang, handler) {
-          registeredHandler = handler as typeof registeredHandler;
+          registeredHandler = handler;
         },
-      });
-      const blockEl = makeMockEl(600);
-      const childrenAdded: Array<{ load(): void; unload(): void; onunload(): void }> = [];
-      registeredHandler!("\\clef treble c'4 d'4 e'4 f'4 |.", blockEl as unknown as HTMLElement, {
-        addChild(c) {
-          childrenAdded.push(c as (typeof childrenAdded)[number]);
-        },
-      });
+      }, MockMarkdownRenderChild);
+      const blockEl = makeMockEl(0);
+      const childrenAdded: ObsidianChildLike[] = [];
+      registeredHandler!("\\clef treble c'4 d'4 e'4 f'4 |.", blockEl as unknown as HTMLElement,
+        mockMarkdownContext(blockEl, childrenAdded));
       expect(childrenAdded.length).toBe(1);
-      expect(typeof childrenAdded[0]!.load).toBe('function');
-      expect(typeof childrenAdded[0]!.unload).toBe('function');
-      childrenAdded[0]!.load();
+      let disposals = 0;
+      childrenAdded[0]!.register!(() => { disposals += 1; });
       expect(obsRecords.length).toBe(1);
       const wrap = blockEl.children[0]!;
       const toolbar = wrap.children[0]!;
@@ -290,10 +289,37 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       expect(playBtn.textContent).toBe('Stop');
       childrenAdded[0]!.unload();
       expect(obsRecords[0]!.disconnected).toBe(true);
-      obsPlugin.onunload();
+      const resizedSvg = stage.innerHTML;
+      obsRecords[0]!.cb([{ contentRect: { width: 960 } }]);
+      expect(stage.innerHTML).toBe(resizedSvg);
+      expect(disposals).toBe(1);
+
+      const earlyEl = makeMockEl();
+      let earlyChild: ObsidianChildLike | undefined;
+      registeredHandler!("c'4", earlyEl as unknown as HTMLElement, {
+        addChild(child) { earlyChild = child; },
+      });
+      earlyChild!.unload();
+      expect(obsRecords[1]!.disconnected).toBe(true);
+
+      for (let i = 0; i < 2; i += 1) {
+        const activeEl = makeMockEl();
+        registeredHandler!("c'4", activeEl as unknown as HTMLElement, mockMarkdownContext(activeEl, childrenAdded));
+        if (i === 1) activeEl.children[0]!.children[0]!.children[0]!.listeners['click']!();
+      }
+      const cleanupError = new Error('example child cleanup failed');
+      childrenAdded[1]!.register!(() => { throw cleanupError; });
+      expect(closedContexts).toBe(0);
+      expect(() => obsPlugin.onunload()).toThrow(cleanupError);
+      expect(obsRecords.every(({ disconnected }) => disconnected)).toBe(true);
+      expect(childrenAdded[2]).toMatchObject({ unloadCount: 1 });
+      expect(closedContexts).toBe(1);
+      expect(() => obsPlugin.onunload()).not.toThrow();
+      expect(closedContexts).toBe(1);
     } finally {
       (globalThis as { document?: unknown }).document = origDocument;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = origResizeObserver;
+      (globalThis as { window?: unknown }).window = origWindow;
     }
 
     // 16-bar Grand Staff reflow benchmark with active cross-system hairpins (< 250 ms)
@@ -369,10 +395,10 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     class MockPlugin {
       codeProcessors = new Map<
         string,
-        (source: string, el: HTMLElement, ctx: { addChild?(c: { onunload?(): void }): void }) => void
+        (source: string, el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void
       >();
       postProcessors: Array<
-        (el: HTMLElement, ctx: { addChild?(c: { onunload?(): void }): void }) => void
+        (el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void
       > = [];
       registered: Array<() => void> = [];
       registerMarkdownCodeBlockProcessor(
@@ -380,13 +406,13 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
         handler: (
           source: string,
           el: HTMLElement,
-          ctx: { addChild?(c: { onunload?(): void }): void }
+          ctx: ObsidianMarkdownContextLike
         ) => void
       ) {
         this.codeProcessors.set(lang, handler);
       }
       registerMarkdownPostProcessor(
-        processor: (el: HTMLElement, ctx: { addChild?(c: { onunload?(): void }): void }) => void
+        processor: (el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void
       ) {
         this.postProcessors.push(processor);
       }
@@ -399,7 +425,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
 
     const cjsMod: { exports: unknown } = { exports: {} };
     const fakeRequire = (spec: string) => {
-      if (spec === 'obsidian') return { Plugin: MockPlugin };
+      if (spec === 'obsidian') return { Plugin: MockPlugin, MarkdownRenderChild: MockMarkdownRenderChild };
       throw new Error(`Unexpected runtime require in dist-obsidian/main.js: ${spec}`);
     };
     const factory = new Function('require', 'module', 'exports', code) as (
@@ -409,10 +435,8 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     ) => void;
     factory(fakeRequire, cjsMod, cjsMod.exports);
 
-    const ExportedCtor = (
-      (cjsMod.exports as { default?: new () => MockPlugin })?.default ?? cjsMod.exports
-    ) as new () => MockPlugin;
-    expect(typeof ExportedCtor).toBe('function');
+    expect(typeof cjsMod.exports).toBe('function');
+    const ExportedCtor = cjsMod.exports as new () => MockPlugin;
 
     interface SmokeEl {
       tagName: string;
@@ -486,15 +510,11 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       expect(plugin.postProcessors.length).toBe(1);
 
       const blockEl = makeEl('div', '', '', 600);
-      const addedChildren: Array<{ onunload?(): void }> = [];
+      const addedChildren: ObsidianChildLike[] = [];
       plugin.codeProcessors.get('notula')!(
         "\\clef treble <c' e' g'>4 |.",
         blockEl as unknown as HTMLElement,
-        {
-          addChild(c) {
-            addedChildren.push(c);
-          },
-        }
+        mockMarkdownContext(blockEl, addedChildren)
       );
 
       const wrap = blockEl.children[0]!;
@@ -508,11 +528,15 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
 
       const inlineEl = makeEl('p');
       inlineEl.appendChild(makeEl('code', '', 'notula:F#m7'));
-      plugin.postProcessors[0]!(inlineEl as unknown as HTMLElement, {});
+      plugin.postProcessors[0]!(inlineEl as unknown as HTMLElement, mockMarkdownContext(inlineEl, addedChildren));
       expect(inlineEl.children[0]!.innerHTML).toContain('<path class="notula-glyph');
 
-      addedChildren[0]?.onunload?.();
+      expect(addedChildren).toHaveLength(2);
+      for (const child of addedChildren) expect(child).toBeInstanceOf(MockMarkdownRenderChild);
+      expect(plugin.registered).toEqual([]);
+      addedChildren[0]!.unload();
       plugin.onunload();
+      for (const child of addedChildren) expect(child).toMatchObject({ unloadCount: 1 });
     } finally {
       (globalThis as { document?: unknown }).document = origDoc;
     }

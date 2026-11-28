@@ -4,23 +4,16 @@ import {
   NotulaPlayer,
   type PlaybackHighlightController,
 } from 'notula/audio';
-
-interface MarkdownRenderChildLike {
-  readonly containerEl: HTMLElement;
-  load?(): void;
-  onload?(): void;
-  onunload(): void;
-  unload?(): void;
-}
-
-interface MarkdownPostProcessorContext {
-  addChild(child: MarkdownRenderChildLike): void;
-}
+import {
+  trackObsidianRenderChild,
+  type ObsidianMarkdownContextLike,
+  type ObsidianRenderChildCtor,
+} from '../../src/integrations/obsidian-child.js';
 
 interface ObsidianPluginLike {
   registerMarkdownCodeBlockProcessor(
     language: string,
-    handler: (source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) => void
+    handler: (source: string, el: HTMLElement, ctx: ObsidianMarkdownContextLike) => void
   ): void;
 }
 
@@ -45,7 +38,6 @@ function quantizeObsidianWidth(rawW: number, pxPerSp: number): number {
 
 export default class NotulaObsidianPlugin {
   private readonly player = new NotulaPlayer();
-  private readonly observers = new Set<ResizeObserver>();
   private readonly cleanups = new Set<() => void>();
   private readonly injectedStyleEls = new Set<HTMLStyleElement>();
   private activeBlock: {
@@ -80,7 +72,10 @@ export default class NotulaObsidianPlugin {
     }
   }
 
-  onload(plugin: ObsidianPluginLike = this as unknown as ObsidianPluginLike): void {
+  onload(
+    plugin: ObsidianPluginLike,
+    MarkdownRenderChild?: ObsidianRenderChildCtor
+  ): void {
     this.ensureHighlightStyle();
     plugin.registerMarkdownCodeBlockProcessor('notula', (source, el, ctx) => {
       const ownerDoc = el.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
@@ -112,7 +107,9 @@ export default class NotulaObsidianPlugin {
       stage.innerHTML = res.svg;
       let highlight = attachPlaybackHighlight(stage);
 
-      playBtn.addEventListener('click', () => {
+      let cleaned = false;
+      const onPlayClick = () => {
+        if (cleaned) return;
         if (this.activeBlock?.playBtn === playBtn && this.player.isPlaying()) {
           this.stopActiveBlock();
           return;
@@ -136,7 +133,8 @@ export default class NotulaObsidianPlugin {
             }
           },
         });
-      });
+      };
+      playBtn.addEventListener('click', onPlayClick);
 
       toolbar.appendChild(playBtn);
       wrap.appendChild(toolbar);
@@ -144,8 +142,10 @@ export default class NotulaObsidianPlugin {
       el.appendChild(wrap);
 
       let observer: ResizeObserver | null = null;
-      if (typeof ResizeObserver !== 'undefined') {
-        observer = new ResizeObserver((entries) => {
+      const Observer = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
+      if (Observer) {
+        observer = new Observer((entries) => {
+          if (!observer) return;
           const entry = entries[0];
           const rawW =
             entry?.contentRect && Number.isFinite(entry.contentRect.width)
@@ -174,51 +174,42 @@ export default class NotulaObsidianPlugin {
             }
           }
         });
-        this.observers.add(observer);
         observer.observe(el);
       }
 
-      const cleanup = (): void => {
+      trackObsidianRenderChild(el, ctx, this.cleanups, () => {
+        cleaned = true;
+        playBtn.removeEventListener?.('click', onPlayClick);
         if (this.activeBlock?.playBtn === playBtn) {
           this.stopActiveBlock();
         }
         highlight.dispose();
-        if (observer) {
-          observer.disconnect();
-          this.observers.delete(observer);
-          observer = null;
-        }
-        this.cleanups.delete(cleanup);
-      };
-      this.cleanups.add(cleanup);
-
-      ctx?.addChild?.({
-        containerEl: el,
-        load: () => {},
-        onload: () => {},
-        onunload: cleanup,
-        unload: cleanup,
-      });
+        const currentObserver = observer;
+        observer = null;
+        currentObserver?.disconnect();
+      }, MarkdownRenderChild);
     });
   }
 
   onunload(): void {
-    this.stopActiveBlock();
-    for (const cleanup of Array.from(this.cleanups)) {
-      cleanup();
-    }
-    for (const observer of Array.from(this.observers)) {
-      observer.disconnect();
-    }
-    this.observers.clear();
-    this.cleanups.clear();
-    for (const styleEl of Array.from(this.injectedStyleEls)) {
-      if (typeof styleEl.remove === 'function') {
-        styleEl.remove();
-      } else {
-        styleEl.parentNode?.removeChild?.(styleEl);
+    let firstError: unknown;
+    const styleCleanups = Array.from(this.injectedStyleEls, (styleEl) => () => {
+      if (typeof styleEl.remove === 'function') styleEl.remove();
+      else styleEl.parentNode?.removeChild?.(styleEl);
+    });
+    try {
+      for (const cleanup of [...Array.from(this.cleanups), () => this.player.dispose(), ...styleCleanups]) {
+        try {
+          cleanup();
+        } catch (err) {
+          firstError ??= err;
+        }
       }
+    } finally {
+      this.cleanups.clear();
+      this.injectedStyleEls.clear();
+      this.activeBlock = null;
     }
-    this.injectedStyleEls.clear();
+    if (firstError !== undefined) throw firstError;
   }
 }

@@ -2,7 +2,7 @@
 
 This zero-dependency TypeScript reference adapter demonstrates how to wire a `notula` fenced code block processor for Obsidian using **zero-font standalone SVG `<path>` rendering** and **built-in Web Audio playback**.
 
-To keep the core `notula` npm package strictly free of runtime dependencies, `examples/obsidian-plugin/main.ts` intentionally avoids importing the `obsidian` package directly and codes against structural interfaces (`ObsidianPluginLike` and a plain `MarkdownRenderChild`-shaped lifecycle object). Creating an installable Obsidian community plugin requires wrapping this adapter in a real `extends Plugin` entry class, instantiating Obsidian's `MarkdownRenderChild` for `ctx.addChild(...)`, and bundling `main.js` against the `obsidian` API (pre-built plugin packaging is tracked in `../../ROADMAP.md`).
+The reference adapter accepts Obsidian's `MarkdownRenderChild` constructor as the second argument to `adapter.onload(plugin, MarkdownRenderChild)`. Without that argument it uses a compatible component lifecycle. Run `npm run build:obsidian` to build the installable plugin with Reading View and Live Preview support.
 
 ## Usage in Obsidian Notes
 

@@ -779,7 +779,6 @@ export function buildPlaybackTimeline(
     const hasStaffHairpins = (staff.hairpins?.length ?? 0) > 0;
     const contourSegments: ContourSegment[] = [];
     const pushContourSegment = (seg: ContourSegment): void => {
-      if (!hasStaffHairpins) return;
       if (Number.isFinite(seg.t1) && !(seg.t1 > seg.t0 + 1e-12)) return;
       const prev = contourSegments[contourSegments.length - 1];
       if (
@@ -852,11 +851,9 @@ export function buildPlaybackTimeline(
       const step = steps[occIdx]!;
       const occTStart = occStartSec[occIdx]!;
       if (step.restoreOnEntry) {
-        if (hasStaffHairpins) {
-          flushContourUpTo(occTStart);
-          activeHp = null;
-          prevT = occTStart;
-        }
+        flushContourUpTo(occTStart);
+        activeHp = null;
+        prevT = occTStart;
         steadyVel = savedSteadyVel;
       }
       if (step.saveOnEntry) {
@@ -919,6 +916,9 @@ export function buildPlaybackTimeline(
           }
         }
         if (sliceDynamic) {
+          if (!hasStaffHairpins && sliceDynamic.kind !== 'sfz') {
+            flushContourUpTo(mapTimeSec(occIdx, sliceBeat, toNumber(sliceBeat)));
+          }
           if (sliceDynamic.kind === 'fp') {
             steadyVel = 0.46;
           } else if (sliceDynamic.kind !== 'sfz') {
@@ -995,20 +995,18 @@ export function buildPlaybackTimeline(
       }
     }
 
-    if (hasStaffHairpins) {
-      if (activeHp !== null) {
-        flushContourUpTo(activeHp.occ.t1);
-        steadyVel = activeHp.v1;
-        activeHp = null;
-      }
-      pushContourSegment({
-        t0: prevT,
-        t1: Infinity,
-        v0: steadyVel,
-        v1: steadyVel,
-        isHairpin: false,
-      });
+    if (activeHp !== null) {
+      flushContourUpTo(activeHp.occ.t1);
+      steadyVel = activeHp.v1;
+      activeHp = null;
     }
+    pushContourSegment({
+      t0: prevT,
+      t1: Infinity,
+      v0: steadyVel,
+      v1: steadyVel,
+      isHairpin: false,
+    });
 
     const absorbedTargets = new Set<string>();
 
@@ -1163,10 +1161,14 @@ export function buildPlaybackTimeline(
             priorMappedDur + Math.max(MIN_NOTE_DURATION_SEC, terminalMappedDur - cutSec);
           durationSec = Math.min(durationSec, breathCap);
         }
-        const velocity = Math.min(1.0, entry.attackVel * attackBoost);
         const rollIdx = arpeggioRanks ? arpeggioRanks[pIdx]! : 0;
         const pitchStartSec =
           arpeggioStepSec > 0 ? hostStartSec + rollIdx * arpeggioStepSec : hostStartSec;
+        const delayed = pitchStartSec > hostStartSec;
+        const velocity = delayed
+          ? Math.max(0, Math.min(1, sampleContourAt(contourSegments, pitchStartSec) *
+              (entry.sustainVel !== undefined ? 1 : attackBoost)))
+          : Math.min(1, entry.attackVel * attackBoost);
         const pitchDurSec =
           arpeggioStepSec > 0
             ? Math.max(0.04, durationSec - rollIdx * arpeggioStepSec)
@@ -1201,7 +1203,7 @@ export function buildPlaybackTimeline(
             startSec,
             durationSec,
             velocity: subVel,
-            ...(isFirst && entry.sustainVel !== undefined
+            ...(isFirst && !delayed && entry.sustainVel !== undefined
               ? { sustainVelocity: entry.sustainVel }
               : {}),
             ...(subContour ? { gainContour: subContour } : {}),
@@ -1218,7 +1220,7 @@ export function buildPlaybackTimeline(
             pitchDurSec,
             entry.beatSec
           );
-          const ornNonFirstVel = entry.sustainVel ?? velocity;
+          const ornNonFirstVel = delayed ? velocity : entry.sustainVel ?? velocity;
           for (let sIdx = 0; sIdx < slices.length; sIdx++) {
             const sl = slices[sIdx]!;
             emitSubdividedSlice(
