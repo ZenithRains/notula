@@ -98,7 +98,7 @@ const zh: Record<CopyKey, string> = {
   inlineEnd: '。',
   motifLabel: '四个音：C、D、E、G',
   aiLabel: '把这句发给豆包、DeepSeek、ChatGPT、Gemini 或 Claude',
-  aiPrompt: '读 https://zenithrains.github.io/notula/llms.txt，用 Notula 随机写一段古典或浪漫派钢琴小品。',
+  aiPrompt: '读 https://zenithrains.github.io/notula/llms.txt 后，用 Notula 随机写一段古典或浪漫派钢琴小品。',
   copy: '复制',
   installation: '安装',
   resources: '资源',
