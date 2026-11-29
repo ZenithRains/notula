@@ -136,6 +136,7 @@ function mergeSpan(a: Span, b: Span): Span {
 }
 
 const MAX_TEXT_LEN = 256;
+const MAX_HIGHLIGHT_TAG_LEN = 64;
 const clampText = (text: string): string => text.slice(0, MAX_TEXT_LEN).replace(/[\ud800-\udbff]$/u, '');
 
 export function parse(source: string): AstDocument {
@@ -148,6 +149,7 @@ export function parse(source: string): AstDocument {
   const warn = (c: string, m: string, s: Span): void => diag('warning', c, m, s);
 
   let idx = 0;
+  let tempoLexDiagIndex = 0;
   let nestingDepth = 0;
   const exceedsNestingLimit = (span: Span): boolean => {
     if (nestingDepth <= MAX_NESTING_DEPTH) return false;
@@ -201,6 +203,10 @@ export function parse(source: string): AstDocument {
     else if (t.type === 'rest' || t.type === 'spacer') value = t.type === 'rest' ? 'r' : 's';
     if (value !== undefined) {
       next();
+      if (value.length > MAX_HIGHLIGHT_TAG_LEN) {
+        err('PARSE_HIGHLIGHT_TAG_TOO_LONG', `Highlight tag exceeds ${MAX_HIGHLIGHT_TAG_LEN} UTF-16 code units`, t.span);
+        return null;
+      }
       return { value, span: t.span };
     }
     err('PARSE_EXPECTED_HIGHLIGHT_ROLE', 'Expected role/color', ctxSpan);
@@ -1151,11 +1157,15 @@ export function parse(source: string): AstDocument {
 
         if (!parseTempoBody()) break;
 
+        // Lexer diagnostics and tempo commands both arrive in source order.
+        while (tempoLexDiagIndex < lexDiags.length) {
+          const diagnostic = lexDiags[tempoLexDiagIndex]!;
+          if (diagnostic.severity === 'error' && diagnostic.span.start.offset >= cmd.span.end.offset) break;
+          tempoLexDiagIndex++;
+        }
         const nextOff = peek().type === 'eof' ? Infinity : peek().span.start.offset;
-        const tempoLexErr = lexDiags.find(
-          (d) => d.severity === 'error' && d.span.start.offset >= cmd.span.end.offset && d.span.start.offset < nextOff
-        );
-        if (tempoLexErr) {
+        const tempoLexErr = lexDiags[tempoLexDiagIndex];
+        if (tempoLexErr && tempoLexErr.span.start.offset < nextOff) {
           failTempo(tempoLexErr.span, 'Invalid char in \\tempo');
           break;
         }

@@ -73,8 +73,15 @@ function collectReachableFiles(entryPath: string): string[] {
   return Array.from(visited);
 }
 
+function readSourceMapSources(file: string): string[] {
+  const mapPath = `${file}.map`;
+  expect(fs.existsSync(mapPath)).toBe(true);
+  const map = JSON.parse(fs.readFileSync(mapPath, 'utf8')) as { sources: string[] };
+  return map.sources;
+}
+
 describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benchmark', () => {
-  it('breaks circular index<->integrations dependency and isolates audio bundle graph & sourcemaps', () => {
+  it('breaks circular index<->integrations dependency and isolates entry bundle graphs & sourcemaps', () => {
     expect(fs.existsSync(ENTRY_INDEX)).toBe(true);
     expect(fs.existsSync(ENTRY_AUDIO)).toBe(true);
     expect(fs.existsSync(ENTRY_INTEGRATIONS)).toBe(true);
@@ -83,6 +90,12 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(obsidianDeclaration).not.toMatch(/['"]obsidian['"]/);
     const integrationsClosure = collectReachableFiles(ENTRY_INTEGRATIONS);
     expect(integrationsClosure).not.toContain(ENTRY_INDEX);
+    for (const file of integrationsClosure) {
+      for (const src of readSourceMapSources(file)) {
+        expect(src).not.toMatch(/src\/audio\//);
+        expect(src).not.toMatch(/src\/lilypond\//);
+      }
+    }
 
     const audioClosure = collectReachableFiles(ENTRY_AUDIO);
     expect(audioClosure.length).toBeGreaterThanOrEqual(1);
@@ -94,17 +107,14 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       for (const spec of parseStaticSpecifiers(jsCode)) {
         expect(spec).not.toMatch(/layout|bravura-glyph-paths|integrations/);
       }
-      const mapPath = `${file}.map`;
-      expect(fs.existsSync(mapPath)).toBe(true);
-      const map = JSON.parse(fs.readFileSync(mapPath, 'utf8')) as { sources?: string[] };
-      const sources = map.sources ?? [];
-      for (const src of sources) {
+      for (const src of readSourceMapSources(file)) {
         expect(src).not.toMatch(/src\/layout\//);
         expect(src).not.toMatch(/bravura-glyph-paths/);
         expect(src).not.toMatch(/src\/integrations\//);
         expect(src).not.toMatch(/src\/micro\//);
         expect(src).not.toMatch(/src\/svg\//);
         expect(src).not.toMatch(/src\/render\.ts$/);
+        expect(src).not.toMatch(/src\/lilypond\//);
       }
     }
   });

@@ -442,6 +442,40 @@ it('discards stale sampled loads across rapid toggles, engine changes, source vi
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('rejects overlong highlight scopes and note tags without growing the SVG', () => {
+  const tag = 'x'.repeat(2_000);
+  const result = compile(String.raw`\hl ${tag} { c4@"${tag}" d4 }`);
+  expect(result.diagnostics.map(diagnostic => diagnostic.code)).toEqual([
+    'PARSE_HIGHLIGHT_TAG_TOO_LONG', 'PARSE_HIGHLIGHT_TAG_TOO_LONG',
+  ]);
+  expect(result.svg).toBe(compile('c4 d4').svg);
+
+  const customRole = 'secondaryDominantResolutionTarget';
+  expect(compile(`\\hl ${customRole} { c4 }`, { palette: { [customRole]: '#dc2626' } }).svg)
+    .toContain(`data-hl="${customRole}"`);
+
+  const boundary = '🎵'.repeat(32);
+  expect(compile(`c4@"${boundary}"`).svg).toContain(`data-hl="${boundary}"`);
+  expect(compile(`c4@"${boundary}x"`).svg).toBe(compile('c4').svg);
+});
+
+it('recovers from 4,000 tempo statements with lexer errors in under 500 ms', () => {
+  const source = String.raw`\tempo "x" # c4 `.repeat(4_000);
+  const start = performance.now();
+  const { statements, diagnostics } = parse(source);
+  expect(performance.now() - start).toBeLessThan(500);
+  expect(statements).toHaveLength(4_000);
+  expect(statements.every(statement => statement.kind === 'note')).toBe(true);
+  expect(diagnostics.filter(diagnostic => diagnostic.code === 'PARSE_INVALID_TEMPO')).toHaveLength(4_000);
+
+  // Verify inclusive command-end and exclusive next-token cursor boundaries.
+  const inclusive = parse(String.raw`\tempo# "A" c4`);
+  expect(inclusive.diagnostics.some(d => d.code === 'PARSE_INVALID_TEMPO')).toBe(true);
+  const exclusive = parse(String.raw`\tempo "A" c',4`);
+  expect(exclusive.statements.some(s => s.kind === 'tempo' && s.text === 'A')).toBe(true);
+  expect(exclusive.diagnostics.some(d => d.code === 'PARSE_INVALID_TEMPO')).toBe(false);
+});
+
 it.each(['above', 'below', 'tempo'] as const)('clamps a 5,000-character %s label before layout', kind => {
   const makeScore = (label: string) => kind === 'tempo'
     ? `\\tempo "${label}" 4 = 90 c'4 |.`
