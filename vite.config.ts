@@ -6,11 +6,11 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig(({ mode }) => ({
   plugins: [{
-    name: 'playground-license-notices',
+    name: 'site-static-files',
     apply: 'build',
     closeBundle() {
       mkdirSync(resolve('dist'), { recursive: true });
-      for (const filename of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+      for (const filename of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'llms.txt']) {
         copyFileSync(resolve(filename), resolve('dist', filename));
       }
     },
@@ -22,6 +22,9 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     target: 'safari14',
+    rollupOptions: {
+      input: { index: resolve('index.html') },
+    },
     assetsInlineLimit: filePath => basename(filePath) === 'logo-light.svg' ? false : undefined,
   },
   test: {

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Notula Dev Harness (40 Regression Presets &amp; Debug Overlay)</title>
+    <link rel="icon" type="image/svg+xml" href="./docs/assets/logo-light.svg" />
+    <link rel="stylesheet" href="./playground/dev.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-logo" src="./docs/assets/logo-light.svg" alt="" width="32" height="32" />
+        <span class="brand-title">Notula</span>
+        <span class="brand-sub">Clean-Room SMuFL Music Engraving Engine · MIT</span>
+      </div>
+      <div class="controls">
+        <label class="control">
+          <span>Mode</span>
+          <select id="modeSelect">
+            <option value="display" selected>Display Block</option>
+            <option value="compact">Compact-Inline</option>
+            <option value="micro">Micro-Inline</option>
+          </select>
+        </label>
+        <label class="control">
+          <input id="debugToggle" type="checkbox" />
+          <span>Debug Overlay (BBox / Anchors / sp)</span>
+        </label>
+        <label class="control">
+          <span>Zoom</span>
+          <input id="zoomRange" type="range" min="8" max="20" step="1" value="12" />
+          <span id="zoomValue" class="mono">12 px/sp</span>
+        </label>
+        <label class="control">
+          <input id="justifyToggle" type="checkbox" />
+          <span>Justify</span>
+          <input id="targetWidthInput" type="number" min="20" max="200" step="5" value="80" disabled />
+          <span>sp</span>
+        </label>
+        <label class="control">
+          <input id="wrapToggle" type="checkbox" />
+          <span>Wrap</span>
+          <input id="maxWidthInput" type="number" min="24" max="140" step="2" value="52" disabled />
+          <span>sp</span>
+        </label>
+        <label class="control"><input id="panoramaToggle" type="checkbox" /><span>Panorama</span></label>
+        <label class="control">
+          <input id="standaloneToggle" type="checkbox" />
+          <span>Standalone Paths (0-Font)</span>
+        </label>
+        <div class="control">
+          <button id="playBtn" type="button" class="btn btn-play">▶ Play</button>
+          <select id="speedSelect" aria-label="Playback speed">
+            <option value="0.5">0.5×</option>
+            <option value="0.75">0.75×</option>
+            <option value="1" selected>1×</option>
+            <option value="1.25">1.25×</option>
+            <option value="1.5">1.5×</option>
+          </select>
+          <select id="soundSelect" aria-label="Sound engine">
+            <option value="smplr" selected>Grand Piano (smplr)</option>
+            <option value="builtin">Built-in Piano (Offline)</option>
+          </select>
+          <span id="soundStatus" role="status"></span>
+          <input id="bpmInput" type="number" min="10" max="600" step="5" value="" placeholder="Auto" aria-label="BPM override" title="Leave empty for score tempo (\\tempo), or enter a fixed BPM override (10–600)" />
+          <span id="bpmHint" class="mono">BPM (Auto)</span>
+        </div>
+        <button id="copySvgBtn" type="button" class="btn">Copy SVG</button>
+        <button id="downloadSvgBtn" type="button" class="btn">Download .svg</button>
+      </div>
+    </header>
+
+    <section class="presets-bar" id="presetsBar"></section>
+
+    <main class="workspace">
+      <section class="pane editor-pane">
+        <div class="pane-header">
+          <span>DSL Input (LilyPond-like)</span>
+          <span id="metricsBadge" class="badge"></span>
+        </div>
+        <textarea id="dslInput" spellcheck="false"></textarea>
+        <div class="diagnostics-pane">
+          <div class="pane-header">
+            <span>Diagnostics &amp; IR Summary</span>
+            <span id="diagCount" class="mono"></span>
+          </div>
+          <ul id="diagList"></ul>
+        </div>
+      </section>
+
+      <section class="pane preview-pane">
+        <div class="pane-header">
+          <span>Engraved Output (Pure sp LayoutTree → SVG)</span>
+          <span id="layoutStats" class="mono"></span>
+          <button id="resumeFollowBtn" type="button" class="btn" hidden>Resume follow</button>
+        </div>
+        <div id="previewStage" class="preview-stage" role="region" aria-label="Score preview"></div>
+        <section class="prose-showcase" id="proseShowcase">
+          <div class="prose-showcase-header">Inline Prose Showcase (Compact-Inline &amp; Micro-Inline)</div>
+          <div id="proseBody" class="prose-body"></div>
+        </section>
+      </section>
+    </main>
+
+    <script type="module" src="./playground/dev.ts"></script>
+  </body>
+</html>

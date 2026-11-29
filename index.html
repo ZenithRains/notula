@@ -1,108 +1,179 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Notula — 乐谱界 KaTeX 实时排版实验室</title>
+    <title>Notula</title>
+    <meta name="description" content="Write sheet music in plain text. Render, play, and export it with Notula." />
     <link rel="icon" type="image/svg+xml" href="./docs/assets/logo-light.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap"
+    />
     <link rel="stylesheet" href="./playground/style.css" />
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">
-        <img class="brand-logo" src="./docs/assets/logo-light.svg" alt="" width="32" height="32" />
-        <span class="brand-title">Notula</span>
-        <span class="brand-sub">Clean-Room SMuFL Music Engraving Engine · MIT</span>
-      </div>
-      <div class="controls">
-        <label class="control">
-          <span>Mode</span>
-          <select id="modeSelect">
-            <option value="display" selected>Display Block</option>
-            <option value="compact">Compact-Inline</option>
-            <option value="micro">Micro-Inline</option>
-          </select>
-        </label>
-        <label class="control">
-          <input id="debugToggle" type="checkbox" />
-          <span>Debug Overlay (BBox / Anchors / sp)</span>
-        </label>
-        <label class="control">
-          <span>Zoom</span>
-          <input id="zoomRange" type="range" min="8" max="20" step="1" value="12" />
-          <span id="zoomValue" class="mono">12 px/sp</span>
-        </label>
-        <label class="control">
-          <input id="justifyToggle" type="checkbox" />
-          <span>Justify</span>
-          <input id="targetWidthInput" type="number" min="20" max="200" step="5" value="80" disabled />
-          <span>sp</span>
-        </label>
-        <label class="control">
-          <input id="wrapToggle" type="checkbox" />
-          <span>Wrap</span>
-          <input id="maxWidthInput" type="number" min="24" max="140" step="2" value="52" disabled />
-          <span>sp</span>
-        </label>
-        <label class="control"><input id="panoramaToggle" type="checkbox" /><span>Panorama</span></label>
-        <label class="control">
-          <input id="standaloneToggle" type="checkbox" />
-          <span>Standalone Paths (0-Font)</span>
-        </label>
-        <div class="control">
-          <button id="playBtn" type="button" class="btn btn-play">▶ Play</button>
-          <select id="speedSelect" aria-label="Playback speed">
-            <option value="0.5">0.5×</option>
-            <option value="0.75">0.75×</option>
-            <option value="1" selected>1×</option>
-            <option value="1.25">1.25×</option>
-            <option value="1.5">1.5×</option>
-          </select>
-          <select id="soundSelect" aria-label="Sound engine">
-            <option value="smplr" selected>Grand Piano (smplr)</option>
-            <option value="builtin">Built-in Piano (Offline)</option>
-          </select>
-          <span id="soundStatus" role="status"></span>
-          <input id="bpmInput" type="number" min="10" max="600" step="5" value="" placeholder="Auto" aria-label="BPM override" title="Leave empty for score tempo (\\tempo), or enter a fixed BPM override (10–600)" />
-          <span id="bpmHint" class="mono">BPM (Auto)</span>
-        </div>
-        <button id="copySvgBtn" type="button" class="btn">Copy SVG</button>
-        <button id="downloadSvgBtn" type="button" class="btn">Download .svg</button>
+    <header class="hero">
+      <div class="page-width hero-inner">
+        <button id="langToggle" type="button" class="lang-toggle" lang="zh-CN">中文</button>
+        <h1 class="wordmark" aria-label="Notula">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 207.5 64" width="207.5" height="64" aria-hidden="true">
+            <path fill="#FFFFFF" d="M23.15 6 H24.5
+              C28.33 26.46 47.09 22.56 54.85 51.26 V6 H57.05 V56.5 H55.28
+              C52.41 34.19 30.33 33.71 25.35 12.7 V49.09
+              C25.35 53.45 21.34 57.39 16.4 57.89
+              C11.46 58.4 7.45 55.27 7.45 50.91
+              C7.45 46.55 11.46 42.61 16.4 42.11
+              C18.99 41.84 21.45 42.58 23.15 44.13 Z"/>
+            <circle fill="#F05252" cx="30.05" cy="48.35" r="2.1"/>
+            <path fill="#FFFFFF" fill-rule="evenodd" transform="translate(63 0)" d="M15.8 24.5
+              C24.7 24.5 30.4 30.9 30.4 39.67 C30.4 49.55 23.8 56.5 14.48 56.5
+              C5.88 56.5 0 50.34 0 41.34 C0 31.64 6.61 24.5 15.8 24.5 Z
+              M14.67 26.55 C8.68 26.55 6.11 32.9 6.11 40.12
+              C6.11 47.72 9.44 54.42 15.75 54.42 C21.72 54.42 24.28 48.23 24.28 40.87
+              C24.28 33.11 20.9 26.55 14.67 26.55 Z"/>
+            <path fill="#FFFFFF" transform="translate(96.3 0)" d="M5 20.8 L9.93 16.37 H10.61 V25.2
+              H18.39 L17.69 27.97 H10.61 V46.54 C10.61 50.78 11.55 53.08 14.28 53.08
+              C15.64 53.08 16.87 52.55 18.07 51.7 L19 53.14
+              C16.65 55.31 14.47 56.5 11.51 56.5 C6.89 56.5 5 53.35 5 48.69 V27.97
+              H0 V26.78 L2.22 25.2 H4.15 Q5 25.2 5 24.35 Z"/>
+            <path fill="#FFFFFF" transform="translate(117.9 0)" d="M0 26.23 L10.08 24.55 H10.62 V44.71
+              C10.62 49.83 12.37 52.63 16.54 52.63 C19.07 52.63 21.02 51.42 22.46 49.82
+              V31.76 C22.46 28.55 21.85 28.18 17.71 27.69 V26.23 L27.68 24.55 H28.23 V50.71
+              C28.23 53.95 29.05 54.48 32.1 54.91 V56.5 H22.46 V52.13
+              C19.73 54.65 16.6 56.5 13.06 56.5 C7.52 56.5 4.85 52.53 4.85 46.55 V31.76
+              C4.85 28.55 4.24 28.18 0 27.69 Z"/>
+            <path fill="#FFFFFF" transform="translate(153.6 0)" d="M0 9.72 L10.17 7.4 H10.72 V50.71
+              C10.72 53.95 11.52 54.48 15.32 54.91 V56.5 H0 V54.91
+              C4.03 54.45 4.91 53.95 4.91 50.71 V15.37 C4.91 12.21 4.22 11.68 0 11.3 Z"/>
+            <path fill="#FFFFFF" fill-rule="evenodd" transform="translate(172.1 0)" d="M14.13 24.5
+              C21.2 24.5 24.2 28.8 24.2 35.1 V48.1 C24.2 51.48 24.88 53.18 26.53 53.18
+              C27.17 53.18 27.97 52.84 28.57 52.31 L29.4 53.76
+              C27.81 55.19 26.05 56.5 23.78 56.5 C21.13 56.5 19.45 54.73 18.88 52.15
+              C16.14 54.68 12.88 56.5 9.22 56.5 C3.8 56.5 0 52.99 0 48.44
+              C0 43.48 2.93 41.21 9.1 39.36 L18.56 36.46 V34.66
+              C18.56 29.77 16.9 26.66 12.97 26.66 C9.81 26.66 7.61 28.27 6.84 31.1
+              C6.33 33.02 5.36 34.5 3.49 34.5 C1.83 34.5 0.83 33.45 0.83 32.05
+              C0.83 28.47 8.59 24.5 14.13 24.5 Z
+              M18.56 38.64 L11.6 41.01 C7.64 42.36 6.02 44.26 6.02 47.35
+              C6.02 50.72 8.1 52.86 11.19 52.86 C13.71 52.86 16.17 51.66 18.56 49.87 Z"/>
+          </svg>
+        </h1>
+        <p class="tagline" data-i18n="tagline">I want my AI to write real sheet music!</p>
+        <nav class="hero-links" aria-label="Notula">
+          <a href="https://community.obsidian.md/plugins/notula-scores" target="_blank" rel="noopener" data-i18n="obsidianPlugin">Obsidian Plugin</a>
+          <a href="https://github.com/ZenithRains/notula/blob/main/docs/SYNTAX.md" target="_blank" rel="noopener" data-i18n="syntax">Syntax</a>
+          <a href="https://github.com/ZenithRains/notula" target="_blank" rel="noopener">GitHub</a>
+        </nav>
       </div>
     </header>
 
-    <section class="presets-bar" id="presetsBar"></section>
-
-    <main class="workspace">
-      <section class="pane editor-pane">
-        <div class="pane-header">
-          <span>DSL Input (LilyPond-like)</span>
-          <span id="metricsBadge" class="badge"></span>
-        </div>
-        <textarea id="dslInput" spellcheck="false"></textarea>
-        <div class="diagnostics-pane">
-          <div class="pane-header">
-            <span>Diagnostics &amp; IR Summary</span>
-            <span id="diagCount" class="mono"></span>
+    <main>
+      <section class="live-band" aria-label="Notula">
+        <div class="page-width live-box">
+          <div class="editor">
+            <div class="panel-header">
+              <label for="dslInput" data-i18n="editorLabel">Type a score:</label>
+              <div class="panel-controls">
+                <select id="presetSelect" aria-label="Score preset" data-i18n-label="presetLabel">
+                  <option value="" hidden disabled data-i18n="custom">Custom score</option>
+                  <option value="chopin" selected data-i18n="chopin">Chopin Fantaisie-Impromptu</option>
+                  <option value="liszt" data-i18n="liszt">Liszt La Campanella</option>
+                  <option value="rachmaninoff" data-i18n="rachmaninoff">Rachmaninoff Op. 3 No. 2</option>
+                </select>
+                <button id="pasteRenderBtn" type="button" data-i18n="paste">Paste</button>
+              </div>
+            </div>
+            <textarea id="dslInput" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="soft"></textarea>
+            <ul id="diagBar" class="diagnostics" aria-live="polite" hidden></ul>
           </div>
-          <ul id="diagList"></ul>
+
+          <div class="preview">
+            <div class="panel-header">
+              <h2 id="scoreHeading" data-i18n="scoreLabel">Rendered with Notula:</h2>
+              <div class="panel-controls">
+                <button id="playBtn" type="button">▶ Play</button>
+                <select id="speedSelect" aria-label="Playback speed" data-i18n-label="speedLabel">
+                  <option value="0.5">0.5×</option>
+                  <option value="0.75">0.75×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                </select>
+                <select id="soundSelect" aria-label="Sound engine" data-i18n-label="soundLabel">
+                  <option value="smplr" selected data-i18n="sampled">Grand piano</option>
+                  <option value="builtin" data-i18n="builtin">Built-in piano</option>
+                </select>
+                <select id="layoutSelect" aria-label="Score layout" data-i18n-label="layoutLabel">
+                  <option value="wrap" selected data-i18n="layoutWrap">Wrap</option>
+                  <option value="panorama" data-i18n="layoutPanorama">Panorama</option>
+                </select>
+                <button id="resumeFollowBtn" type="button" class="follow-btn" hidden data-i18n="resumeFollow">Follow</button>
+                <button id="exportPngBtn" type="button" data-i18n="savePng">Save PNG</button>
+              </div>
+            </div>
+            <span id="soundStatus" class="sound-status" role="status"></span>
+            <div id="previewStage" class="preview-stage" role="region" aria-labelledby="scoreHeading"></div>
+          </div>
         </div>
       </section>
 
-      <section class="pane preview-pane">
-        <div class="pane-header">
-          <span>Engraved Output (Pure sp LayoutTree → SVG)</span>
-          <span id="layoutStats" class="mono"></span>
-          <button id="resumeFollowBtn" type="button" class="btn" hidden>Resume follow</button>
-        </div>
-        <div id="previewStage" class="preview-stage" role="region" aria-label="Score preview"></div>
-        <section class="prose-showcase" id="proseShowcase">
-          <div class="prose-showcase-header">Inline Prose Showcase (Compact-Inline &amp; Micro-Inline)</div>
-          <div id="proseBody" class="prose-body"></div>
+      <div class="lower-band">
+        <section class="lower-block inline-block" aria-labelledby="inlineHeading">
+          <h2 id="inlineHeading" data-i18n="inlineHeading">Sheet music right in your notes, just like math!</h2>
+          <p class="inline-demo">
+            <span data-i18n="inlineStart">For example: in G major,</span> <span class="inline-score" id="inlineChord" role="img" aria-label="F sharp"></span> <span data-i18n="inlineBetween">resolves to tonic, with</span> <span class="inline-score" id="inlineRoman" role="img" aria-label="V 6/5 of V"></span><span data-i18n="inlineNoteSep">,</span> <span class="inline-score" id="inlineNote" role="img" aria-label="Dotted quarter note"></span><span data-i18n="inlineAnd">, or a motif</span> <span class="inline-score" id="inlineMotif" role="img" aria-label="Four notes: C, D, E, G" data-i18n-label="motifLabel"></span><span data-i18n="inlineEnd">.</span>
+          </p>
         </section>
-      </section>
+
+        <section class="lower-block ai-block" aria-labelledby="aiHeading">
+          <h2 id="aiHeading" data-i18n="aiLabel">Paste this into ChatGPT, Claude, Gemini, or DeepSeek</h2>
+          <div class="copy-line">
+            <input id="aiPrompt" readonly aria-labelledby="aiHeading" value="Read https://zenithrains.github.io/notula/llms.txt and write a short Classical or Romantic piano piece in Notula." />
+            <button id="copyPromptBtn" type="button" class="copy-primary" data-i18n="copy">Copy</button>
+          </div>
+        </section>
+
+        <nav class="lower-actions" aria-label="Get Notula" data-i18n-label="installation">
+          <a
+            href="https://community.obsidian.md/plugins/notula-scores"
+            target="_blank"
+            rel="noopener"
+            data-i18n="obsidianPlugin"
+          >Obsidian Plugin</a>
+          <a
+            href="https://github.com/ZenithRains/notula/blob/main/docs/SYNTAX.md"
+            target="_blank"
+            rel="noopener"
+            data-i18n="syntax"
+          >Syntax</a>
+          <a href="https://github.com/ZenithRains/notula" target="_blank" rel="noopener">GitHub</a>
+        </nav>
+      </div>
     </main>
 
+    <footer class="site-footer">
+      <div class="page-width footer-inner">
+        <div class="footer-meta">
+          <span>Created by <a href="https://zenithrains.github.io/" target="_blank" rel="noopener" data-i18n="author">ZenithRains</a></span>
+          <span class="footer-sep" aria-hidden="true">·</span>
+          <a href="./LICENSE">MIT License</a>
+          <span class="footer-sep" aria-hidden="true">·</span>
+          <span>Bravura (SIL OFL)</span>
+        </div>
+        <nav class="footer-nav" aria-label="Resources" data-i18n-label="resources">
+          <a href="https://github.com/ZenithRains/notula/blob/main/docs/SYNTAX.md" target="_blank" rel="noopener" data-i18n="syntax">Syntax</a>
+          <span class="footer-sep" aria-hidden="true">·</span>
+          <a href="./llms.txt">llms.txt</a>
+          <span class="footer-sep" aria-hidden="true">·</span>
+          <a href="https://github.com/ZenithRains/notula" target="_blank" rel="noopener">GitHub</a>
+        </nav>
+      </div>
+    </footer>
+
+    <div id="toast" class="toast" role="status"></div>
     <script type="module" src="./playground/main.ts"></script>
   </body>
 </html>

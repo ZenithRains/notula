@@ -183,6 +183,32 @@ export const liebestraumCadenza = String.raw`\grandStaff {
 }
 `;
 
+// Liszt, La Campanella, S. 141 No. 3, first four full bars of the theme.
+// The right hand uses one voice for the melody and alternating bell notes.
+// https://github.com/musetrainer/library/blob/master/scores/La_Campanella_-_Grandes_Etudes_de_Paganini_No._3_-_Franz_Liszt.mxl
+export const laCampanella = String.raw`\grandStaff {
+  \staff {
+    \clef treble \key gis \minor \time 6/8
+    \ottava 1
+    b''16\p-.[ dis''''-. b''-. dis''''-. ais''-. dis''''-.]
+    gis''16[ dis''''-. fisis''-. dis''''-. gis''-. dis''''-.] |
+    ais''16[ dis''''-. dis'' dis''''-. \ottava 0 dis'' dis'''-.]
+    e''16-.[ dis'''-. dis''-. dis'''-. cis''-. dis'''-.] |
+    b'16-.[ dis'''-. b'-. dis'''-. ais'-. dis'''-.]
+    gis'16-.[ dis'''-. fisis'-. dis'''-. gis'-. dis'''-.] |
+    ais'16-.[ dis'''-. dis'-. dis''-. \ottava 1 dis''-. dis'''-.]
+    dis'''16-.[ dis''''-. dis'''-. dis''''-. cis'''-. dis''''-.] \ottava 0 |
+  }
+  \staff {
+    \clef treble \key gis \minor \time 6/8
+    <gis dis' b'>8-. r4 <b gis' dis''>8-. r4 |
+    <dis' ais' fisis''>8-. r4 <fisis' ais'>8-. r4 |
+    gis'8-. r4 <b cisis' eis'>8-. r4 |
+    <dis' fisis'>8-. r8 r2 |
+  }
+}
+`;
+
 // Rachmaninoff, Prelude in C-sharp minor, Op. 3 No. 2, first four bars of Tempo primo.
 // A. Gutheil (Moscow, 1893), plate A. 6516 G., pp. 4 and 5, later printing.
 // 2-staff piano reduction of the four-staff original, preserving both hands' pitches.
@@ -226,4 +252,40 @@ export const rachmaninoffPrelude = String.raw`\grandStaff {
     } >>
   }
 }
+`;
+
+// Chopin, Fantaisie-Impromptu in C-sharp minor, Op. 66, mm. 5 to 8.
+// Pitches and rhythms follow Scholtz, via the public-domain Mutopia score.
+// The left-hand sextuplets are written as pairs of triplets.
+// https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1693
+export const fantaisieImpromptu = String.raw`\grandStaff {
+  \staff {
+    \clef treble \key cis \minor \time C|
+    r16 gis'\p[( a' gis'] fisis'[ gis' cis'' e'']
+    dis''[ cis'' dis'' cis''] bis'[ cis'' e'' gis'']) |
+    r16 gis'[( a' gis'] fisis'[ gis' cis'' e'']
+    dis''[ cis'' dis'' cis''] bis'[ cis'' e'' gis'']) |
+    r16 a'[( cis'' dis''] fis''[ a'' cis''' dis''']
+    \ottava 1 b'''[ a''' gis''' fis'''] e'''[ dis''' fis''' cis''']) \ottava 0 |
+    bis''16[( dis''' a'' gis''] fis''[ a'' e'' dis''])
+    fis''[( cis'' bis' dis''] a'[ gis' b' a']) |
+  }
+  \staff {
+    \clef bass \key cis \minor \time C|
+    \tuplet 3/2 { cis8[ gis cis'] } \tuplet 3/2 { e'8[ cis' gis] }
+    \tuplet 3/2 { e8[ gis cis'] } \tuplet 3/2 { e'8[ cis' gis] } |
+    \tuplet 3/2 { cis8[ gis cis'] } \tuplet 3/2 { e'8[ cis' gis] }
+    \tuplet 3/2 { e8[ gis cis'] } \tuplet 3/2 { e'8[ cis' gis] } |
+    \tuplet 3/2 { dis8[ a cis'] } \tuplet 3/2 { fis'8[ cis' a] }
+    \tuplet 3/2 { fis8[ cis' dis'] } \tuplet 3/2 { a'8[ dis' cis'] } |
+    \tuplet 3/2 { gis,8[ dis fis] } \tuplet 3/2 { bis8[ fis dis] }
+    \tuplet 3/2 { gis,8[ dis fis] } \tuplet 3/2 { bis8[ fis dis] } |
+  }
+}
+`;
+
+export const bachMinuet = String.raw`% Christian Petzold, Minuet in G from the Notebook for Anna Magdalena Bach
+\clef treble \key g \major \time 3/4
+d''4 g'8 a' b' c'' | d''4 g'4 g'4 |
+e''4 c''8 d'' e'' fis'' | g''4 g'4 g'4 |
 `;
