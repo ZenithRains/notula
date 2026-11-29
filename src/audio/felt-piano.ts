@@ -50,18 +50,22 @@ function getFeltAssets(ctx: AudioContext): FeltContextAssets {
   }
 
   if (isFn(ctx.createConvolver) && isFn(ctx.createBuffer)) {
-    const irLen = Math.max(256, Math.round(sampleRate * 1.35));
+    const irLen = Math.max(256, Math.round(sampleRate * 1.6));
     const reverb = ctx.createBuffer(2, irLen, sampleRate);
     for (let ch = 0; ch < 2; ch++) {
       const data = reverb.getChannelData(ch);
       const rng = { s: ch === 0 ? 0x13579bdf : 0x2468ace1 };
-      let lp = 0;
+      let lp1 = 0;
+      let lp2 = 0;
       for (let i = 0; i < irLen; i++) {
-        const t = i / irLen;
-        const decay = 0.65 * Math.exp(-t * 4.2) + 0.35 * Math.exp(-t * 10.5);
-        const alpha = 0.48 - 0.34 * t;
-        lp += (nextRand(rng) - lp) * alpha;
-        data[i] = lp * decay;
+        const tSec = i / sampleRate;
+        const preFade = Math.min(1, tSec / 0.018);
+        const decay = 0.65 * Math.exp(-tSec * 3.8) + 0.35 * Math.exp(-tSec * 1.7);
+        const damp = Math.min(0.94, 0.62 + tSec * 0.22);
+        const alpha = 1 - damp;
+        lp1 += (nextRand(rng) - lp1) * alpha;
+        lp2 += (lp1 - lp2) * alpha;
+        data[i] = lp2 * decay * preFade;
       }
     }
     assets.reverb = reverb;
@@ -78,24 +82,13 @@ export function buildFeltMasterBus(ctx: AudioContext, volume: number): FeltMaste
 
   const masterGain = ctx.createGain();
   masterGain.gain.value = volume;
-
-  if (isFn(ctx.createWaveShaper)) {
-    const limiterInput = ctx.createGain();
-    limiterInput.gain.value = 0.5;
-    const limiter = ctx.createWaveShaper();
-    limiter.curve = Float32Array.of(-0.97, -0.9, -0.75, -0.48, 0, 0.48, 0.75, 0.9, 0.97);
-    compressor.connect(limiterInput);
-    limiterInput.connect(limiter);
-    limiter.connect(masterGain);
-  } else {
-    compressor.connect(masterGain);
-  }
+  compressor.connect(masterGain);
   masterGain.connect(ctx.destination);
 
   let input: AudioNode = compressor;
   const assets = getFeltAssets(ctx);
   if (assets.reverb && isFn(ctx.createConvolver)) {
-    const wet = 0.18;
+    const wet = 0.22;
     const split = ctx.createGain();
     const dryGain = ctx.createGain();
     dryGain.gain.value = 1 - wet * 0.35;
@@ -114,14 +107,14 @@ export function buildFeltMasterBus(ctx: AudioContext, volume: number): FeltMaste
   if (isFn(ctx.createBiquadFilter)) {
     const lowShelf = ctx.createBiquadFilter();
     lowShelf.type = 'lowshelf';
-    lowShelf.frequency.value = 170;
-    if (lowShelf.gain) lowShelf.gain.value = 1.8;
+    lowShelf.frequency.value = 185;
+    if (lowShelf.gain) lowShelf.gain.value = 2.2;
 
     const midDip = ctx.createBiquadFilter();
     midDip.type = 'peaking';
     midDip.frequency.value = 3200;
     if (midDip.Q) midDip.Q.value = 1.0;
-    if (midDip.gain) midDip.gain.value = -3.0;
+    if (midDip.gain) midDip.gain.value = -3.2;
 
     const highShelf = ctx.createBiquadFilter();
     highShelf.type = 'highshelf';
@@ -161,15 +154,18 @@ export function scheduleFeltNote(
   const dur = ev.isGrace
     ? durationSec * 0.72
     : Math.max(0.004 / rate, durationSec * (ev.sustainVelocity === undefined ? 0.96 : 1));
-  const attack = Math.min(ev.isGrace ? 0.004 : 0.008, dur * 0.25);
+  const hash = Math.imul(ev.midi * 1009 + Math.round(ev.startSec * 1000), 2654435761) >>> 24;
+  const effVel = clamp(safeVel * (0.98 + 0.04 * hash / 255), 0.01, 1);
+  const attack = ev.isGrace
+    ? Math.min(0.004, dur * 0.25)
+    : Math.min(dur * 0.25, 0.006 + (1 - effVel) * 0.009);
   const naturalDecay = 4.6 - reg * 3.1;
-  const release = clamp(dur * 0.55, 0.08, 0.20 + (1 - reg) * 0.16);
+  const release = ev.isGrace
+    ? Math.max(0.06, durationSec - dur)
+    : Math.max(0.16, Math.min(0.42, 0.22 + (1 - reg) * 0.20));
   const attackEnd = startTime + attack;
   const noteEnd = startTime + dur;
   const stopTime = noteEnd + release;
-
-  const hash = Math.imul(ev.midi * 1009 + Math.round(ev.startSec * 1000), 2654435761) >>> 24;
-  const effVel = clamp(safeVel * (0.98 + 0.04 * hash / 255), 0.01, 1);
   const peakGain = 0.24 * effVel;
 
   const env = ctx.createGain();
@@ -187,8 +183,16 @@ export function scheduleFeltNote(
       gain.exponentialRampToValueAtTime(Math.max(0.0005, endLevel), noteEnd);
     }
   } else {
-    const endLevel = peakGain * Math.exp(-dur / Math.max(0.4, naturalDecay));
-    gain.exponentialRampToValueAtTime(Math.max(0.0005, endLevel), noteEnd);
+    const stage1Time = attackEnd + Math.min(0.16, dur * 0.35);
+    const bodyLevel = Math.max(0.0005, peakGain * (0.58 - reg * 0.12));
+    if (stage1Time > attackEnd && stage1Time < noteEnd) {
+      gain.exponentialRampToValueAtTime(bodyLevel, stage1Time);
+      const endLevel = bodyLevel * Math.exp(-(noteEnd - stage1Time) / Math.max(0.4, naturalDecay));
+      gain.exponentialRampToValueAtTime(Math.max(0.0005, endLevel), noteEnd);
+    } else {
+      const endLevel = peakGain * Math.exp(-dur / Math.max(0.4, naturalDecay));
+      gain.exponentialRampToValueAtTime(Math.max(0.0005, endLevel), noteEnd);
+    }
   }
   gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
@@ -202,11 +206,12 @@ export function scheduleFeltNote(
   env.connect(noteOut);
 
   const sampleRate = clampFinite(ctx.sampleRate, 8000, 192000) ?? 48000;
-  const baseCut = 2150;
-  const startCut = Math.min(sampleRate * 0.42, baseCut * (0.52 + effVel * 1.15) * (0.76 + reg * 0.52));
+  const baseCut = 1900;
+  const startCut = Math.min(sampleRate * 0.42, baseCut * (0.65 + effVel * 0.85) * (0.75 + reg * 0.55));
   const endCut = Math.max(320, Math.min(startCut, baseCut * (0.34 + reg * 0.26)));
   const filter = ctx.createBiquadFilter();
   filter.type = 'lowpass';
+  if (filter.Q) filter.Q.value = 0.7;
   filter.frequency.setValueAtTime(startCut, startTime);
   filter.frequency.exponentialRampToValueAtTime(endCut, startTime + Math.min(dur + 0.2, 0.55));
   filter.connect(env);
@@ -214,7 +219,7 @@ export function scheduleFeltNote(
   const oscA = ctx.createOscillator();
   if (assets.wave && isFn(oscA.setPeriodicWave)) oscA.setPeriodicWave(assets.wave);
   else oscA.type = 'triangle';
-  setDetunedFreq(oscA, ev.frequencyHz, -1.3, startTime);
+  setDetunedFreq(oscA, ev.frequencyHz, -1.8, startTime);
   oscA.connect(filter);
   oscA.start(startTime);
   oscA.stop(stopTime + 0.02);
@@ -224,7 +229,7 @@ export function scheduleFeltNote(
   oscBGain.gain.value = 0.78;
   if (assets.wave && isFn(oscB.setPeriodicWave)) oscB.setPeriodicWave(assets.wave);
   else oscB.type = 'triangle';
-  setDetunedFreq(oscB, ev.frequencyHz, 1.3, startTime);
+  setDetunedFreq(oscB, ev.frequencyHz, 1.8, startTime);
   oscB.connect(oscBGain);
   oscBGain.connect(filter);
   oscB.start(startTime);
@@ -254,7 +259,7 @@ export function scheduleFeltNote(
     hammerGain.gain.setValueAtTime(0.16 * effVel * effVel, startTime);
     hammerSrc.connect(bp);
     bp.connect(hammerGain);
-    hammerGain.connect(env);
+    hammerGain.connect(noteOut);
     hammerSrc.start(startTime);
     hammerSrc.stop(startTime + 0.025);
     activeNodes.push(hammerSrc);

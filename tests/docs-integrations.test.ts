@@ -32,11 +32,14 @@ it.each(['README.md', 'README.zh-CN.md'])('keeps all three exact showcase source
   }
 });
 
-it('ships exactly ten font-independent README SVGs', () => {
+it('ships the expected font-independent README and favicon SVGs', () => {
   const directory = join(root, 'docs/assets');
   const files = readdirSync(directory).filter(name => /\.svg$/i.test(name)).sort();
-  expect(files).toEqual(['cadenza', 'chords', 'hero', 'logo', 'wordmark']
-    .flatMap(name => [`${name}-dark.svg`, `${name}-light.svg`]));
+  expect(files).toEqual([
+    'favicon.svg',
+    ...['cadenza', 'chords', 'hero', 'logo', 'wordmark']
+      .flatMap(name => [`${name}-dark.svg`, `${name}-light.svg`]),
+  ].sort());
   for (const file of files) {
     const svg = readFileSync(join(directory, file), 'utf8');
     expect(svg, file).not.toMatch(/<\/?(?:[\w.-]+:)?(?:text|tspan|image|foreignObject)\b|\bfont-family\s*[:=]/i);

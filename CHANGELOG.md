@@ -4,6 +4,13 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-29
+
+### Fixed
+
+- Recalibrated the built-in offline **Felt Piano** synthesizer (`src/audio/felt-piano.ts`) to match the blind-tested cinematic felt tone: restored two-stage piano strike-to-body decay envelope, routed felt hammer transient directly to `noteOut` (bypassing string attack attenuation), upgraded room reverb IR to 1.6s 2-pole progressively damped stereo decay with 18ms pre-delay (`wet = 0.22`), removed the 9-point `WaveShaper` from the Felt master bus, tuned lowpass (`Q = 0.7`, `baseCut = 1900 Hz`) and soundboard EQ (`+2.2 dB @ 185 Hz`, `-3.2 dB @ 3200 Hz`), and softened attack, `±1.8 cents` twin detune, and fuller release tails.
+- Fixed dark-mode logo/favicon contrast by adding an adaptive SVG favicon (`docs/assets/favicon.svg`) using `@media (prefers-color-scheme: dark)` while preserving the pure `#dc2626` vermilion dot, and updated `dev.html` to switch `logo-light.svg` / `logo-dark.svg` via `<picture>`.
+
 ## [0.8.0] - 2026-11-29
 
 ### Added

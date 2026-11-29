@@ -22,7 +22,7 @@ const oscillator = () => ({
   start: vi.fn<(time: number) => void>(),
   stop: vi.fn<(time: number) => void>(),
 });
-const filterNode = () => ({ type: '', frequency: param(), connect: vi.fn() });
+const filterNode = () => ({ type: '', frequency: param(), Q: param(), gain: param(), connect: vi.fn() });
 const pannerNode = () => ({ pan: param(), connect: vi.fn() });
 const waveShaper = () => ({ curve: null as Float32Array | null, connect: vi.fn() });
 const compressorNode = () => ({ threshold: param(), ratio: param(), connect: vi.fn() });
@@ -482,41 +482,56 @@ describe('NotulaPlayer Felt Piano synthesis', () => {
     const [oscA, oscB, overtone] = ctx.createOscillator.mock.results.map(result => result.value);
     expect(oscA!.type).toBe('triangle');
     expect(oscB!.type).toBe('triangle');
-    expect(oscA!.frequency.setValueAtTime.mock.calls[0]![0]).toBeCloseTo(440 * Math.pow(2, -1.3 / 1200), 6);
-    expect(oscB!.frequency.setValueAtTime.mock.calls[0]![0]).toBeCloseTo(440 * Math.pow(2, 1.3 / 1200), 6);
+    expect(oscA!.frequency.setValueAtTime.mock.calls[0]![0]).toBeCloseTo(440 * Math.pow(2, -1.8 / 1200), 6);
+    expect(oscB!.frequency.setValueAtTime.mock.calls[0]![0]).toBeCloseTo(440 * Math.pow(2, 1.8 / 1200), 6);
     expect(overtone!.type).toBe('sine');
     expect(overtone!.frequency.setValueAtTime.mock.calls[0]![0]).toBeGreaterThan(880);
   });
 
-  it('applies soundboard EQ, velocity-dependent lowpass sweep, and adaptive release', () => {
-    const { player, context } = setup(PianoContext);
+  it('applies soundboard EQ, Q=0.7 velocity-dependent lowpass sweep, two-stage strike decay, and hammer routing', () => {
+    const { player, context } = setup(FullFeltContext);
     const score = "a,,4\\ppp a,,4\\fff a'''''4 a'''''32-.";
     const timeline = player.play(score, { bpm: 120, sound: 'felt' });
     const ctx = context();
     const filters = ctx.createBiquadFilter.mock.results.map(result => result.value);
-    // First 3 filters are the Felt soundboard EQ (lowshelf, peaking, highshelf).
+    // First 3 filters are the Felt soundboard EQ (lowshelf 185Hz/+2.2dB, peaking 3200Hz/-3.2dB, highshelf 6500Hz/-1.5dB).
     expect(filters[0]!.type).toBe('lowshelf');
+    expect(filters[0]!.frequency.value).toBe(185);
+    expect(filters[0]!.gain.value).toBe(2.2);
     expect(filters[1]!.type).toBe('peaking');
+    expect(filters[1]!.gain.value).toBe(-3.2);
     expect(filters[2]!.type).toBe('highshelf');
 
-    const noteFilters = filters.slice(3);
-    expect(noteFilters).toHaveLength(timeline.events.length);
-    const startCutoffs = noteFilters.map(f => f.frequency.setValueAtTime.mock.calls[0]![0]);
+    const lowpassFilters = filters.slice(3).filter(f => f.type === 'lowpass');
+    expect(lowpassFilters).toHaveLength(timeline.events.length);
+    const startCutoffs = lowpassFilters.map(f => f.frequency.setValueAtTime.mock.calls[0]![0]);
     expect(startCutoffs[1]).toBeGreaterThan(startCutoffs[0]!); // fff opens brighter than ppp
     expect(startCutoffs[2]).toBeGreaterThan(startCutoffs[0]!); // high register brighter than low
-    for (const f of noteFilters) {
-      expect(f.type).toBe('lowpass');
+    for (const f of lowpassFilters) {
+      expect(f.Q.value).toBe(0.7);
       expect(f.frequency.setValueAtTime.mock.calls[0]![0]).toBeLessThanOrEqual(ctx.sampleRate * 0.42);
     }
+
+    // Verify 1.6s reverb IR buffer length and hammer routed directly to noteOut (panner), bypassing env
+    const reverbBuffer = ctx.createBuffer.mock.results[1]!.value;
+    expect(reverbBuffer.length).toBe(Math.round(48000 * 1.6));
+    const firstPanner = ctx.createStereoPanner.mock.results[0]!.value;
+    const firstNoteGains = ctx.createGain.mock.results.map(r => r.value);
+    const hammerGain = firstNoteGains.find(g => g.gain.setValueAtTime.mock.calls.some(([v]: [number]) => v > 0 && v < 0.05 && g.connect.mock.calls[0]?.[0] === firstPanner));
+    expect(hammerGain).toBeDefined();
+
+    // Verify two-stage strike-to-body decay (3 exponential ramps: stage1, noteEnd, stopTime)
+    const firstNoteEnv = firstNoteGains.find(g => g.gain.setValueAtTime.mock.calls.some(([v]: [number]) => v === 0.0001));
+    expect(firstNoteEnv!.gain.exponentialRampToValueAtTime).toHaveBeenCalledTimes(3);
 
     ctx.sampleRate = 8000;
     ctx.createBiquadFilter.mockClear();
     player.play("a'''''4\\fff", { sound: 'felt' });
-    const clampedFilter = ctx.createBiquadFilter.mock.results[3]!.value;
+    const clampedFilter = ctx.createBiquadFilter.mock.results.map(r => r.value).find(f => f.type === 'lowpass')!;
     expect(clampedFilter.frequency.setValueAtTime.mock.calls[0]![0]).toBeLessThanOrEqual(8000 * 0.42);
   });
 
-  it('keeps a shared compressor (ratio 3.5) and peak headroom for dense pedaled chords', () => {
+  it('routes Felt master bus cleanly through DynamicsCompressor (ratio 3.5) without WaveShaper distortion', () => {
     const { player, context } = setup(PianoContext);
     const timeline = player.play(
       "<c, e, g, c e g c' e' g'>2\\fff\\sustainOn <d, f, a, d f a d' f' a'>2 | <b, b e e' b' e''>2 r2\\sustainOff |.",
@@ -527,16 +542,12 @@ describe('NotulaPlayer Felt Piano synthesis', () => {
     expect(timeline.events[0]!.durationSec).toBeGreaterThan(timeline.visualSpans[0]!.endSec);
     expect(ctx.createOscillator).toHaveBeenCalledTimes(3 * timeline.events.length);
     expect(ctx.createDynamicsCompressor).toHaveBeenCalledOnce();
+    expect(ctx.createWaveShaper).not.toHaveBeenCalled();
     const compressor = ctx.createDynamicsCompressor.mock.results[0]!.value;
-    const limiter = ctx.createWaveShaper.mock.results[0]!.value;
-    const [master, limiterInput] = ctx.createGain.mock.results.map(result => result.value);
+    const master = ctx.createGain.mock.results[0]!.value;
     expect(compressor.threshold.value).toBe(-14);
     expect(compressor.ratio.value).toBe(3.5);
-    expect(compressor.connect).toHaveBeenCalledWith(limiterInput);
-    expect(limiterInput!.gain.value).toBe(0.5);
-    expect(limiterInput!.connect).toHaveBeenCalledWith(limiter);
-    expect(limiter.connect).toHaveBeenCalledWith(master);
+    expect(compressor.connect).toHaveBeenCalledWith(master);
     expect(master!.connect).toHaveBeenCalledWith(ctx.destination);
-    expect(Math.max(...Array.from(limiter.curve!, Math.abs)) * master!.gain.value).toBeLessThan(1);
   });
 });

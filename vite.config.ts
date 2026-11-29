@@ -25,7 +25,10 @@ export default defineConfig(({ mode }) => ({
     rollupOptions: {
       input: { index: resolve('index.html') },
     },
-    assetsInlineLimit: filePath => basename(filePath) === 'logo-light.svg' ? false : undefined,
+    assetsInlineLimit: filePath => {
+      const name = basename(filePath);
+      return name === 'favicon.svg' || name === 'logo-light.svg' || name === 'logo-dark.svg' ? false : undefined;
+    },
   },
   test: {
     include: ['tests/**/*.test.ts'],
