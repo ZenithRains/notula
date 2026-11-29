@@ -17,6 +17,7 @@ if (!smplrLicense) throw new Error('Missing smplr MIT license in THIRD_PARTY_NOT
 
 await build({
   root: ROOT_DIR,
+  publicDir: false,
   configFile: false,
   logLevel: 'warn',
   esbuild: { pure: ['console.log', 'console.warn'] },
