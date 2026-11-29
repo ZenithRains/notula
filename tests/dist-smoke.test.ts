@@ -123,7 +123,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
 
     const audioSize = measureClosure(collectReachableFiles(ENTRY_AUDIO));
     expect(audioSize.raw).toBeLessThanOrEqual(120 * 1024);
-    expect(audioSize.gz).toBeLessThanOrEqual(35 * 1024);
+    expect(audioSize.gz).toBeLessThanOrEqual(40 * 1024);
 
     const integrationsSize = measureClosure(collectReachableFiles(ENTRY_INTEGRATIONS));
     expect(integrationsSize.raw).toBeLessThanOrEqual(320 * 1024);
@@ -131,7 +131,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
 
     const indexSize = measureClosure(collectReachableFiles(ENTRY_INDEX));
     expect(indexSize.raw).toBeLessThanOrEqual(350 * 1024);
-    expect(indexSize.gz).toBeLessThanOrEqual(105 * 1024);
+    expect(indexSize.gz).toBeLessThanOrEqual(110 * 1024);
 
     const allJsFiles = fs
       .readdirSync(DIST_LIB_DIR)
@@ -139,10 +139,10 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       .map((f) => path.resolve(DIST_LIB_DIR, f));
     const totalSize = measureClosure(allJsFiles);
     expect(totalSize.raw).toBeLessThanOrEqual(360 * 1024);
-    expect(totalSize.gz).toBeLessThanOrEqual(110 * 1024);
+    expect(totalSize.gz).toBeLessThanOrEqual(115 * 1024);
   });
 
-  it('ships offline audio and the Obsidian adapter without external runtime dependencies', () => {
+  it('ships zero-dependency audio and keeps Obsidian free of browser fetch', () => {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(ROOT_DIR, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>;
       exports?: Record<string, { types: string; import: string }>;
@@ -156,9 +156,14 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       const file = path.resolve(DIST_LIB_DIR, name);
       const js = fs.readFileSync(file, 'utf8');
       expect(parseStaticSpecifiers(js).every(spec => spec.startsWith('./'))).toBe(true);
-      expect(js).not.toMatch(/\bimport\s*\(|smpldsnds\.github\.io|SplendidGrandPiano/);
+      expect(js).not.toMatch(/\bimport\s*\(|SplendidGrandPiano/);
       const map = JSON.parse(fs.readFileSync(`${file}.map`, 'utf8')) as { sources: string[] };
       expect(map.sources.every(source => !/smplr|node_modules/.test(source))).toBe(true);
+    }
+    const obsidianClosure = collectReachableFiles(ENTRY_OBSIDIAN);
+    for (const file of obsidianClosure) {
+      const js = fs.readFileSync(file, 'utf8');
+      expect(js).not.toMatch(/\bfetch\s*\(|\.\s*fetch\b/);
     }
   });
 
@@ -516,7 +521,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       expect(sound.textContent).toBe('Synth');
       playBtn.fire('click');
       await vi.advanceTimersByTimeAsync(0);
-      expect(synth).toHaveBeenCalledTimes(6);
+      expect(synth).toHaveBeenCalledTimes(9);
       expect(fetchSample).not.toHaveBeenCalled();
       playBtn.fire('click');
       sound.fire('click');
@@ -537,7 +542,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
         url.startsWith('https://smpldsnds.github.io/sfzinstruments-splendid-grand-piano/samples/')
       )).toBe(true);
       expect(status.textContent).toBe('Offline fallback');
-      expect(synth).toHaveBeenCalledTimes(12);
+      expect(synth).toHaveBeenCalledTimes(18);
       codeButton.fire('click');
       expect(stage.hidden).toBe(false);
       expect(playBtn.textContent).toBe('■');

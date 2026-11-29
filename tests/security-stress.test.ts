@@ -432,7 +432,7 @@ it('discards stale sampled loads across rapid toggles, engine changes, source vi
   expect(b.play.textContent).toBe('■');
   expect(ready.stopAll).toHaveBeenCalledOnce();
   expect(ready.dispose).toHaveBeenCalledOnce();
-  expect(synth).toHaveBeenCalledTimes(2);
+  expect(synth).toHaveBeenCalledTimes(3);
   plugin.onunload();
   expect(b.play.textContent).toBe('▶');
   expect(contexts).toHaveLength(2);

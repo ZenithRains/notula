@@ -130,7 +130,7 @@ it.each([
     expect(fetchSample).not.toHaveBeenCalled();
     if (offline) {
       await vi.advanceTimersByTimeAsync(0);
-      expect(createOscillator).toHaveBeenCalledTimes(2);
+      expect(createOscillator).toHaveBeenCalledTimes(3);
       expect(loadSampledPiano).not.toHaveBeenCalled();
       expect(fetchSample).not.toHaveBeenCalled();
       expect(status.textContent).toBe('');
@@ -166,7 +166,7 @@ it.each([
         if (stall === 'switch') {
           const requests = fetchSample.mock.calls.length;
           play.click();
-          expect(createOscillator).toHaveBeenCalledTimes(2);
+          expect(createOscillator).toHaveBeenCalledTimes(3);
           expect(fetchSample).toHaveBeenCalledTimes(requests);
           expect(createContext).toHaveBeenCalledOnce();
         }
@@ -186,7 +186,7 @@ it.each([
       await vi.advanceTimersByTimeAsync(100);
     }
     expect(status.textContent).toBe('Offline fallback');
-    expect(createOscillator).toHaveBeenCalledTimes(2);
+    expect(createOscillator).toHaveBeenCalledTimes(3);
     expect(gains[1]!.disconnect).toHaveBeenCalled();
     expect(play.classList.contains('playing')).toBe(true);
     if (html) {

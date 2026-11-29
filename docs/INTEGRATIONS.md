@@ -168,7 +168,7 @@ Open **Export image** in the score toolbar for **Copy PNG**, **Save PNG (2×)**,
 
 ## Optional sampled piano
 
-`notula/audio` synthesizes its default sound offline. If you want samples, install `smplr` in your app with `npm install smplr`. The sampler downloads its piano samples on first use with the default storage. Load it only after the listener chooses the sampled instrument. [smplr piano documentation](https://github.com/danigb/smplr#splendidgrandpiano)
+Importing `notula` and rendering SVG are 100% offline with zero network requests. `notula/audio` ships a zero-dependency on-demand sampled grand piano (`sound: 'grand'`, default) that fetches only the public-domain Steinway samples needed for the current score from `smpldsnds.github.io` when `play()` is called, falling back silently to the built-in offline Felt Piano synth on network/CSP failure or after 2.5 seconds (with a 60-second circuit breaker). Pass `{ sound: 'felt' }` for 100% offline playback, `{ sampleBaseUrl }` to point at a self-hosted mirror, or `{ sampleFetcher }` for non-Fetch transports (such as Obsidian's `requestUrl`). You can still pass a custom `AudioVoiceBackend` (for example, `smplr`) via `{ backend }` to bypass the built-in sampler completely. [smplr piano documentation](https://github.com/danigb/smplr#splendidgrandpiano)
 
 ```ts sampled-piano.ts
 import { NotulaPlayer, type AudioPlayerOptions, type AudioVoiceBackend } from 'notula/audio';

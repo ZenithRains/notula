@@ -1078,7 +1078,7 @@ describe('Obsidian 2.0', () => {
     block.play!.fire('click');
     expect(load).not.toHaveBeenCalled();
     expect(fetchSample).not.toHaveBeenCalled();
-    expect(synth).toHaveBeenCalledTimes(2);
+    expect(synth).toHaveBeenCalledTimes(3);
     expect(block.status?.hidden).toBe(true);
     plugin.onunload();
     expect(contexts[0]?.close).toHaveBeenCalledOnce();
@@ -1165,7 +1165,7 @@ describe('Obsidian 2.0', () => {
       expect(request.signal.aborted).toBe(true);
       expect(request.abort).toHaveBeenCalledOnce();
       if (action === 'synth') block.play!.fire('click');
-      const synthNotes = action === 'synth' || action === 'another block' ? 2 : 0;
+      const synthNotes = action === 'synth' || action === 'another block' ? 3 : 0;
       expect(synth).toHaveBeenCalledTimes(synthNotes);
       if (['child unload', 're-render', 'plugin unload'].includes(action)) {
         expect(block.sound?.listeners.click).toHaveLength(0);
@@ -1266,7 +1266,7 @@ describe('Obsidian 2.0', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(block.status).toMatchObject({ hidden: false, textContent: 'Offline fallback' });
     expect(block.play?.textContent).toBe('■');
-    expect(synth).toHaveBeenCalledTimes(2);
+    expect(synth).toHaveBeenCalledTimes(3);
     block.play!.fire('click');
     expect(block.status?.hidden).toBe(true);
     plugin.onunload();
@@ -1306,11 +1306,11 @@ describe('Obsidian 2.0', () => {
     expect(arrayBuffer).not.toHaveBeenCalled();
     expect(fetchSample.mock.calls.every(([, { signal }]) => signal.aborted)).toBe(true);
     expect(block.status?.textContent).toBe('Offline fallback');
-    expect(synth).toHaveBeenCalledTimes(2);
+    expect(synth).toHaveBeenCalledTimes(3);
     block.speed.value = '0.75';
     block.speed.fire('change');
     expect(block.status?.textContent).toBe('Offline fallback');
-    expect(synth).toHaveBeenCalledTimes(4);
+    expect(synth).toHaveBeenCalledTimes(6);
     expect(loadSampledPiano).toHaveBeenCalledOnce();
     block.play!.fire('click');
     block.play!.fire('click');
@@ -1338,7 +1338,7 @@ describe('Obsidian 2.0', () => {
     expect(backend.noteOn).not.toHaveBeenCalled();
     expect(backend.dispose).toHaveBeenCalledOnce();
     expect(requests[0]?.abort).toHaveBeenCalledOnce();
-    expect(synth).toHaveBeenCalledTimes(2);
+    expect(synth).toHaveBeenCalledTimes(3);
     expect(block.status?.textContent).toBe('Offline fallback');
     plugin.onunload();
     expect(vi.getTimerCount()).toBe(0);
@@ -1363,7 +1363,7 @@ describe('Obsidian 2.0', () => {
     expect(backend.stopAll).toHaveBeenCalledOnce();
     expect(backend.dispose).toHaveBeenCalledOnce();
     expect(block.status?.textContent).toBe(action === 'replay' ? 'Offline fallback' : '');
-    expect(synth).toHaveBeenCalledTimes(action === 'replay' ? 2 : 0);
+    expect(synth).toHaveBeenCalledTimes(action === 'replay' ? 3 : 0);
     plugin.onunload();
     expect(vi.getTimerCount()).toBe(0);
   });

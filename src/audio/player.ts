@@ -1,8 +1,19 @@
 import { parse } from '../dsl/parser.js';
-import { clamp, clampFinite } from '../core/number.js';
+import { clampFinite } from '../core/number.js';
 import { analyze } from '../ir/analyze.js';
 import type { ScoreIR } from '../ir/types.js';
 import { buildPlaybackTimeline, type AudioNoteEvent, type PlaybackTimeline } from './timeline.js';
+import { buildFeltMasterBus, scheduleFeltNote } from './felt-piano.js';
+import {
+  isSampledPianoUnavailable,
+  isSamplePlaybackSupported,
+  normalizeSampleBaseUrl,
+  prepareSampledPiano,
+  type SampleFetcher,
+} from './sampled-piano.js';
+
+export type AudioSoundMode = 'grand' | 'felt';
+export type AudioSoundState = 'loading' | 'grand' | 'fallback' | 'felt';
 
 export interface AudioVoiceNote {
   readonly midi: number;
@@ -26,25 +37,104 @@ export interface AudioPlayerOptions {
   readonly bpm?: number;
   readonly playbackRate?: number;
   readonly expandRepeats?: boolean;
+  readonly sound?: AudioSoundMode;
   readonly waveform?: 'piano' | 'triangle' | 'sine';
   readonly volume?: number; // 0..1, default 0.35
   readonly backend?: AudioVoiceBackend;
+  readonly sampleBaseUrl?: string;
+  readonly sampleFetcher?: SampleFetcher;
+  readonly sampleTimeoutMs?: number;
+  readonly onSoundState?: (state: AudioSoundState) => void;
   readonly onEvent?: (activeEventIds: readonly string[], elapsedSec: number) => void;
   readonly onActiveEvents?: (activeEventIds: readonly string[], elapsedSec: number) => void;
   readonly onEnd?: () => void;
 }
 
+interface ScheduledNote {
+  readonly ev: AudioNoteEvent;
+  readonly offsetSec: number;
+  readonly durationSec: number;
+  readonly velocity: number;
+}
+
 const CLOCK_EPS = 1e-9;
-const pianoWaves = new WeakMap<AudioContext, PeriodicWave>();
+const DEFAULT_SAMPLE_TIMEOUT_MS = 2_500;
 const isFn = (v: unknown): v is (...args: never[]) => unknown => typeof v === 'function';
+
+function emitSafe<T>(cb: ((value: T) => void) | undefined, value: T): void {
+  if (!cb) return;
+  try {
+    cb(value);
+  } catch {
+    // Host UI callback errors must not break audio scheduling or breaker state.
+  }
+}
+
+function buildScheduledNotes(
+  timeline: PlaybackTimeline,
+  rate: number,
+  collectOnsets: boolean,
+): {
+  scheduled: ScheduledNote[];
+  onsetGroups: Array<{ onsetSec: number; ids: string[] }>;
+} {
+  const byStartTime = new Map<number, Set<string>>();
+  const chords = new Map<string, { size: number; rank: number; shortest: number }>();
+  const chordKey = (ev: AudioNoteEvent) => `${ev.startSec}:${ev.eventId}`;
+
+  for (const ev of timeline.events) {
+    if (collectOnsets) {
+      const millis = Math.round(ev.startSec * 1000);
+      let ids = byStartTime.get(millis);
+      if (!ids) byStartTime.set(millis, (ids = new Set()));
+      ids.add(ev.eventId);
+    }
+    if (ev.expression?.blockChord) {
+      const key = chordKey(ev);
+      const chord = chords.get(key) ?? { size: 0, rank: 0, shortest: Infinity };
+      chord.size += 1;
+      chord.shortest = Math.min(chord.shortest, ev.durationSec);
+      chords.set(key, chord);
+    }
+  }
+
+  const scheduled: ScheduledNote[] = [];
+  for (const ev of timeline.events) {
+    const chord = ev.expression?.blockChord ? chords.get(chordKey(ev)) : undefined;
+    const rank = chord ? chord.rank++ : 0;
+    const last = (chord?.size ?? 1) - 1;
+    const dur = ev.durationSec / rate;
+    const delay = chord && last ? (Math.min(chord.shortest / rate / 2, 0.005) * rank) / last : 0;
+    const weight =
+      ev.sustainVelocity === undefined
+        ? (ev.expression?.downbeat ? 1.02 : 1) * (rank > 0 && rank < last ? 0.98 : 1)
+        : 1;
+    const safeVel = clampFinite(ev.velocity * weight, 0.01, 1) ?? 0.72;
+    scheduled.push({
+      ev,
+      offsetSec: ev.startSec / rate + delay,
+      durationSec: dur - delay,
+      velocity: safeVel,
+    });
+  }
+
+  const onsetGroups = Array.from(byStartTime, ([ms, ids]) => ({
+    onsetSec: ms / 1000,
+    ids: Array.from(ids),
+  }));
+  return { scheduled, onsetGroups };
+}
 
 export class NotulaPlayer {
   private ctx: AudioContext | null = null;
-  private backend?: AudioVoiceBackend;
+  private callerBackend?: AudioVoiceBackend;
+  private sessionBackend?: AudioVoiceBackend;
   private masterGain: GainNode | null = null;
-  private activeNodes: OscillatorNode[] = [];
+  private activeNodes: AudioScheduledSourceNode[] = [];
   private rafId: number | null = null;
   private pollTimer: ReturnType<typeof globalThis.setInterval> | null = null;
+  private resumeTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private pendingLoad: AbortController | null = null;
   private playing = false;
   private disposing = false;
   private sessionId = 0;
@@ -57,39 +147,56 @@ export class NotulaPlayer {
   private prevActiveKey = '';
 
   /** An optional caller-owned context can be shared with a sampled instrument. */
-  constructor(private readonly audioContext?: AudioContext) {}
+  constructor(
+    private readonly audioContext?: AudioContext,
+    private readonly defaultSampleFetcher?: SampleFetcher,
+  ) {}
 
   isPlaying(): boolean {
     return this.playing;
   }
 
   play(scoreOrDsl: ScoreIR | string, options: AudioPlayerOptions = {}): PlaybackTimeline {
-    if (!this.disposing) this.stop();
+    const ir = typeof scoreOrDsl === 'string' ? analyze(parse(scoreOrDsl)) : scoreOrDsl;
+    const timeline = buildPlaybackTimeline(ir, options);
+    if (this.disposing) return timeline;
+
+    // Allocate the new session ID BEFORE invoking any external stop callbacks so reentrant
+    // calls from the old session's onActiveEvents cannot hijack or be clobbered by this call.
+    const mySession = ++this.sessionId;
     if (
       this.playing ||
       this.pollTimer !== null ||
       this.rafId !== null ||
+      this.resumeTimer !== null ||
+      this.pendingLoad !== null ||
       this.activeNodes.length > 0 ||
-      this.masterGain !== null
+      this.masterGain !== null ||
+      this.sessionBackend !== undefined
     ) {
-      this.stopInternal(false);
+      this.stopInternal(true, mySession);
     }
+    if (this.disposing || this.sessionId !== mySession) return timeline;
 
-    const ir = typeof scoreOrDsl === 'string' ? analyze(parse(scoreOrDsl)) : scoreOrDsl;
-    const timeline = buildPlaybackTimeline(ir, options);
-    if (this.disposing) return timeline;
     const rate = clampFinite(options.playbackRate, 0.25, 4) ?? 1;
+    const AudioCtx =
+      globalThis.AudioContext ??
+      (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
 
-    const AudioCtx = globalThis.AudioContext ??
-      (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-
-    if (this.backend !== options.backend) {
-      this.backend?.dispose?.();
-      this.backend = options.backend;
+    if (this.callerBackend !== options.backend) {
+      const prevCallerBackend = this.callerBackend;
+      this.callerBackend = options.backend;
+      prevCallerBackend?.dispose?.();
+      if (this.disposing || this.sessionId !== mySession) return timeline;
     }
-    const backend = this.backend;
+    const callerBackend = this.callerBackend;
 
-    if ((!AudioCtx && !this.audioContext) || (timeline.events.length === 0 && timeline.totalDurationSec <= 0)) {
+    if (
+      (!AudioCtx && !this.audioContext) ||
+      (this.audioContext && this.audioContext.state === 'closed') ||
+      (timeline.events.length === 0 && timeline.totalDurationSec <= 0)
+    ) {
       options.onEnd?.();
       return timeline;
     }
@@ -98,33 +205,15 @@ export class NotulaPlayer {
       this.ctx = this.audioContext ?? new AudioCtx!();
     }
     const ctx = this.ctx;
-    const mySession = ++this.sessionId;
     const sessionPlaying = () => this.playing && this.sessionId === mySession;
     this.resetState(true, options.onActiveEvents ?? null, timeline.totalDurationSec, rate);
 
     const volume = clampFinite(options.volume, 0.02, 1) ?? 0.35;
     const waveform = options.waveform ?? 'piano';
-
-    const byStartTime = new Map<number, Set<string>>();
-    const chords = new Map<string, { size: number; rank: number; shortest: number }>();
-    const chordKey = (ev: AudioNoteEvent) => `${ev.startSec}:${ev.eventId}`;
-    for (const ev of timeline.events) {
-      if (options.onEvent) {
-        const millis = Math.round(ev.startSec * 1000);
-        let ids = byStartTime.get(millis);
-        if (!ids) byStartTime.set(millis, ids = new Set());
-        ids.add(ev.eventId);
-      }
-      if (ev.expression?.blockChord) {
-        const key = chordKey(ev);
-        const chord = chords.get(key) ?? { size: 0, rank: 0, shortest: Infinity };
-        chord.size++;
-        chord.shortest = Math.min(chord.shortest, ev.durationSec);
-        chords.set(key, chord);
-      }
-    }
-    // Timeline events are sorted by start time, so the map preserves onset order.
-    const onsetGroups = Array.from(byStartTime, ([ms, ids]) => ({ onsetSec: ms / 1000, ids: Array.from(ids) }));
+    const soundMode: AudioSoundMode =
+      options.sound ?? (waveform === 'triangle' || waveform === 'sine' ? 'felt' : 'grand');
+    const timeoutMs = clampFinite(options.sampleTimeoutMs, 50, 30_000) ?? DEFAULT_SAMPLE_TIMEOUT_MS;
+    const { scheduled, onsetGroups } = buildScheduledNotes(timeline, rate, Boolean(options.onEvent));
     let nextOnsetIdx = 0;
 
     const stepTick = (rawElapsed: number): void => {
@@ -157,11 +246,9 @@ export class NotulaPlayer {
           cb?.([], timeline.totalDurationSec);
           if (this.sessionId !== mySession) return;
         }
+        // Preserve activeNodes / masterGain / sessionBackend so natural release tails and
+        // reverb decay cleanly; explicit stop(), dispose(), or a new play() fades them out.
         options.onEnd?.();
-        if (this.sessionId === mySession) {
-          this.activeNodes = [];
-          if (!backend) this.masterGain = null;
-        }
         return;
       }
 
@@ -193,54 +280,69 @@ export class NotulaPlayer {
       options.onEnd?.();
     };
 
-    const startClockedPlayback = (): void => {
+    const startClockedPlayback = (
+      activeBackend: AudioVoiceBackend | undefined,
+      useFelt: boolean,
+    ): void => {
       if (!sessionPlaying()) return;
       if (ctx.state !== 'running') {
         abortUnstartedSession();
         return;
       }
       try {
+        if (activeBackend && activeBackend !== callerBackend) {
+          this.sessionBackend = activeBackend;
+        }
         const baseStart = ctx.currentTime + 0.05;
         this.baseStart = baseStart;
 
-        if (timeline.events.length > 0) {
-          const compressor = ctx.createDynamicsCompressor();
-          compressor.threshold.value = -14;
-          compressor.ratio.value = 4;
-          const masterGain = ctx.createGain();
-          this.masterGain = masterGain;
-          masterGain.gain.value = volume;
-          if (isFn(ctx.createWaveShaper)) {
-            // Leave headroom for peaks that pass through the compressor's attack.
-            const limiterInput = ctx.createGain();
-            limiterInput.gain.value = 0.5;
-            const limiter = ctx.createWaveShaper();
-            limiter.curve = Float32Array.of(-0.97, -0.9, -0.75, -0.48, 0, 0.48, 0.75, 0.9, 0.97);
-            compressor.connect(limiterInput);
-            limiterInput.connect(limiter);
-            limiter.connect(masterGain);
+        if (scheduled.length > 0) {
+          let dest: AudioNode;
+          if (useFelt && !activeBackend) {
+            const bus = buildFeltMasterBus(ctx, volume);
+            this.masterGain = bus.masterGain;
+            dest = bus.input;
           } else {
-            compressor.connect(masterGain);
+            const compressor = ctx.createDynamicsCompressor();
+            compressor.threshold.value = -14;
+            compressor.ratio.value = 4;
+            const masterGain = ctx.createGain();
+            this.masterGain = masterGain;
+            masterGain.gain.value = volume;
+            if (isFn(ctx.createWaveShaper)) {
+              const limiterInput = ctx.createGain();
+              limiterInput.gain.value = 0.5;
+              const limiter = ctx.createWaveShaper();
+              limiter.curve = Float32Array.of(-0.97, -0.9, -0.75, -0.48, 0, 0.48, 0.75, 0.9, 0.97);
+              compressor.connect(limiterInput);
+              limiterInput.connect(limiter);
+              limiter.connect(masterGain);
+            } else {
+              compressor.connect(masterGain);
+            }
+            masterGain.connect(ctx.destination);
+            dest = compressor;
           }
-          masterGain.connect(ctx.destination);
 
-          for (const ev of timeline.events) {
-            const chord = ev.expression?.blockChord ? chords.get(chordKey(ev)) : undefined;
-            // The timeline already orders simultaneous pitches from low to high.
-            const rank = chord ? chord.rank++ : 0;
-            const last = (chord?.size ?? 1) - 1;
-            const dur = ev.durationSec / rate;
-            const delay = chord && last ? Math.min(chord.shortest / rate / 2, 0.005) * rank / last : 0;
-            const weight = ev.sustainVelocity === undefined
-              ? (ev.expression?.downbeat ? 1.02 : 1) * (rank > 0 && rank < last ? 0.98 : 1)
-              : 1;
+          for (const item of scheduled) {
+            if (!sessionPlaying()) return;
             this.scheduleNote(
-              ctx, compressor, baseStart + ev.startSec / rate + delay,
-              ev, waveform, rate, dur - delay, ev.velocity * weight, backend
+              ctx,
+              dest,
+              baseStart + item.offsetSec,
+              item.ev,
+              waveform,
+              rate,
+              item.durationSec,
+              item.velocity,
+              activeBackend,
+              useFelt,
             );
+            if (!sessionPlaying()) return;
           }
         }
 
+        if (!sessionPlaying()) return;
         const tick = (): void => stepTick((ctx.currentTime - baseStart) * rate);
         const raf = isFn(globalThis.requestAnimationFrame) ? globalThis.requestAnimationFrame : null;
         const tickFromClock = (): void => {
@@ -266,13 +368,129 @@ export class NotulaPlayer {
       }
     };
 
-    if (ctx.state === 'running') {
-      startClockedPlayback();
-    } else if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
-      void ctx.resume().then(startClockedPlayback, abortUnstartedSession);
-    } else {
+    const ensureRunningThen = (onReady: () => void): void => {
+      if (ctx.state === 'running') {
+        onReady();
+        return;
+      }
+      if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
+        let settled = false;
+        const resumeDeadline = Math.max(timeoutMs, DEFAULT_SAMPLE_TIMEOUT_MS);
+        const myResumeTimer = globalThis.setTimeout(() => {
+          if (this.resumeTimer === myResumeTimer) this.resumeTimer = null;
+          if (settled || !sessionPlaying()) return;
+          settled = true;
+          abortUnstartedSession();
+        }, resumeDeadline);
+        this.resumeTimer = myResumeTimer;
+
+        const clearResume = () => {
+          globalThis.clearTimeout(myResumeTimer);
+          if (this.resumeTimer === myResumeTimer) this.resumeTimer = null;
+        };
+
+        void Promise.resolve(ctx.resume()).then(
+          () => {
+            clearResume();
+            if (settled || !sessionPlaying()) return;
+            settled = true;
+            onReady();
+          },
+          () => {
+            clearResume();
+            if (settled || !sessionPlaying()) return;
+            settled = true;
+            abortUnstartedSession();
+          },
+        );
+        return;
+      }
       abortUnstartedSession();
+    };
+
+    // 1. Caller-supplied custom backend: never touch built-in sampled piano.
+    if (callerBackend) {
+      ensureRunningThen(() => startClockedPlayback(callerBackend, false));
+      return timeline;
     }
+
+    // 2. Explicit basic oscillator waveforms ('triangle' | 'sine').
+    if (waveform === 'triangle' || waveform === 'sine') {
+      ensureRunningThen(() => startClockedPlayback(undefined, false));
+      return timeline;
+    }
+
+    // 3. Explicit offline Felt Piano mode.
+    if (soundMode === 'felt') {
+      emitSafe(options.onSoundState, 'felt');
+      if (!sessionPlaying()) return timeline;
+      ensureRunningThen(() => startClockedPlayback(undefined, true));
+      return timeline;
+    }
+
+    // 4. Default 'grand' sampled piano mode with capability check, breaker, and Felt fallback.
+    const fetcher = options.sampleFetcher ?? this.defaultSampleFetcher;
+    if (!fetcher || !isSamplePlaybackSupported(ctx)) {
+      emitSafe(options.onSoundState, 'felt');
+      if (!sessionPlaying()) return timeline;
+      ensureRunningThen(() => startClockedPlayback(undefined, true));
+      return timeline;
+    }
+
+    const baseUrl = normalizeSampleBaseUrl(options.sampleBaseUrl);
+    if (isSampledPianoUnavailable(baseUrl, fetcher)) {
+      emitSafe(options.onSoundState, 'fallback');
+      if (!sessionPlaying()) return timeline;
+      ensureRunningThen(() => startClockedPlayback(undefined, true));
+      return timeline;
+    }
+
+    emitSafe(options.onSoundState, 'loading');
+    if (!sessionPlaying()) return timeline;
+
+    const loadController = new AbortController();
+    this.pendingLoad = loadController;
+    const samplePromise = prepareSampledPiano(
+      ctx,
+      scheduled.map(item => ({ midi: item.ev.midi, velocity: item.velocity })),
+      { baseUrl, fetcher, timeoutMs, signal: loadController.signal },
+    );
+    // Prevent unhandled rejections if the session aborts before resume settles.
+    void samplePromise.catch(() => {});
+
+    ensureRunningThen(() => {
+      void samplePromise.then(
+        sampledBackend => {
+          if (this.pendingLoad === loadController) this.pendingLoad = null;
+          if (!sessionPlaying()) {
+            sampledBackend.dispose?.();
+            return;
+          }
+          if (ctx.state !== 'running') {
+            sampledBackend.dispose?.();
+            abortUnstartedSession();
+            return;
+          }
+          emitSafe(options.onSoundState, 'grand');
+          if (!sessionPlaying()) {
+            sampledBackend.dispose?.();
+            return;
+          }
+          startClockedPlayback(sampledBackend, false);
+        },
+        () => {
+          if (this.pendingLoad === loadController) this.pendingLoad = null;
+          if (!sessionPlaying()) return;
+          if (ctx.state !== 'running') {
+            abortUnstartedSession();
+            return;
+          }
+          emitSafe(options.onSoundState, 'fallback');
+          if (!sessionPlaying()) return;
+          startClockedPlayback(undefined, true);
+        },
+      );
+    });
 
     return timeline;
   }
@@ -290,8 +508,8 @@ export class NotulaPlayer {
       const ctx = this.ctx;
       this.ctx = null;
       try {
-        const backend = this.backend;
-        this.backend = undefined;
+        const backend = this.callerBackend;
+        this.callerBackend = undefined;
         backend?.dispose?.();
       } finally {
         this.disposing = false;
@@ -306,7 +524,7 @@ export class NotulaPlayer {
     playing: boolean,
     cb: ((activeEventIds: readonly string[], elapsedSec: number) => void) | null,
     totalDurationSec: number,
-    rate = this.playbackRate
+    rate = this.playbackRate,
   ): void {
     this.playing = playing;
     this.activeCallback = cb;
@@ -317,7 +535,7 @@ export class NotulaPlayer {
     this.prevActiveKey = '';
   }
 
-  private stopInternal(emitCallback: boolean): void {
+  private stopInternal(emitCallback: boolean, preserveSessionId?: number): void {
     const wasPlaying = this.playing;
     const cb = this.activeCallback;
     const elapsed = Math.max(
@@ -326,39 +544,54 @@ export class NotulaPlayer {
         this.lastTotalDurationSec,
         this.baseStart !== null && this.ctx
           ? (this.ctx.currentTime - this.baseStart) * this.playbackRate
-          : this.lastElapsedSec
-      )
+          : this.lastElapsedSec,
+      ),
     );
 
-    this.sessionId += 1;
+    if (preserveSessionId === undefined) {
+      this.sessionId += 1;
+    }
     this.resetState(false, null, 0);
     this.clearClockLoops();
 
+    // Detach all owned session resources BEFORE invoking any external abort/stop/dispose hooks
+    // so a reentrant play() inside a hook never gets its new nodes/timers clobbered.
+    const prevCtx = this.ctx;
+    const pending = this.pendingLoad;
+    this.pendingLoad = null;
     const masterGain = this.masterGain;
     this.masterGain = null;
-    if (this.ctx && masterGain) {
-      const now = this.ctx.currentTime;
+    const activeBackend = this.sessionBackend ?? this.callerBackend;
+    const ownedSessionBackend = this.sessionBackend;
+    this.sessionBackend = undefined;
+    const prevNodes = this.activeNodes;
+    this.activeNodes = [];
+
+    pending?.abort();
+
+    if (prevCtx && masterGain) {
+      const now = prevCtx.currentTime;
       try {
         masterGain.gain.cancelScheduledValues(now);
         masterGain.gain.setTargetAtTime(0, now, 0.015);
       } catch {
-        // Ignore already-closed context errors
+        // Ignore already-closed context errors.
       }
       try {
-        this.backend?.stopAll?.(this.ctx);
+        activeBackend?.stopAll?.(prevCtx);
       } catch {
         // A failed backend must not interrupt session cleanup.
       }
     }
+    ownedSessionBackend?.dispose?.();
 
-    for (const node of this.activeNodes) {
+    for (const node of prevNodes) {
       try {
-        node.stop(this.ctx ? this.ctx.currentTime + 0.03 : 0);
+        node.stop(prevCtx ? prevCtx.currentTime + 0.03 : 0);
       } catch {
-        // Ignore already stopped oscillators
+        // Ignore already stopped sources.
       }
     }
-    this.activeNodes = [];
 
     if (emitCallback && wasPlaying) {
       cb?.([], elapsed);
@@ -374,6 +607,10 @@ export class NotulaPlayer {
       globalThis.clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.resumeTimer !== null) {
+      globalThis.clearTimeout(this.resumeTimer);
+      this.resumeTimer = null;
+    }
   }
 
   private scheduleNote(
@@ -384,8 +621,9 @@ export class NotulaPlayer {
     waveform: 'piano' | 'triangle' | 'sine',
     rate: number,
     durationSec: number,
-    velocity: number,
-    backend?: AudioVoiceBackend
+    safeVel: number,
+    backend: AudioVoiceBackend | undefined,
+    useFelt: boolean,
   ): void {
     if (
       !Number.isFinite(ev.frequencyHz) ||
@@ -396,8 +634,8 @@ export class NotulaPlayer {
     ) {
       return;
     }
-    const env = backend ? null : ctx.createGain();
-    const safeVel = clampFinite(velocity, 0.01, 1) ?? 0.72;
+
+    const env = backend || useFelt ? null : ctx.createGain();
     const contour = backend?.sharedOutput ? undefined : ev.gainContour;
     const hasContour =
       contour !== undefined &&
@@ -427,11 +665,21 @@ export class NotulaPlayer {
       noteOut = contourGain;
     }
 
-    if (!env) {
-      backend!.noteOn(ctx, noteOut, {
-        midi: ev.midi, frequencyHz: ev.frequencyHz, startTime, durationSec,
-        velocity: safeVel, sustainVelocity: ev.sustainVelocity, isGrace: ev.isGrace,
+    if (backend) {
+      backend.noteOn(ctx, noteOut, {
+        midi: ev.midi,
+        frequencyHz: ev.frequencyHz,
+        startTime,
+        durationSec,
+        velocity: safeVel,
+        sustainVelocity: ev.sustainVelocity,
+        isGrace: ev.isGrace,
       });
+      return;
+    }
+
+    if (useFelt) {
+      scheduleFeltNote(ctx, noteOut, startTime, ev, rate, durationSec, safeVel, this.activeNodes);
       return;
     }
 
@@ -445,22 +693,17 @@ export class NotulaPlayer {
     const attackEnd = startTime + attack;
     const noteEnd = startTime + dur;
     const stopTime = noteEnd + release;
-    const hash = Math.imul(ev.midi * 1009 + Math.round(ev.startSec * 1000), 2654435761) >>> 24;
-    const effVel = waveform === 'piano' ? safeVel * (0.98 + 0.04 * hash / 255) : safeVel;
-    const peakGain = 0.24 * effVel;
+    const peakGain = 0.24 * safeVel;
 
-    const gain = env.gain;
+    const gain = env!.gain;
     gain.setValueAtTime(0.0001, startTime);
     gain.linearRampToValueAtTime(peakGain, attackEnd);
     const safeSustainVel = clampFinite(ev.sustainVelocity, 0.01, 1);
     if (safeSustainVel !== undefined) {
       const sustainGain = 0.24 * safeSustainVel;
       const dropTime = Math.min(noteEnd, attackEnd + Math.min(0.04, dur * 0.25));
-      if (dropTime > attackEnd) {
-        gain.linearRampToValueAtTime(sustainGain, dropTime);
-      } else {
-        gain.setValueAtTime(sustainGain, attackEnd);
-      }
+      if (dropTime > attackEnd) gain.linearRampToValueAtTime(sustainGain, dropTime);
+      else gain.setValueAtTime(sustainGain, attackEnd);
       if (noteEnd > dropTime) {
         gain.exponentialRampToValueAtTime(Math.max(0.0005, sustainGain * 0.85), noteEnd);
       }
@@ -469,62 +712,14 @@ export class NotulaPlayer {
     }
     gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
-    const startOscillator = (osc: OscillatorNode, output: AudioNode, frequency: number): void => {
-      osc.frequency.setValueAtTime(frequency, startTime);
-      osc.connect(output);
-      osc.start(startTime);
-      osc.stop(stopTime + 0.02);
-    };
-
-    if (waveform === 'piano') {
-      const register = clamp(Math.log2(ev.frequencyHz / 55) / 6, 0, 1);
-      const cutoff = Math.min((ctx.sampleRate || 48000) * 0.45, 1800 + 2700 * effVel + 2000 * register);
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(cutoff, startTime);
-      filter.frequency.exponentialRampToValueAtTime(
-        Math.min(cutoff, 680 + 950 * register), startTime + Math.min(dur, 0.19)
-      );
-      filter.connect(env);
-      if (isFn(ctx.createStereoPanner)) {
-        const panner = ctx.createStereoPanner();
-        panner.pan.value = 0.44 * register - 0.22;
-        panner.connect(noteOut);
-        noteOut = panner;
-      }
-      env.connect(noteOut);
-
-      const osc1 = ctx.createOscillator();
-      osc1.type = 'triangle';
-      startOscillator(osc1, filter, ev.frequencyHz);
-
-      const osc2 = ctx.createOscillator();
-      const overtoneGain = ctx.createGain();
-      let frequency = ev.frequencyHz;
-      if (isFn(ctx.createPeriodicWave) && isFn(osc2.setPeriodicWave)) {
-        let wave = pianoWaves.get(ctx);
-        if (!wave) {
-          wave = ctx.createPeriodicWave(new Float32Array(5), Float32Array.of(0, 0, 0.55, 0.25, 0.14));
-          pianoWaves.set(ctx, wave);
-        }
-        osc2.setPeriodicWave(wave);
-      } else {
-        osc2.type = 'sine';
-        frequency *= 2;
-      }
-      overtoneGain.gain.setValueAtTime(0.22, startTime);
-      overtoneGain.gain.exponentialRampToValueAtTime(0.001, startTime + Math.min(dur, 0.06));
-      overtoneGain.connect(filter);
-      startOscillator(osc2, overtoneGain, frequency);
-
-      this.activeNodes.push(osc1, osc2);
-    } else {
-      env.connect(noteOut);
-      const osc = ctx.createOscillator();
-      osc.type = waveform;
-      startOscillator(osc, env, ev.frequencyHz);
-      this.activeNodes.push(osc);
-    }
+    env!.connect(noteOut);
+    const osc = ctx.createOscillator();
+    osc.type = waveform === 'sine' ? 'sine' : 'triangle';
+    osc.frequency.setValueAtTime(ev.frequencyHz, startTime);
+    osc.connect(env!);
+    osc.start(startTime);
+    osc.stop(stopTime + 0.02);
+    this.activeNodes.push(osc);
   }
 }
 

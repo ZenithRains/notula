@@ -1,6 +1,6 @@
 # Obsidian Community Plugins release checklist
 
-Plugin ID `notula-scores`. Current release target is `0.7.0`. <!-- x-release-please-version -->
+Plugin ID `notula-scores`. Current release target is `0.8.0`. <!-- x-release-please-version -->
 
 ## Release repository
 
@@ -21,7 +21,7 @@ Plugin ID `notula-scores`. Current release target is `0.7.0`. <!-- x-release-ple
 - [ ] Confirm **Grand piano (smplr)** is selected by default under **Sound source** in Obsidian, and **Grand Piano (smplr)** is selected by default in the Playground. Verify only Play can trigger downloads from `smpldsnds.github.io`. On iOS, test the first Play after opening the app or page with a suspended audio context.
 - [ ] Select **Built-in synth (offline)** in Obsidian or **Built-in Piano (Offline)** in the Playground and verify Play makes zero sample requests. In Obsidian, also test `% notula: sound=builtin`, `% notula: sound=smplr`, and the block toolbar. Check Stop, sound switching, playing another block, and closing a note or disabling the plugin during loading. Confirm that the source toggle preserves loading, playback, and highlighting.
 - [ ] Stall the sample host and verify **Offline fallback** plays the built-in synth after about 2.5 seconds. Repeat with an HTTP 200 `text/html` response and verify immediate fallback. Check the settings disclosure and root plugin README for the sample host, reason for access, and offline toggle. [Obsidian developer policies](https://docs.obsidian.md/community-directory/developer-policies#disclosures)
-- [ ] Verify `notula/audio` defaults to the offline synth with zero runtime dependencies. Check `dist-lib` and the `npm pack` tarball for the absence of sampler code.
+- [ ] Verify `notula/audio` ships with zero runtime dependencies and zero `smplr` code in `dist-lib` and the `npm pack` tarball, defaulting to the zero-dependency sampled grand piano with offline Felt Piano fallback (`sound: 'felt'` for 100% offline).
 - [ ] Confirm the MIT notice for `smplr` is present in bundled `main.js` and the release README and notices credit the public-domain SplendidGrandPiano Steinway samples.
 
 ## Export image checks

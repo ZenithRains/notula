@@ -1169,11 +1169,10 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       waveform: 'triangle',
       onActiveEvents: (ids) => gEvents.push([...ids]),
     });
-    // index 1 = reentrant E oscillator (stopped via stopInternal(false)), index 2 = outer G oscillator
+    // Newest invocation wins: reentrant E is preserved, outer G yields without stomping E.
     expect(reentered).toBe(true);
-    expect(createdOscs.length).toBe(eOscStartIdx + 2);
-    expect(createdOscs[eOscStartIdx]!.stopCalls).toHaveLength(2); // initial stop + forced stopInternal(false)
-    expect(createdOscs[eOscStartIdx + 1]!.stopCalls).toHaveLength(1); // only scheduled end stop
+    expect(createdOscs.length).toBe(eOscStartIdx + 1);
+    expect(createdOscs[eOscStartIdx]!.stopCalls).toHaveLength(1);
     expect(reentrantPlayer.isPlaying()).toBe(true);
     reentrantPlayer.stop();
 
@@ -1544,7 +1543,7 @@ describe('Phase 4: Deterministic Web Audio Playback Timeline', () => {
       }
       createGain() {
         const id = this.gainCount++;
-        const isContour = id === 2; // 0: masterGain, 1: env, 2: contourGain, 3: overtoneGain
+        const isContour = id === 1; // 0: masterGain, 1: contourGain, 2: env
         return {
           gain: {
             value: 0,

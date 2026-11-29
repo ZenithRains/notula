@@ -80,7 +80,7 @@ const svg = renderToString(source);
 playScore(source, { bpm: 96 });
 ```
 
-The npm entry `notula/audio` defaults to an offline Web Audio synth and has zero runtime dependencies. The npm package includes the `AudioVoiceBackend` interface for optional sampled instruments. [Integration guide](docs/INTEGRATIONS.md#optional-sampled-piano)
+Importing `notula` and rendering SVG are 100% offline with zero network requests. The zero-dependency `notula/audio` entry defaults to an on-demand sampled grand piano (`sound: 'grand'`), fetching only the public-domain Steinway samples needed for the current score from `smpldsnds.github.io` on `play()`. If loading fails, is blocked by CSP, or exceeds 2.5 seconds, playback falls back silently to the built-in offline **Felt Piano** synth (with a 60-second circuit breaker). Pass `{ sound: 'felt' }` for 100% offline playback, `{ sampleBaseUrl }` for a self-hosted mirror, `{ sampleFetcher }` for custom transports, or `{ backend }` for a custom `AudioVoiceBackend`. [Integration guide](docs/INTEGRATIONS.md#optional-sampled-piano)
 
 ### Local Playground
 

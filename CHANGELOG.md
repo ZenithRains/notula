@@ -4,6 +4,21 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-29
+
+### Added
+
+- Zero-dependency on-demand sampled Steinway grand piano (`sound: 'grand'`, default in `notula/audio`) loading only the `(midi, velocityLayer)` samples required by the current score, with bounded per-`AudioContext` decoded LRU cache (`48` entries / `96 MiB`), shared in-flight request deduplication, 60-second per-provider circuit breaker, `sampleBaseUrl`, `sampleFetcher`, `sampleTimeoutMs`, and `onSoundState` (`'loading' | 'grand' | 'fallback' | 'felt'`).
+- Golden-calibrated offline **Felt Piano** Web Audio synthesizer (`sound: 'felt'` and automatic fallback) featuring an 8-harmonic warm `PeriodicWave`, twin detuned strings, steel-string inharmonic overtone, felt hammer noise transient, 3-band soundboard EQ, shared stereo room `ConvolverNode`, and adaptive velocity/register lowpass sweep.
+
+### Changed
+
+- **Behavioral:** `new NotulaPlayer().play(ir)` in `notula/audio` now defaults to on-demand sampled grand piano (`sound: 'grand'`) with silent fallback to offline Felt Piano (pass `{ sound: 'felt' }` for 100% offline playback; importing and SVG rendering remain 100% offline). Kept `notula/obsidian` transport-free with zero browser `fetch` in its bundle graph.
+
+### Fixed
+
+- Hardened `NotulaPlayer` lifecycle races: allocated new `sessionId` before invoking prior stop callbacks, added a `ctx.resume()` startup deadline for iOS Safari, computed `baseStart` after preparation, rejected closed caller-owned contexts, and preserved natural release tails on score completion.
+
 ## [0.7.0] - 2026-11-29
 
 ### Added

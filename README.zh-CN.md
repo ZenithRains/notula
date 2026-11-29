@@ -80,7 +80,7 @@ const svg = renderToString(source);
 playScore(source, { bpm: 96 });
 ```
 
-npm 入口 `notula/audio` 默认使用 Web Audio 本地合成，可离线播放，运行时依赖为零。其他应用可通过 `AudioVoiceBackend` 接入采样钢琴。[集成指南](docs/INTEGRATIONS.md#optional-sampled-piano)
+导入 `notula` 与渲染 SVG 保持 100% 纯离线零请求。零运行时依赖的 `notula/audio` 入口在 `play()` 时默认启用按需采样施坦威大钢琴（`sound: 'grand'`），仅按当前谱例实际音高与力度从 `smpldsnds.github.io` 拉取公版采样；若断网、被 CSP 拦截或超过 2.5 秒超时，自动静默回退至内置离线 **Felt Piano（弱音毡钢琴）** 合成器（带 60 秒失败熔断冷却）。传入 `{ sound: 'felt' }` 可强制纯离线播放，传入 `{ sampleBaseUrl }` 可切自托管或镜像 CDN，传入 `{ sampleFetcher }` / `{ backend }` 可定制传输层或音源后端。[集成指南](docs/INTEGRATIONS.md#optional-sampled-piano)
 
 <a name="local-playground"></a>
 ### 本地 Playground

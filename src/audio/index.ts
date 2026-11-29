@@ -1,3 +1,14 @@
+import type { ScoreIR } from '../ir/types.js';
+import { browserSampleFetcher } from './browser-fetch.js';
+import {
+  NotulaPlayer as TransportFreeNotulaPlayer,
+  type AudioPlayerOptions,
+  type AudioSoundMode,
+  type AudioSoundState,
+  type AudioVoiceBackend,
+  type AudioVoiceNote,
+} from './player.js';
+
 export {
   buildPlaybackTimeline,
   midiToFrequency,
@@ -8,10 +19,30 @@ export {
   type TimelineOptions,
 } from './timeline.js';
 export {
-  NotulaPlayer,
-  playScore,
   type AudioPlayerOptions,
+  type AudioSoundMode,
+  type AudioSoundState,
   type AudioVoiceBackend,
   type AudioVoiceNote,
-} from './player.js';
+};
+export {
+  DEFAULT_SAMPLE_BASE_URL,
+  type SampleFetcher,
+  type SampleFetchResult,
+} from './sampled-piano.js';
 export * from './highlight.js';
+
+export class NotulaPlayer extends TransportFreeNotulaPlayer {
+  constructor(audioContext?: AudioContext) {
+    super(audioContext, browserSampleFetcher);
+  }
+}
+
+export function playScore(
+  scoreOrDsl: ScoreIR | string,
+  options: AudioPlayerOptions = {},
+): NotulaPlayer {
+  const player = new NotulaPlayer();
+  player.play(scoreOrDsl, options);
+  return player;
+}
