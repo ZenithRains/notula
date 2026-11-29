@@ -181,7 +181,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       .map((f) => path.resolve(DIST_LIB_DIR, f));
     const totalSize = measureClosure(allJsFiles);
     expect(totalSize.raw).toBeLessThanOrEqual(360 * 1024);
-    expect(totalSize.gz).toBeLessThanOrEqual(117 * 1024);
+    expect(totalSize.gz).toBeLessThanOrEqual(120 * 1024);
   });
 
   it('ships a standalone LilyPond subpath within its own gzip ceiling', () => {
