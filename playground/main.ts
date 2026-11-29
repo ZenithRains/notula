@@ -289,11 +289,7 @@ async function copyText(text: string, message: CopyKey = 'copied'): Promise<void
   }
 }
 
-function stopPlayback(): void {
-  const load = spriteLoad;
-  spriteLoad = undefined;
-  load?.abort();
-  player.stop();
+function resetPlaybackUi(): void {
   highlight?.clear();
   panoramaScroll.cancel();
   followActive = true;
@@ -303,6 +299,14 @@ function stopPlayback(): void {
   offlineFallback = false;
   playBtn.classList.remove('playing');
   updatePlaybackLabels();
+}
+
+function stopPlayback(): void {
+  const load = spriteLoad;
+  spriteLoad = undefined;
+  load?.abort();
+  player.stop();
+  resetPlaybackUi();
 }
 
 function updateScore(): void {
@@ -381,7 +385,7 @@ function playWithBackend(backend?: AudioVoiceBackend, fallback = false): void {
       sound: backend ? undefined : 'felt',
       playbackRate: Number(speedSelect.value) || 1,
       onActiveEvents,
-      onEnd: stopPlayback,
+      onEnd: resetPlaybackUi,
     });
     if (player.isPlaying()) {
       playbackTimeline = timeline;

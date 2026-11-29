@@ -14,6 +14,7 @@ export interface PlaybackBlock {
 interface SampleLoad {
   readonly block: PlaybackBlock;
   readonly controller: AbortController;
+  loadingTimer?: ReturnType<typeof setTimeout>;
   failed: boolean;
 }
 
@@ -100,6 +101,10 @@ export function createObsidianPlayback(loadSampledPiano?: LoadSampledPiano) {
     activeSession = undefined;
     const pending = pendingLoad;
     pendingLoad = undefined;
+    if (pending?.loadingTimer !== undefined) {
+      clearTimeout(pending.loadingTimer);
+      pending.loadingTimer = undefined;
+    }
     pending?.controller.abort();
     try {
       session?.player?.stop();
@@ -186,13 +191,26 @@ export function createObsidianPlayback(loadSampledPiano?: LoadSampledPiano) {
         void ctx.resume().catch(() => {});
       }
       if (!sampledBackend) {
-        session.block.status('Loading…');
-        const request = { block: session.block, controller: new AbortController(), failed: false };
+        const request: SampleLoad = { block: session.block, controller: new AbortController(), failed: false };
         load = pendingLoad = request;
-        const backend = await loadPiano(ctx, {
-          signal: request.controller.signal,
-          onRuntimeError: () => runtimeFailure(request),
-        });
+        request.loadingTimer = setTimeout(() => {
+          request.loadingTimer = undefined;
+          if (pendingLoad === request && activeSession === session) {
+            session.block.status('Loading…');
+          }
+        }, 150);
+        let backend: AudioVoiceBackend;
+        try {
+          backend = await loadPiano(ctx, {
+            signal: request.controller.signal,
+            onRuntimeError: () => runtimeFailure(request),
+          });
+        } finally {
+          if (request.loadingTimer !== undefined) {
+            clearTimeout(request.loadingTimer);
+            request.loadingTimer = undefined;
+          }
+        }
         if (request.failed || pendingLoad !== request || activeSession !== session) {
           try {
             backend.dispose?.();

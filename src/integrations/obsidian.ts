@@ -23,6 +23,14 @@ import {
 
 export type { ObsidianChildLike, ObsidianMarkdownContextLike, ObsidianRenderChildCtor } from './obsidian-child.js';
 export type { LoadSampledPiano } from './obsidian-playback.js';
+export {
+  PIANO_SPRITE_ANCHORS,
+  createPianoSpriteBackend,
+  decodeBase64Audio,
+  decodePianoSpriteBackend,
+  getCachedPianoSpriteBackend,
+  type PianoSpriteAnchor,
+} from '../audio/piano-sprite.js';
 
 export type ObsidianAppLike = object;
 
@@ -253,11 +261,10 @@ function mountBlock(
   let localZoom: number | undefined;
   let localView: ScoreView | undefined;
   let localSpeed: number | undefined;
-  let localSound: SoundEngine | undefined;
   const getZoom = () => localZoom ?? header.zoom ?? host.getSettings().defaultZoom;
   const getView = () => localView ?? header.view ?? host.getSettings().defaultView;
   const getSpeed = () => localSpeed ?? header.speed ?? host.getSettings().defaultSpeed;
-  const getSound = () => localSound ?? header.sound ?? host.getSettings().defaultSound ?? DEFAULT_OBSIDIAN_SETTINGS.defaultSound;
+  const getSound = () => header.sound ?? host.getSettings().defaultSound ?? DEFAULT_OBSIDIAN_SETTINGS.defaultSound;
   let rawWidth = el.clientWidth;
   const renderOptions = (): BlockRenderOptions => {
     const pxPerSp = baseOptions.pxPerSp * getZoom();
@@ -489,11 +496,6 @@ function mountBlock(
   resume.className = 'notula-obsidian-resume';
   resume.hidden = true;
   if (playBtn) {
-    soundButton = button(secondary, '', 'Sound engine', () => {
-      localSound = getSound() === 'builtin' ? 'smplr' : 'builtin';
-      update();
-    });
-    soundButton.className = 'notula-obsidian-sound-btn';
     statusLabel = doc.createElement('span');
     statusLabel.className = 'notula-obsidian-sound-status';
     statusLabel.setAttribute('role', 'status');
@@ -621,10 +623,6 @@ function mountBlock(
     zoomIn.disabled = zoom >= 2;
     updateSpeed();
     const sound = getSound();
-    if (soundButton) {
-      soundButton.textContent = sound === 'builtin' ? 'Synth' : 'Piano';
-      soundButton.setAttribute('aria-pressed', String(sound === 'smplr'));
-    }
     if (sound !== lastSound) {
       lastSound = sound;
       host.playback.release(playbackBlock);
@@ -758,9 +756,9 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
           addDropdown('Default playback speed', numericChoices(SPEEDS, defaultSpeed, speedLabel), String(defaultSpeed),
             value => plugin.saveSetting('defaultSpeed', Number(value)));
           const defaultEngine = DEFAULT_OBSIDIAN_SETTINGS.defaultSound;
-          addDropdown('Sound source', [['builtin', 'Built-in synth (offline)'], ['smplr', 'Grand piano (smplr)']],
+          addDropdown('Sound source', [['smplr', 'Grand piano (offline)'], ['builtin', 'Felt piano (synth)']],
             defaultSound ?? defaultEngine, value => plugin.saveSetting('defaultSound', validSound(value) ?? defaultEngine),
-            opts.soundDescription ?? 'Grand piano downloads samples on Play and uses Built-in synth (offline) if loading fails or times out.');
+            opts.soundDescription ?? 'Grand piano (offline) uses the built-in Steinway piano with zero network requests. Felt piano is a lightweight synthesizer fallback.');
           opts.onRenderSettings?.({
             containerEl: this.containerEl, plugin: plugin as unknown as T, addDropdown,
             getExtraSetting: plugin.getExtraSetting,

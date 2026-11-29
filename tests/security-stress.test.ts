@@ -390,10 +390,9 @@ it('discards stale sampled loads across rapid toggles, engine changes, source vi
   interrupted.play.fire('click'); // Play
   interrupted.play.fire('click'); // Stop
   interrupted.play.fire('click'); // Play
-  interrupted.sound.fire('click'); // Synth
+  interrupted.play.fire('click'); // Stop
   expect(interrupted.play.textContent).toBe('▶');
-  interrupted.sound.fire('click'); // Piano
-  interrupted.play.fire('click');
+  interrupted.play.fire('click'); // Play
   interrupted.code.fire('click');
   expect(interrupted.stage.hidden).toBe(true);
   expect(requests.map(request => request.signal.aborted)).toEqual([true, true, false]);

@@ -123,7 +123,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
 
     const audioSize = measureClosure(collectReachableFiles(ENTRY_AUDIO));
     expect(audioSize.raw).toBeLessThanOrEqual(120 * 1024);
-    expect(audioSize.gz).toBeLessThanOrEqual(40 * 1024);
+    expect(audioSize.gz).toBeLessThanOrEqual(42 * 1024);
 
     const integrationsSize = measureClosure(collectReachableFiles(ENTRY_INTEGRATIONS));
     expect(integrationsSize.raw).toBeLessThanOrEqual(320 * 1024);
@@ -139,7 +139,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       .map((f) => path.resolve(DIST_LIB_DIR, f));
     const totalSize = measureClosure(allJsFiles);
     expect(totalSize.raw).toBeLessThanOrEqual(360 * 1024);
-    expect(totalSize.gz).toBeLessThanOrEqual(115 * 1024);
+    expect(totalSize.gz).toBeLessThanOrEqual(117 * 1024);
   });
 
   it('ships zero-dependency audio and keeps Obsidian free of browser fetch', () => {
@@ -275,7 +275,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
       const settingsTab = obsPlugin.settingsTabs[0]!;
       settingsTab.display();
       expect(settingsRows.get(settingsTab.containerEl)?.find(row => row.name === 'Sound source')?.description)
-        .toMatch(/samples on Play.*Built-in synth \(offline\)/);
+        .toMatch(/Grand piano \(offline\).*zero network requests/i);
       const registeredHandler = obsPlugin.codeProcessors.get('notula');
       const blockEl = makeMockEl(0);
       const childrenAdded: ObsidianChildLike[] = [];
@@ -511,21 +511,18 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       const toolbar = wrap.children[0]!;
       const codeButton = toolbar.querySelectorAll('.notula-obsidian-code-btn')[0]!;
       expect(toolbar.querySelectorAll('.notula-obsidian-export-btn')).toHaveLength(1);
-      const sound = toolbar.querySelectorAll('.notula-obsidian-sound-btn')[0]!;
+      expect(toolbar.querySelectorAll('.notula-obsidian-sound-btn')).toHaveLength(0);
       const status = toolbar.querySelectorAll('.notula-obsidian-sound-status')[0]!;
       expect(codeButton.textContent).toBe('</>');
-      expect(sound.textContent).toBe('Piano');
       expect(contexts).toHaveLength(0);
       expect(fetchSample).not.toHaveBeenCalled();
-      sound.fire('click');
-      expect(sound.textContent).toBe('Synth');
+      await rows[3]!.change!('builtin');
       playBtn.fire('click');
       await vi.advanceTimersByTimeAsync(0);
       expect(synth).toHaveBeenCalledTimes(9);
       expect(fetchSample).not.toHaveBeenCalled();
       playBtn.fire('click');
-      sound.fire('click');
-      expect(sound.textContent).toBe('Piano');
+      await rows[3]!.change!('smplr');
       expect(contexts).toHaveLength(1);
       expect(fetchSample).not.toHaveBeenCalled();
       playBtn.fire('click');
@@ -534,7 +531,6 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
       expect(fetchSample).not.toHaveBeenCalled();
       codeButton.fire('click');
       expect(stage.hidden).toBe(true);
-      expect(status.textContent).toBe('Loading…');
       await vi.advanceTimersByTimeAsync(0);
       expect(fetchSample).toHaveBeenCalled();
       expect(arrayBuffer).not.toHaveBeenCalled();

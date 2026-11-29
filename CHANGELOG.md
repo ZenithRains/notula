@@ -4,6 +4,22 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-11-29
+
+### Added
+
+- Shared pure-TypeScript multi-anchor Steinway Audio Sprite playback engine (`createPianoSpriteBackend`, `decodePianoSpriteBackend`, `getCachedPianoSpriteBackend`, `decodeBase64Audio`, `PIANO_SPRITE_ANCHORS`) exported from `notula/audio` and `notula/obsidian` (zero binary audio in `dist-lib/`, zero runtime dependencies, Safari 14.0 callback `decodeAudioData` compatible, 15ms voice-stealing fade-out, and full filter/gain node disconnection).
+- Reproducible cross-platform 44.1 kHz MP3 Steinway Audio Sprite builder (`scripts/build-piano-sprite.mjs`) with automated `mpg123` gapless priming offset calibration for the Notula website and Obsidian plugin.
+
+### Changed
+
+- Simplified the `notula/obsidian` block toolbar by removing the redundant per-block sound toggle button, added a 150ms anti-flicker delay before showing `Loading…` so local offline sprite decodes play without visual flicker, and updated Settings labels to offline wording (`Grand piano (offline)` / `Felt piano (synth)`) while preserving full `data.json` (`'smplr' | 'builtin'`) compatibility.
+- Preserved natural release tails on the final chord in the Playground by resetting only UI state on `onEnd` without hard-stopping the player.
+
+### Fixed
+
+- Resolved reference-less `\relative { ... }` first pitched events as absolute pitch before anchoring subsequent relative notes (`REL-01`), and updated `llms.txt` to default LLMs to absolute pitch.
+
 ## [0.8.1] - 2026-11-29
 
 ### Fixed

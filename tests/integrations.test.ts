@@ -1062,7 +1062,7 @@ describe('Obsidian 2.0', () => {
     return { load, requests };
   }
 
-  it.each(['settings', 'header', 'toolbar', 'no loader'])('plays offline with zero sample requests via %s', async origin => {
+  it.each(['settings', 'header', 'no loader'])('plays offline with zero sample requests via %s', async origin => {
     vi.useFakeTimers();
     const { contexts, synth } = mockObsidianAudio();
     const { load } = deferredSampler();
@@ -1072,9 +1072,8 @@ describe('Obsidian 2.0', () => {
     if (origin === 'settings') plugin.data = { defaultSound: 'builtin' };
     await plugin.onload();
     const block = mount(origin === 'header' ? "% notula: sound=builtin\nc'4" : "c'4");
-    if (origin === 'toolbar') block.sound!.fire('click');
+    expect(block.sound).toBeUndefined();
     expect(contexts).toHaveLength(0);
-    expect(block.sound?.textContent).toBe(origin === 'no loader' ? 'Piano' : 'Synth');
     block.play!.fire('click');
     expect(load).not.toHaveBeenCalled();
     expect(fetchSample).not.toHaveBeenCalled();
@@ -1085,7 +1084,7 @@ describe('Obsidian 2.0', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(['default', 'header', 'toolbar'])('loads the selected piano via %s on Play and reuses it on the same block', async origin => {
+  it.each(['default', 'header'])('loads the selected piano via %s on Play and reuses it on the same block', async origin => {
     vi.useFakeTimers();
     const { contexts, synth } = mockObsidianAudio('suspended');
     const { load, requests } = deferredSampler();
@@ -1094,15 +1093,16 @@ describe('Obsidian 2.0', () => {
     if (origin !== 'default') plugin.data = { defaultSound: 'builtin' };
     await plugin.onload();
     const block = mount(origin === 'header' ? "% notula: sound=smplr\nc'4" : "c'4");
-    if (origin === 'toolbar') block.sound!.fire('click');
-    expect(block.sound?.textContent).toBe('Piano');
-    expect(block.sound?.getAttribute('aria-label')).toBe('Sound engine');
+    expect(block.sound).toBeUndefined();
     expect(load).not.toHaveBeenCalled();
     expect(contexts).toHaveLength(0);
     block.play!.fire('click');
     expect(load).toHaveBeenCalledOnce();
     expect(load.mock.calls[0]?.[0]).toBe(contexts[0]);
     expect(contexts[0]?.resume).toHaveBeenCalledBefore(load);
+    // Avoids flashing "Loading…" during sub-150ms local sprite decodes.
+    expect(block.status?.hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(150);
     expect(block.status?.textContent).toBe('Loading…');
     block.speed.value = '0.75';
     block.speed.fire('change');
@@ -1127,7 +1127,7 @@ describe('Obsidian 2.0', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(['stop', 'synth', 'another block', 'child unload', 're-render', 'plugin unload'])(
+  it.each(['stop', 'another block', 'child unload', 're-render', 'plugin unload'])(
     'cancels a pending piano load on %s and discards any late backend',
     async action => {
       vi.useFakeTimers();
@@ -1143,9 +1143,6 @@ describe('Obsidian 2.0', () => {
       switch (action) {
         case 'stop':
           block.play!.fire('click');
-          break;
-        case 'synth':
-          block.sound!.fire('click');
           break;
         case 'another block':
           mount("% notula: sound=builtin\nd'4").play!.fire('click');
@@ -1164,11 +1161,9 @@ describe('Obsidian 2.0', () => {
       expect(block.status).toMatchObject({ hidden: true, textContent: '' });
       expect(request.signal.aborted).toBe(true);
       expect(request.abort).toHaveBeenCalledOnce();
-      if (action === 'synth') block.play!.fire('click');
-      const synthNotes = action === 'synth' || action === 'another block' ? 3 : 0;
+      const synthNotes = action === 'another block' ? 3 : 0;
       expect(synth).toHaveBeenCalledTimes(synthNotes);
       if (['child unload', 're-render', 'plugin unload'].includes(action)) {
-        expect(block.sound?.listeners.click).toHaveLength(0);
         expect(block.codeButton.listeners.click).toHaveLength(0);
         expect(instances[0]?.observed.has(block.stage)).toBe(false);
       }
@@ -1228,6 +1223,7 @@ describe('Obsidian 2.0', () => {
     block.play!.fire('click');
     block.codeButton.fire('click');
     expect(block.stage.hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(150);
     expect(block.status?.textContent).toBe('Loading…');
     const backend = sampledVoice();
     requests[0]!.resolve(backend);
@@ -1316,7 +1312,11 @@ describe('Obsidian 2.0', () => {
     block.play!.fire('click');
     expect(loadSampledPiano).toHaveBeenCalledTimes(2);
     expect(contexts).toHaveLength(1);
-    expect(block.status?.textContent).toBe('Loading…');
+    expect(block.play?.textContent).toBe('■');
+    if (failure === 'timeout') {
+      await vi.advanceTimersByTimeAsync(150);
+      expect(block.status?.textContent).toBe('Loading…');
+    }
     plugin.onunload();
     await vi.advanceTimersByTimeAsync(0);
     expect(contexts[0]?.close).toHaveBeenCalledOnce();
@@ -1506,9 +1506,9 @@ describe('Obsidian 2.0', () => {
       .toEqual(['Default zoom', 'Default view', 'Default playback speed', 'Sound source']);
     expect(sound!.value).toBe('smplr');
     expect([...sound!.options.entries()]).toEqual([
-      ['builtin', 'Built-in synth (offline)'], ['smplr', 'Grand piano (smplr)'],
+      ['smplr', 'Grand piano (offline)'], ['builtin', 'Felt piano (synth)'],
     ]);
-    expect(inherited.sound?.textContent).toBe('Piano');
+    expect(inherited.sound).toBeUndefined();
     expect(explicit.sound).toBeUndefined();
     expect([zoom!.value, view!.value, speed!.value]).toEqual(['0.9', 'panorama', '0.75']);
     expect([...zoom!.options.values()]).toEqual(['75%', '90%', '100%', '115%', '125%', '150%']);
@@ -1530,11 +1530,7 @@ describe('Obsidian 2.0', () => {
     expect(local.selected()).toEqual(['100%', 'Pano', '0.5']);
     expect(inherited.stage.className).toBe('notula-obsidian-stage');
 
-    const soundOverride = mount("% notula: sound=builtin\na'1");
-    soundOverride.sound?.fire('click');
     await sound!.change!('builtin');
-    expect(soundOverride.sound?.textContent).toBe('Piano');
-    expect(inherited.sound?.textContent).toBe('Synth');
     expect(plugin.savedData.at(-1)?.defaultSound).toBe('builtin');
 
     const detached = mount("d'1");

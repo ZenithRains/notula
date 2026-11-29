@@ -30,6 +30,14 @@ export {
   type SampleFetcher,
   type SampleFetchResult,
 } from './sampled-piano.js';
+export {
+  PIANO_SPRITE_ANCHORS,
+  createPianoSpriteBackend,
+  decodeBase64Audio,
+  decodePianoSpriteBackend,
+  getCachedPianoSpriteBackend,
+  type PianoSpriteAnchor,
+} from './piano-sprite.js';
 export * from './highlight.js';
 
 export class NotulaPlayer extends TransportFreeNotulaPlayer {

@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 
-const SPRITE_URL = './samples/piano-sprite.m4a';
+const SPRITE_URL = './samples/piano-sprite.mp3';
 
 function audioParam() {
   return {
@@ -129,7 +129,7 @@ it.each([
     return {
       ok: true,
       status: 200,
-      headers: new Headers({ 'content-type': 'audio/mp4' }),
+      headers: new Headers({ 'content-type': 'audio/mpeg' }),
       arrayBuffer: async () => Uint8Array.of(ok ? 1 : 0).buffer,
     };
   });

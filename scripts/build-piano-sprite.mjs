@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Build the single-file Steinway Grand Piano Audio Sprite for the Notula website.
+ * Build the cross-platform single-file Steinway Grand Piano Audio Sprite (MP3).
  *
  * Source samples: public-domain SplendidGrandPiano (AKAI / kinwie) via smpldsnds mirror.
  * Output:
- *   - public/samples/piano-sprite.m4a (website-only asset; never shipped in npm dist-lib)
- *   - playground/piano-sprite-map.ts  (anchor MIDI -> sprite startSec / durationSec table)
+ *   - public/samples/piano-sprite.mp3 (website & Obsidian plugin asset; never shipped in npm dist-lib)
+ *   - src/audio/piano-sprite-map.ts   (shared anchor MIDI -> sprite startSec / durationSec table)
  *
- * Requires macOS /usr/bin/afconvert.
+ * Requires macOS /usr/bin/afconvert and LAME (/opt/homebrew/bin/lame or `lame` on PATH).
  */
 
 import { execFileSync } from 'node:child_process';
@@ -36,7 +36,7 @@ const CHANNELS = 2;
 const SLICE_MAX_SEC = 4.0;
 const FADE_OUT_SEC = 0.15;
 const GUARD_SILENCE_SEC = 0.06;
-const TARGET_BITRATE = 48000; // ~460 KB for ~77s stereo AAC
+const MP3_BITRATE_KBPS = 56; // ~495 KB for ~72s full 44.1 kHz joint-stereo MP3
 
 function midiToSpn(midi) {
   return `${NOTE_NAMES[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 2}`;
@@ -65,9 +65,6 @@ async function fetchSampleM4a(name) {
   throw lastErr ?? new Error(`Failed to fetch sample ${name}`);
 }
 
-/**
- * Parse a standard PCM 16-bit LE WAV file produced by afconvert and return raw PCM Int16Array.
- */
 function parseWavInt16(buf) {
   if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
     throw new Error('Invalid WAV header');
@@ -95,9 +92,6 @@ function parseWavInt16(buf) {
   return out;
 }
 
-/**
- * Encode stereo 16-bit LE PCM frames into a standard RIFF WAVE buffer.
- */
 function encodeWavInt16(pcm, sampleRate, channels) {
   const dataBytes = pcm.length * 2;
   const header = Buffer.alloc(44);
@@ -106,7 +100,7 @@ function encodeWavInt16(pcm, sampleRate, channels) {
   header.write('WAVE', 8, 'ascii');
   header.write('fmt ', 12, 'ascii');
   header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 20);
   header.writeUInt16LE(channels, 22);
   header.writeUInt32LE(sampleRate, 24);
   header.writeUInt32LE(sampleRate * channels * 2, 28);
@@ -116,6 +110,16 @@ function encodeWavInt16(pcm, sampleRate, channels) {
   header.writeUInt32LE(dataBytes, 40);
   const body = Buffer.from(pcm.buffer, pcm.byteOffset, dataBytes);
   return Buffer.concat([header, body]);
+}
+
+function findFirstTransientFrame(pcm, channels, threshold = 200) {
+  const frames = Math.floor(pcm.length / channels);
+  for (let f = 0; f < frames; f++) {
+    const l = Math.abs(pcm[f * channels]);
+    const r = Math.abs(pcm[f * channels + 1]);
+    if (l >= threshold || r >= threshold) return f;
+  }
+  return 0;
 }
 
 async function main() {
@@ -150,9 +154,9 @@ async function main() {
       const raw = parseWavInt16(readFileSync(wavPath));
       const totalFrames = Math.floor(raw.length / CHANNELS);
 
-      // Trim any leading near-silence (below -58 dBFS) up to 40ms for crisp attacks.
+      // Trim leading near-silence (below -58 dBFS) up to 40ms for crisp attacks.
       const maxTrim = Math.min(Math.round(0.04 * SAMPLE_RATE), totalFrames);
-      const threshold = 40; // ~ -58 dBFS on 16-bit PCM
+      const threshold = 40;
       let trimStart = 0;
       while (trimStart < maxTrim) {
         const l = Math.abs(raw[trimStart * CHANNELS]);
@@ -160,7 +164,6 @@ async function main() {
         if (l >= threshold || r >= threshold) break;
         trimStart++;
       }
-      // Keep 2ms pre-roll before transient so attack is never clipped.
       trimStart = Math.max(0, trimStart - Math.round(0.002 * SAMPLE_RATE));
 
       const sliceFrames = Math.min(maxFrames, Math.max(1, totalFrames - trimStart));
@@ -169,7 +172,6 @@ async function main() {
         let gain = 1;
         const fromEnd = sliceFrames - 1 - f;
         if (fromEnd < fadeFrames) {
-          // Equal-power cosine fade-out prevents clicks at slice boundary.
           const t = fromEnd / fadeFrames;
           gain = 0.5 - 0.5 * Math.cos(Math.PI * t);
         }
@@ -200,22 +202,41 @@ async function main() {
 
     const outDir = resolve(ROOT, 'public/samples');
     mkdirSync(outDir, { recursive: true });
-    const outM4aPath = join(outDir, 'piano-sprite.m4a');
+    const outMp3Path = join(outDir, 'piano-sprite.mp3');
 
-    execFileSync('/usr/bin/afconvert', [
-      '-f', 'm4af',
-      '-d', 'aac',
-      '-b', String(TARGET_BITRATE),
-      '-q', '127',
-      '-s', '2',
+    // Encode full 44.1 kHz cross-platform MP3 (100% supported across Linux/macOS/Windows Electron
+    // & iOS/Android WebView) with LAME Info/Xing gapless priming tag intact.
+    execFileSync('lame', [
+      '-b', String(MP3_BITRATE_KBPS),
+      '--resample', '44.1',
+      '-m', 'j',
+      '-q', '0',
+      '--silent',
       combinedWavPath,
-      outM4aPath,
+      outMp3Path,
     ]);
 
-    const sizeBytes = statSync(outM4aPath).size;
-    console.log(`\nWrote ${outM4aPath} (${sizeBytes} bytes, ${(sizeBytes / 1024).toFixed(1)} KB)`);
+    // Round-trip decode via mpg123 (honors LAME gapless Info tag like Web Audio decodeAudioData)
+    // to verify zero priming offset.
+    const roundTripWavPath = join(workDir, 'roundtrip.wav');
+    execFileSync('mpg123', ['-q', '-w', roundTripWavPath, outMp3Path]);
+    const origTransient = findFirstTransientFrame(combined, CHANNELS);
+    const decodedTransient = findFirstTransientFrame(parseWavInt16(readFileSync(roundTripWavPath)), CHANNELS);
+    const primingDeltaSec = Math.max(0, (decodedTransient - origTransient) / SAMPLE_RATE);
+    console.log(
+      `\nMeasured gapless MP3 priming delta: ${decodedTransient - origTransient} frames (${(primingDeltaSec * 1000).toFixed(2)} ms)`
+    );
 
-    const mapPath = resolve(ROOT, 'playground/piano-sprite-map.ts');
+    const adjustedEntries = entries.map((e) => ({
+      midi: e.midi,
+      startSec: Number((e.startSec + primingDeltaSec).toFixed(4)),
+      durationSec: e.durationSec,
+    }));
+
+    const sizeBytes = statSync(outMp3Path).size;
+    console.log(`Wrote ${outMp3Path} (${sizeBytes} bytes, ${(sizeBytes / 1024).toFixed(1)} KB)`);
+
+    const mapPath = resolve(ROOT, 'src/audio/piano-sprite-map.ts');
     const mapSource = [
       '// Generated by scripts/build-piano-sprite.mjs — do not edit by hand.',
       'export interface PianoSpriteAnchor {',
@@ -224,15 +245,17 @@ async function main() {
       '  readonly durationSec: number;',
       '}',
       '',
-      'export const PIANO_SPRITE_ANCHORS: readonly PianoSpriteAnchor[] = [',
-      ...entries.map(
-        (e) => `  { midi: ${e.midi}, startSec: ${e.startSec}, durationSec: ${e.durationSec} },`
-      ),
+      'const RAW_ANCHORS: readonly (readonly [number, number, number])[] = [',
+      ...adjustedEntries.map((e) => `  [${e.midi}, ${e.startSec}, ${e.durationSec}],`),
       '];',
+      '',
+      'export const PIANO_SPRITE_ANCHORS: readonly PianoSpriteAnchor[] = RAW_ANCHORS.map(',
+      '  ([midi, startSec, durationSec]) => ({ midi, startSec, durationSec }),',
+      ');',
       '',
     ].join('\n');
     writeFileSync(mapPath, mapSource, 'utf8');
-    console.log(`Wrote ${mapPath} (${entries.length} anchors)`);
+    console.log(`Wrote ${mapPath} (${adjustedEntries.length} anchors)`);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
