@@ -1189,7 +1189,7 @@ interface VoiceStreamStart {
   readonly partialCapacity?: Rational | null;
   readonly pendingPartial?: { readonly capacity: Rational; readonly span: Span } | null;
   readonly barPos?: Rational;
-  readonly relativeStack: readonly number[];
+  readonly relativeStack: readonly (number | null)[];
   readonly highlightStack: readonly string[];
   readonly ottavaShift?: OttavaShift;
   readonly openBracket?: {
@@ -1365,7 +1365,7 @@ function analyzeVoiceStream(
 
   let cadenzaActive = start.cadenzaActive;
   const cadenzaEventIds = new Set<string>();
-  const relativeStack: number[] = [...start.relativeStack];
+  const relativeStack: (number | null)[] = [...start.relativeStack];
   const highlightStack: string[] = [...start.highlightStack];
 
   interface PendingGraceDraft {
@@ -1642,18 +1642,23 @@ function analyzeVoiceStream(
 
   let extremePitchWarned = false;
   const resolveAstPitch = (p: AstPitch, updateRel: boolean): AstPitch => {
-    if (relativeStack.length === 0) {
+    const top = relativeStack.length > 0 ? relativeStack[relativeStack.length - 1]! : undefined;
+    if (top === undefined || top === null) {
+      let resolved = p;
       if (p.octave < MIN_RELATIVE_OCTAVE || p.octave > MAX_RELATIVE_OCTAVE) {
         const clampedOct = clamp(p.octave, MIN_RELATIVE_OCTAVE, MAX_RELATIVE_OCTAVE);
         if (!extremePitchWarned) {
           extremePitchWarned = true;
           warn('IR_EXTREME_PITCH_CLAMPED', `Octave (${p.octave}) clamped`, p.span);
         }
-        return { ...p, octave: clampedOct };
+        resolved = { ...p, octave: clampedOct };
       }
-      return p;
+      if (top === null && updateRel) {
+        relativeStack[relativeStack.length - 1] = diatonicOf(resolved);
+      }
+      return resolved;
     }
-    const prevDiatonic = relativeStack[relativeStack.length - 1]!;
+    const prevDiatonic = top;
     const explicitDelta = p.octave - 3;
     const rawOct = resolveNearestOctave(LETTER_INDEX[p.letter], explicitDelta, prevDiatonic);
     const oct = clamp(rawOct, MIN_RELATIVE_OCTAVE, MAX_RELATIVE_OCTAVE);
@@ -1661,7 +1666,7 @@ function analyzeVoiceStream(
       extremePitchWarned = true;
       warn('IR_EXTREME_PITCH_CLAMPED', `Relative octave (${rawOct}) clamped`, p.span);
     }
-      const resolvedDiatonic = diatonicOf({ letter: p.letter, octave: oct });
+    const resolvedDiatonic = diatonicOf({ letter: p.letter, octave: oct });
     if (updateRel) {
       relativeStack[relativeStack.length - 1] = resolvedDiatonic;
     }
@@ -2669,7 +2674,7 @@ function analyzeVoiceStream(
         }
 
         case 'relative': {
-          const ref = stmt.refPitch ? diatonicOf(stmt.refPitch) : 28;
+          const ref = stmt.refPitch ? diatonicOf(stmt.refPitch) : null;
           relativeStack.push(ref);
           processStatements(stmt.body, ratioMult, activeTuplets);
           relativeStack.pop();

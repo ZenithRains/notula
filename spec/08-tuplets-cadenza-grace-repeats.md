@@ -149,7 +149,7 @@
 ### `REL-01` `\relative Pitch? { ... }` 纯 IR 八度展开规则 `[STANDARD]`
 - **出处**：LilyPond 经典相对八度距离模型（净室原创实现，严格在 Music IR 层展开，零侵入 LayoutTree）。
 - **定义**：
-  - `RelativeStmt := "\relative" Pitch? "{" Statement* "}"`（省略 `<refPitch>` 时默认基准参考音高为 **`c'`（中央 C，octave 4，C4）** `[STANDARD]`；嵌套 `\relative` 进块推入新参考栈、出块恢复外层参考音）。
+  - `RelativeStmt := "\relative" Pitch? "{" Statement* "}"`（显式指定 `<refPitch>` 时以该参考音高为初始 `prevDiatonic`；省略 `<refPitch>` 时向参考栈推入未初始化标记 `null`，块内**第一个有音高事件**按绝对音高解析（含极值八度钳制与告警）并回填为后续音符的初始 `prevDiatonic`——与现代 LilyPond 2.18+ 无参 `\relative { ... }` 语义一致；如需以中央 C 为参考，显式书写 `\relative c' { ... }` `[STANDARD]`；嵌套 `\relative` 进块推入新栈帧、出块恢复外层参考音；复调 `<< { ... } \\ { ... } >>` 各声部浅拷贝父栈，各自独立初始化且不回写父栈）。
   - **跨块状态保持**：休止符、小节线与反复记号保持当前 `prevDiatonic` 不变；连音符 `\tuplet` 与倚音 `\grace` 共享并顺延更新外层的 `prevDiatonic`。
   - **单音与和弦展开**：在去重和排序之前按**输入顺序**逐音展开；和弦内部各音依次相对前一音就近展开（`-3 <= diff <= +3` + 显式 `'`/`,`)，离开和弦后 `prevDiatonic` 复位为和弦的**第一音**。
   - **黄金验证序列**：`\time 3/4 \relative c' { |: <c e g>4 r4 \tuplet 3/2 { b8 c d } :|: g4 r2 :| }` 展开结果必须为 `C4/E4/G4`、`B3/C4/D4`、`G4`。

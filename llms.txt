@@ -13,8 +13,8 @@ Pass score source to `compile(source)` and require empty `result.diagnostics`. F
 ## Pitch and duration
 
 - Write lowercase `c d e f g a b`. Spell every sharp `is` or flat `es` explicitly regardless of `\key`, as in `fis`, `ees`, `bes`. Double accidentals use `isis` and `eses`. Bare letters are naturals. Before the duration, append `!` to force an accidental (`fis'!4`) or `?` for a courtesy accidental.
-- Absolute `c'` is middle C (C4). Bass C is `c` (C3) or `c,` (C2). Each apostrophe raises an octave and each comma lowers one. Keep marks attached and use one kind per pitch.
-- `\relative c' { c4 e g c }` initializes the reference at C4. Each note chooses the diatonically nearest octave to the preceding pitch, then applies its octave marks as shifts. Chord tones resolve in input order. The first tone anchors the following event.
+- Default to absolute pitch (`c'`, `g''`, `c,`) and avoid `\relative`. Absolute `c'` is middle C (C4), bass C is `c` (C3) or `c,` (C2). Each apostrophe raises an octave and each comma lowers one. Keep marks attached and use one kind per pitch.
+- If `\relative` is used, `\relative { ... }` resolves its first pitch as absolute and anchors subsequent notes from it, while `\relative c' { ... }` starts from C4. Each following note chooses the diatonically nearest octave to the preceding pitch, then applies its octave marks as relative shifts. Chord tones resolve in input order, and the first tone anchors the following event.
 - Base durations are `1 2 4 8 16 32 64 128` with up to two dots. Notes, chords, rests (`r`) and spacers (`s`) inherit the preceding duration including dots in each voice. The score starts with quarter-note inheritance. Set the duration explicitly at voice entries and after tuplets when it changes.
 - Write distinct chord pitches with one duration after `>` (`<c' e' g'>4`). Tie `c'4~ c'4` or tie only C with `<c'~ e' g'>4 <c' f' a'>4`. Match pitch spelling and octave on the next event of that voice. Slur `c'8( d' e' f')` or beam `c'8[ d' e' f']`. Close both kinds of spans without nesting. Beam at least two eighths or shorter within a bar.
 
@@ -59,6 +59,7 @@ Importing `notula` and rendering SVG make zero network requests. `notula/audio` 
 | `\ch "Dm(add9)"`, `_\ch "Dm9"` | Use `c'4\ch "Dmadd9"` above. Parenthesized alterations such as `"D7(b9)"` are valid. |
 | Chord symbols on `r` or `s`. Chord symbols or pedal on barlines or headers. | Attach `\ch` to a note or chord. Attach pedal to a timed event. A spacer may carry pedal, steady dynamics or hairpins. |
 | `\volta 1 { ... }`, an ordinary barline after headers, or a barline after an underfilled spacer | Use bare volta markers, reserve opening bars for repeats, and count spacers toward the bar. |
+| Mixing absolute `'` / `,` inside `\relative` | Default to absolute pitch without `\relative`. Inside `\relative`, `'` and `,` are relative octave shifts (except on the first pitch of reference-less `\relative { ... }`) and cause pitch drift. |
 
 ## Golden templates
 
@@ -66,7 +67,7 @@ Importing `notula` and rendering SVG make zero network requests. `notula/audio` 
 
 ```notula
 \clef treble \key g \major \time 3/4 \tempo "Andante" 4=96
-\relative c'' { g4\p a8[( b c d]) | fis,4~ fis8[ g a b] | g2.\fermata |. }
+g'4\p a'8[( b' c'' d'']) | fis'4~ fis'8[ g' a' b'] | g'2.\fermata |.
 ```
 
 `notula:F#` `notula:Bb` `notula:F#m7` `notula:Bbmaj7/D`

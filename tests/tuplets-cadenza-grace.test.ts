@@ -160,6 +160,101 @@ describe('Tuplets, Cadenza, Grace Notes, Repeat Barlines, Relative, and !/? (spe
     expect(fis2.notes[0]!.cautionary).toBe(true);
   });
 
+  describe('reference-less \\relative { ... } first-note absolute resolution (REL-01)', () => {
+    const collectPitches = (src: string) => {
+      const ir = analyze(parse(src));
+      const pitches = ir.measures.flatMap((m) =>
+        m.events.flatMap((e) => {
+          if (e.kind !== 'notes') return [];
+          const gracePitches = (e.gracePrefix ?? []).map((g) =>
+            g.notes.map((n) => `${n.letter}${n.alter === 1 ? '#' : n.alter === -1 ? 'b' : ''}${n.octave}`).join('/')
+          );
+          const main = e.notes
+            .map((n) => `${n.letter}${n.alter === 1 ? '#' : n.alter === -1 ? 'b' : ''}${n.octave}`)
+            .join('/');
+          return [...gracePitches, main];
+        })
+      );
+      return { ir, pitches };
+    };
+
+    it('resolves unmarked first note as absolute C3 and continues relatively', () => {
+      const { ir, pitches } = collectPitches('\\time 3/4 \\relative { c4 d e } |.');
+      expect(ir.diagnostics).toHaveLength(0);
+      expect(pitches).toEqual(['c3', 'd3', 'e3']);
+    });
+
+    it('resolves octave-marked first note as absolute and continues relatively', () => {
+      const { ir, pitches } = collectPitches("\\time 3/4 \\relative { g''4 a b } |.");
+      expect(ir.diagnostics).toHaveLength(0);
+      expect(pitches).toEqual(['g5', 'a5', 'b5']);
+    });
+
+    it('ignores leading clef and rests before initializing from the first pitched event', () => {
+      const { ir, pitches } = collectPitches("\\time 3/4 \\relative { \\clef treble r4 g'4 a } |.");
+      expect(ir.diagnostics).toHaveLength(0);
+      expect(pitches).toEqual(['g4', 'a4']);
+    });
+
+    it('resolves chord first tone as absolute, inner tones relatively, and anchors next event to first tone', () => {
+      const { ir, pitches } = collectPitches("\\time 2/4 \\relative { <c' e g>4 c } |.");
+      expect(ir.diagnostics).toHaveLength(0);
+      expect(pitches).toEqual(['c4/e4/g4', 'c4']);
+    });
+
+    it('initializes from a leading grace note so the host resolves relative to it', () => {
+      const { ir, pitches } = collectPitches("\\time 4/4 \\relative { \\grace { g'16 } c1 } |.");
+      expect(ir.diagnostics).toHaveLength(0);
+      expect(pitches).toEqual(['g4', 'c5']);
+    });
+
+    it('initializes polyphony voices independently without mutating parent uninitialized stack', () => {
+      const ir = analyze(parse("\\time 4/4 \\relative { << { g''1 } \\\\ { b1 } >> c1 } |."));
+      expect(ir.diagnostics).toHaveLength(0);
+      expect(ir.measures).toHaveLength(2);
+      const m0v1 = ir.measures[0]!.voices![0]!.events.filter((e) => e.kind === 'notes');
+      const m0v2 = ir.measures[0]!.voices![1]!.events.filter((e) => e.kind === 'notes');
+      const m1 = ir.measures[1]!.events.filter((e) => e.kind === 'notes');
+      if (m0v1[0]?.kind !== 'notes' || m0v2[0]?.kind !== 'notes' || m1[0]?.kind !== 'notes') {
+        throw new Error('Expected notes');
+      }
+      expect(`${m0v1[0].notes[0]!.letter}${m0v1[0].notes[0]!.octave}`).toBe('g5');
+      expect(`${m0v2[0].notes[0]!.letter}${m0v2[0].notes[0]!.octave}`).toBe('b3');
+      expect(`${m1[0].notes[0]!.letter}${m1[0].notes[0]!.octave}`).toBe('c3');
+    });
+
+    it('preserves outer anchor across nested reference-less \\relative blocks', () => {
+      const { ir, pitches } = collectPitches("\\time 4/4 \\relative c' { g4 \\relative { d''4 e } f4 } |.");
+      expect(ir.diagnostics).toHaveLength(0);
+      expect(pitches).toEqual(['g3', 'd5', 'e5', 'f3']);
+    });
+
+    it('keeps explicit reference pitch behavior unchanged', () => {
+      const { ir, pitches } = collectPitches("\\time 2/4 \\relative c' { c4 g'4 } |.");
+      expect(ir.diagnostics).toHaveLength(0);
+      expect(pitches).toEqual(['c4', 'g4']);
+    });
+
+    it('clamps extreme first-note octave, warns once, and anchors subsequent notes to the clamped pitch', () => {
+      const { ir, pitches } = collectPitches("\\time 2/4 \\relative { c,,,,,,4 d'4 } |.");
+      expect(ir.diagnostics.filter((d) => d.code === 'IR_EXTREME_PITCH_CLAMPED')).toHaveLength(1);
+      expect(pitches).toEqual(['c-2', 'd-1']);
+    });
+
+    it('matches llms.txt Template 1 absolute pitches with legacy \\relative c\'\' melody', () => {
+      const abs = collectPitches(
+        '\\clef treble \\key g \\major \\time 3/4 \\tempo "Andante" 4=96 g\'4\\p a\'8[( b\' c\'\' d\'\']) | fis\'4~ fis\'8[ g\' a\' b\'] | g\'2.\\fermata |.'
+      );
+      const rel = collectPitches(
+        '\\clef treble \\key g \\major \\time 3/4 \\tempo "Andante" 4=96 \\relative c\'\' { g4\\p a8[( b c d]) | fis,4~ fis8[ g a b] | g2.\\fermata |. }'
+      );
+      expect(abs.ir.diagnostics).toHaveLength(0);
+      expect(rel.ir.diagnostics).toHaveLength(0);
+      expect(abs.pitches).toEqual(rel.pitches);
+      expect(abs.pitches).toEqual(['g4', 'a4', 'b4', 'c5', 'd5', 'f#4', 'f#4', 'g4', 'a4', 'b4', 'g4']);
+    });
+  });
+
   it('renders singleton tuplet fragments across explicit \\break and auto-wrapped systems without overlapping hooks', () => {
     for (const opts of [
       {},
