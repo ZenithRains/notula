@@ -67,7 +67,7 @@ jobs:
       - name: Check package exports and types
         run: |
           npx --yes publint
-          npx --yes @arethetypeswrong/cli --pack
+          npx --yes @arethetypeswrong/cli --pack --profile esm-only
 
       - name: Publish package with OIDC provenance
         run: npm publish --provenance --access public
