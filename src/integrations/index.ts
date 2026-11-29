@@ -11,3 +11,10 @@ export {
   type MarkdownNotulaOptions,
   type NotulaPluginOptions,
 } from './markdown.js';
+export { extractCompletedPrefix, type CompletedPrefixResult } from './streaming.js';
+export {
+  mountNotulaBlock,
+  type MountNotulaBlockOptions,
+  type MountNotulaPlayContext,
+  type NotulaBlockHandle,
+} from './mount.js';

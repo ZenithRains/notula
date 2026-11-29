@@ -1,4 +1,5 @@
 import { MockElement, mockDocument, readSvgTree, SVG_NS } from './helpers/dom.js';
+import { Window } from 'happy-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { ObsidianChildLike } from '../src/integrations/obsidian.js';
 import { BRAVURA_METRICS } from '../src/metrics/bravura-metrics.js';
@@ -82,6 +83,35 @@ function readSourceMapSources(file: string): string[] {
 }
 
 describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benchmark', () => {
+  it('mounts and drives a streaming block from the built integrations entry in Node', async () => {
+    const { mountNotulaBlock } = await import(url.pathToFileURL(ENTRY_INTEGRATIONS).href) as typeof import('notula/integrations');
+    const window = new Window();
+    const host = window.document.createElement('div');
+    window.document.body.append(host);
+    const container = host as unknown as HTMLElement;
+    const cleanup = vi.fn();
+    const onPlay = vi.fn(() => cleanup);
+    const source = String.raw`c1 \bar "|." d`;
+    try {
+      const handle = mountNotulaBlock(container, source, { streaming: true, onPlay });
+      try {
+        expect(container.querySelector('svg')?.namespaceURI).toBe(SVG_NS);
+        expect(container.querySelector<HTMLElement>('[role=status]')?.hidden).toBe(true);
+        container.querySelector<HTMLButtonElement>('button[aria-label="Show source"]')!.click();
+        expect(container.querySelector('code')?.textContent).toBe(source);
+        container.querySelector<HTMLButtonElement>('button[aria-label="Play score"]')!.click();
+        expect(onPlay).toHaveBeenCalledOnce();
+        expect(container.querySelector('button[aria-label="Stop score"]')).not.toBeNull();
+      } finally {
+        handle.destroy();
+      }
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(container.children).toHaveLength(0);
+    } finally {
+      await window.happyDOM.close();
+    }
+  });
+
   it('breaks circular index<->integrations dependency and isolates entry bundle graphs & sourcemaps', () => {
     expect(fs.existsSync(ENTRY_INDEX)).toBe(true);
     expect(fs.existsSync(ENTRY_AUDIO)).toBe(true);
@@ -92,6 +122,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     const integrationsClosure = collectReachableFiles(ENTRY_INTEGRATIONS);
     expect(integrationsClosure).not.toContain(ENTRY_INDEX);
     for (const file of integrationsClosure) {
+      expect(fs.readFileSync(file, 'utf8')).not.toContain('Object.hasOwn');
       for (const src of readSourceMapSources(file)) {
         expect(src).not.toMatch(/src\/audio\//);
         expect(src).not.toMatch(/src\/lilypond\//);
@@ -138,7 +169,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
 
     const integrationsSize = measureClosure(collectReachableFiles(ENTRY_INTEGRATIONS));
     expect(integrationsSize.raw).toBeLessThanOrEqual(320 * 1024);
-    expect(integrationsSize.gz).toBeLessThanOrEqual(95 * 1024);
+    expect(integrationsSize.gz).toBeLessThanOrEqual(98 * 1024);
 
     const indexSize = measureClosure(collectReachableFiles(ENTRY_INDEX));
     expect(indexSize.raw).toBeLessThanOrEqual(350 * 1024);
@@ -224,6 +255,8 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     const distAudio = (await import(url.pathToFileURL(ENTRY_AUDIO).href)) as typeof import('../src/audio/index.js');
     const distObsidian = (await import(url.pathToFileURL(ENTRY_OBSIDIAN).href)) as typeof import('notula/obsidian');
     expect(distIndex.BRAVURA_METRICS).toEqual(BRAVURA_METRICS);
+    expect(distIntegrations.extractCompletedPrefix('c1 | d')).toMatchObject({ renderable: 'c1 |', completedMeasures: 1 });
+    expect(typeof distIntegrations.mountNotulaBlock).toBe('function');
 
     // HAST & markdown-it smoke
     const rehype = distIntegrations.createRehypeNotulaPlugin({ standalone: true })();

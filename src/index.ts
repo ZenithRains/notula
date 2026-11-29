@@ -89,7 +89,18 @@ export {
 } from './metrics/bravura-glyph-paths.js';
 export { BRAVURA_METRICS, type SmuflMetrics, type SmuflGlyphName } from './metrics/bravura-metrics.js';
 export * from './audio/index.js';
-export * from './integrations/index.js';
+export {
+  createRehypeNotulaPlugin,
+  notulaMarkdownItPlugin,
+  renderNotulaInElement,
+  type AutoRenderOptions,
+  type MarkdownItFenceTokenLike,
+  type MarkdownItLike,
+  type MarkdownItRenderRule,
+  type MarkdownItTokenLike,
+  type MarkdownNotulaOptions,
+  type NotulaPluginOptions,
+} from './integrations/markdown.js';
 export {
   compile,
   render,
