@@ -40,6 +40,10 @@
       "types": "./dist-lib/integrations/index.d.ts",
       "import": "./dist-lib/integrations.js"
     },
+    "./lilypond": {
+      "types": "./dist-lib/lilypond/index.d.ts",
+      "import": "./dist-lib/lilypond.js"
+    },
     "./obsidian": {
       "types": "./dist-lib/integrations/obsidian.d.ts",
       "import": "./dist-lib/obsidian.js"

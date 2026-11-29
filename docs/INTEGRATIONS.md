@@ -2,7 +2,9 @@
 
 Once Notula is published to npm, install it with `npm install notula`. To install from a checkout, run `npm ci` and `npm pack` in the Notula repository. Copy the tarball to your app and run `npm install ./notula-<version>.tgz`, replacing `<version>` with the version in the generated filename.
 
-The package entry points are `notula` for rendering, `notula/integrations` for Markdown and DOM adapters, `notula/audio` for playback, and `notula/obsidian` for the Obsidian adapter.
+The package entry points are `notula` for rendering, `notula/integrations` for Markdown and DOM adapters, `notula/audio` for playback, `notula/obsidian` for the Obsidian adapter, and `notula/lilypond` for importing short LilyPond snippets.
+
+Call `fromLilypond(lilypondSource)` from `notula/lilypond`. A successful import returns Notula DSL in `source` and lists any skipped musical markings or contexts in `omitted`. Pass `source` to `compile` to render and check its diagnostics. A rejected import returns `ok: false` and a `reason`.
 
 ## Static HTML and inline SVG
 

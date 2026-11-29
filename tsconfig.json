@@ -16,6 +16,7 @@
       "notula": ["./src/index.ts"],
       "notula/audio": ["./src/audio/index.ts"],
       "notula/integrations": ["./src/integrations/index.ts"],
+      "notula/lilypond": ["./src/lilypond/index.ts"],
       "notula/obsidian": ["./src/integrations/obsidian.ts"]
     }
   },

@@ -38,6 +38,7 @@ const DIST_OBSIDIAN_DIR = path.resolve(ROOT_DIR, 'dist-obsidian');
 const ENTRY_INDEX = path.resolve(DIST_LIB_DIR, 'index.js');
 const ENTRY_AUDIO = path.resolve(DIST_LIB_DIR, 'audio.js');
 const ENTRY_INTEGRATIONS = path.resolve(DIST_LIB_DIR, 'integrations.js');
+const ENTRY_LILYPOND = path.resolve(DIST_LIB_DIR, 'lilypond.js');
 const ENTRY_OBSIDIAN = path.resolve(DIST_LIB_DIR, 'obsidian.js');
 
 const HAS_DIST_DIR = fs.existsSync(DIST_LIB_DIR);
@@ -145,11 +146,45 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
 
     const allJsFiles = fs
       .readdirSync(DIST_LIB_DIR)
-      .filter((f) => f.endsWith('.js'))
+      .filter((f) => f.endsWith('.js') && f !== 'lilypond.js')
       .map((f) => path.resolve(DIST_LIB_DIR, f));
     const totalSize = measureClosure(allJsFiles);
     expect(totalSize.raw).toBeLessThanOrEqual(360 * 1024);
     expect(totalSize.gz).toBeLessThanOrEqual(117 * 1024);
+  });
+
+  it('ships a standalone LilyPond subpath within its own gzip ceiling', () => {
+    const declaration = path.resolve(DIST_LIB_DIR, 'lilypond/index.d.ts');
+    expect(fs.existsSync(declaration)).toBe(true);
+    expect(collectReachableFiles(ENTRY_LILYPOND)).toEqual([ENTRY_LILYPOND]);
+    expect(readSourceMapSources(ENTRY_LILYPOND).every(source => /src\/lilypond\//.test(source))).toBe(true);
+    expect(fs.readFileSync(ENTRY_LILYPOND, 'utf8')).not.toContain('Object.hasOwn');
+    expect(zlib.gzipSync(fs.readFileSync(ENTRY_LILYPOND)).byteLength).toBeLessThanOrEqual(4_608);
+    for (const file of new Set([
+      ...collectReachableFiles(ENTRY_INDEX),
+      ...collectReachableFiles(ENTRY_INTEGRATIONS),
+      ...collectReachableFiles(ENTRY_AUDIO),
+      ...collectReachableFiles(ENTRY_OBSIDIAN),
+    ])) {
+      expect(file).not.toBe(ENTRY_LILYPOND);
+      expect(readSourceMapSources(file).some(source => /src\/lilypond\//.test(source))).toBe(false);
+    }
+  });
+
+  it('imports LilyPond strings, English pitches, and numbered endings from the built bundle', async () => {
+    const { fromLilypond } = await import(url.pathToFileURL(ENTRY_LILYPOND).href) as typeof import('notula/lilypond');
+    expect(fromLilypond('{ c\'1 }')).toEqual({ ok: true, source: "c'1", omitted: [] });
+    expect(fromLilypond('\\time 2/4 R1')).toEqual({
+      ok: true, source: '\\time 2/4 \\measureRest \\measureRest', omitted: [],
+    });
+    expect(fromLilypond(String.raw`
+      \version "2.24.4"
+      \language "english"
+      \repeat volta 2 { c1 \alternative { \volta 1 { d1 } \volta 2 { e1 } } }
+      fs1^\markup "hello"
+    `)).toEqual({
+      ok: true, source: '|: c1 | \\volta 1 d1 :| \\volta 2 e1 | \\volta 0 fis1^ "hello"', omitted: [],
+    });
   });
 
   it('ships zero-dependency audio and keeps Obsidian free of browser fetch', () => {
@@ -161,6 +196,10 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(pkg.exports?.['./obsidian']).toEqual({
       types: './dist-lib/integrations/obsidian.d.ts',
       import: './dist-lib/obsidian.js',
+    });
+    expect(pkg.exports?.['./lilypond']).toEqual({
+      types: './dist-lib/lilypond/index.d.ts',
+      import: './dist-lib/lilypond.js',
     });
     for (const name of fs.readdirSync(DIST_LIB_DIR).filter(name => name.endsWith('.js'))) {
       const file = path.resolve(DIST_LIB_DIR, name);

@@ -41,6 +41,12 @@ const layoutFields = [
 
 const analyzeModule = normalizePath(resolve(__dirname, 'src/ir/analyze.ts'));
 const layoutDirectory = normalizePath(resolve(__dirname, 'src/layout')) + '/';
+const lilypondEntry = normalizePath(resolve(__dirname, 'src/lilypond/index.ts'));
+// Only include internal properties. The scanner uses builtins such as RegExp match.index.
+const lilypondFields = [
+  'bar', 'boundTokens', 'english', 'notation', 'parts', 'previousTokenEnd',
+  'sourceOffset', 'tokenText', 'writeFragment',
+];
 
 export default defineConfig({
   publicDir: false,
@@ -69,12 +75,15 @@ export default defineConfig({
         const layout = containsLayout(chunk.modules) && !Object.values(chunks).some(
           other => other.fileName !== chunk.fileName && containsLayout(other.modules)
         ) ? layoutFields : [];
-        const fields = [...analysis, ...layout];
+        const lilypond = Object.hasOwn(chunk.modules, lilypondEntry) ? lilypondFields : [];
+        const fields = [...analysis, ...layout, ...lilypond];
         const out = await terserMinify(code, {
           module: true,
           ecma: 2020,
           compress: { passes: 3 },
-          mangle: fields.length ? { properties: { regex: new RegExp(`^(?:${fields.join('|')})$`) } } : true,
+          mangle: fields.length ? {
+            properties: { regex: new RegExp(`^(?:${fields.join('|')})$`) },
+          } : true,
           format: { comments: false },
           sourceMap: true,
         });
@@ -91,6 +100,7 @@ export default defineConfig({
         index: resolve(__dirname, 'src/index.ts'),
         audio: resolve(__dirname, 'src/audio/index.ts'),
         integrations: resolve(__dirname, 'src/integrations/index.ts'),
+        lilypond: resolve(__dirname, 'src/lilypond/index.ts'),
         obsidian: resolve(__dirname, 'src/integrations/obsidian.ts'),
       },
       formats: ['es'],

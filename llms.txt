@@ -9,6 +9,7 @@ Pass score source to `compile(source)` and require empty `result.diagnostics`. F
 - `notula` exports `compile(source)` for SVG and diagnostics, `renderToString(source)` for an SVG string, `render(source, host)` for DOM mounting, and `compileMicro(expression)` for an inline symbol result with `.svg`.
 - The default is `standalone: true`, which embeds music glyphs as SVG `<path>` elements. Pass `{ standalone: false }` to render music glyphs as Bravura font `<text>` elements and load the font in the host.
 - `notula/audio` provides Web Audio playback. `notula/integrations` provides Markdown and DOM adapters. `notula/obsidian` provides the Obsidian adapter.
+- `notula/lilypond` exports `fromLilypond(source)` for importing a subset of LilyPond. When `ok` is true, pass the returned `source` to `compile` and inspect `omitted` and the compiler diagnostics. A rejected import returns a `reason`.
 
 ## Pitch and duration
 
