@@ -129,7 +129,7 @@ export default defineConfig({
           ecma: 2020,
           compress: { passes: 3 },
           mangle: fields ? { properties: { regex: fields } } : true,
-          format: { comments: false },
+          format: { comments: false, quote_style: 2 },
           sourceMap: true,
         });
         return out.code !== undefined ? { code: out.code, map: out.map ?? null } : null;
@@ -161,7 +161,8 @@ export default defineConfig({
       formats: ['es'],
       fileName: (_format, entryName) => `${entryName}.js`,
     },
-    sourcemap: true,
+    // Ship maps separately from the JavaScript counted in the runtime budget.
+    sourcemap: 'hidden',
     minify: false,
   },
 });

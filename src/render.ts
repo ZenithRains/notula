@@ -27,7 +27,7 @@ export interface RenderOptions extends LayoutOptions, SvgEmitOptions, MicroRende
   readonly mode?: EmbedMode;
 }
 
-function compileTree(source: string, options: RenderOptions): Omit<CompileResult, 'svg'> & { svgNode: SvgElementNode } {
+export function compileTree(source: string, options: RenderOptions): Omit<CompileResult, 'svg'> & { svgNode: SvgElementNode } {
   if (options.mode === 'micro') {
     const { tree, svgNode } = compileMicroCore(source, options);
     const emptyAst: AstDocument = { statements: [], diagnostics: [] };
@@ -62,9 +62,12 @@ function compileTree(source: string, options: RenderOptions): Omit<CompileResult
   };
 }
 
-export function compile(source: string, options: RenderOptions = {}): CompileResult {
-  const { svgNode, ...result } = compileTree(source, options);
+function serializeResult({ svgNode, ...result }: ReturnType<typeof compileTree>): CompileResult {
   return { ...result, svg: serializeSvgNode(svgNode) };
+}
+
+export function compile(source: string, options: RenderOptions = {}): CompileResult {
+  return serializeResult(compileTree(source, options));
 }
 
 export function renderToSvgTree(source: string, options: RenderOptions = {}): SvgElementNode {
@@ -80,7 +83,7 @@ export function renderToHast(source: string, options: RenderOptions = {}): HastE
 }
 
 export function render(source: string, element: HTMLElement, options: RenderOptions = {}): CompileResult {
-  const { svgNode, ...result } = compileTree(source, options);
-  mountSvgNode(element.ownerDocument ?? document, element, svgNode);
-  return { ...result, svg: serializeSvgNode(svgNode) };
+  const result = compileTree(source, options);
+  mountSvgNode(element.ownerDocument ?? document, element, result.svgNode);
+  return serializeResult(result);
 }

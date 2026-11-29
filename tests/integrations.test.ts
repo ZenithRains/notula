@@ -1,4 +1,5 @@
 import { MockElement, mockDocument, mockResizeObserver, readSvgTree, SVG_NS } from './helpers/dom.js';
+import MarkdownIt from 'markdown-it';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   compile,
@@ -14,6 +15,8 @@ import {
   type LayoutTree,
   type MarkdownItLike,
 } from '../src/index.js';
+import { renderNotulaInElement, type MarkdownNotulaOptions } from '../src/integrations/index.js';
+import { fromLilypond } from '../src/lilypond/index.js';
 import {
   type createNotulaObsidianPluginClass,
   DEFAULT_OBSIDIAN_SETTINGS,
@@ -102,6 +105,111 @@ function collectAllNodes(node: HastNode): HastNode[] {
   }
   return out;
 }
+
+describe('Markdown block language and preprocessing hooks', () => {
+  const tierA = "{ c'1 }\n";
+  const tierB = String.raw`{ c'1 } \addlyrics { One }` + '\n';
+  const tierC = String.raw`\transpose c d { c'1 }` + '\n';
+  const preprocess: NonNullable<MarkdownNotulaOptions['preprocess']> = (source, lang) => {
+    if (lang !== 'lilypond') return source;
+    const result = fromLilypond(source);
+    if (!result.ok) return { source: '', reject: true };
+    return { source: result.source, notice: result.omitted.length ? `Omitted: ${result.omitted.join(', ')}` : undefined };
+  };
+  const optIn = { languages: ['notula', 'lilypond'], preprocess };
+  const script = '<script>alert(1)</script>';
+  const noticeStyle = 'margin:0.35rem 0 0;font-size:11px;color:#69655d';
+
+  function renderAcrossAdapters(source: string, options: MarkdownNotulaOptions, lang = 'LiLyPoNd') {
+    const markdown = `~~~${lang}\n${source}~~~`;
+    const html = new MarkdownIt().use(notulaMarkdownItPlugin, options).render(markdown);
+    const nativeHtml = new MarkdownIt().render(markdown);
+    const className = `highlight language-${lang}`;
+    const originalHast: HastNode = {
+      type: 'element', tagName: 'pre', properties: { id: 'original' }, children: [{
+        type: 'element', tagName: 'code', properties: { className: className.split(' ') },
+        children: [{ type: 'text', value: source }],
+      }],
+    };
+    const hast = createRehypeNotulaPlugin(options)()({ type: 'root', children: [originalHast] }).children![0]!;
+    const root = new MockElement('div');
+    root.ownerDocument = mockDocument();
+    const originalDom = root.appendChild(new MockElement('pre'));
+    originalDom.setAttribute('id', 'original');
+    const originalCode = originalDom.appendChild(new MockElement('code', className, source));
+    renderNotulaInElement(root as unknown as HTMLElement, options).destroy();
+    return { html, nativeHtml, hast, originalHast, dom: root.children[0]!, originalDom, originalCode };
+  }
+
+  it.each([
+    { name: 'default LilyPond fence', source: tierA, options: {}, lang: 'lilypond' },
+    { name: 'Tier C', source: tierC, options: optIn },
+    { name: 'throwing hook', source: tierA, options: { ...optIn, preprocess() { throw new Error('conversion failed'); } } },
+    { name: 'empty conversion', source: tierA, options: { ...optIn, preprocess: () => '  ' } },
+    { name: 'comment-only conversion', source: tierA, options: { ...optIn, preprocess: () => '% comment' } },
+    { name: 'directive-only conversion without events', source: tierA, options: { ...optIn, preprocess: () => String.raw`\clef bass` } },
+    { name: 'invalid conversion', source: tierA, options: { ...optIn, preprocess: () => String.raw`\unknown c'1` } },
+    { name: 'explicit rejection', source: tierA, options: { ...optIn, preprocess: () => ({ source: "c'1", reject: true }) } },
+    { name: 'empty language list overriding legacy language', source: tierA, options: { ...optIn, language: 'lilypond', languages: [] } },
+  ])('preserves the original code block for $name', ({ source, options, lang }) => {
+    const result = renderAcrossAdapters(source, options, lang);
+    expect(result.html).toBe(result.nativeHtml);
+    expect(result.hast).toBe(result.originalHast);
+    expect(result.dom).toBe(result.originalDom);
+    expect(result.dom.getAttribute('id')).toBe('original');
+    expect(result.dom.children[0]).toBe(result.originalCode);
+    expect(result.originalCode.textContent).toBe(source);
+  });
+
+  it.each([
+    { name: 'Tier A', source: tierA, options: optIn, lang: 'lilypond' },
+    { name: 'Tier B', source: tierB, options: optIn, lang: 'lilypond', notice: 'Omitted: addlyrics' },
+    { name: 'untrusted notice', source: tierA, options: { ...optIn, preprocess: () => ({ source: "c'1", notice: script }) }, lang: 'LilyPond', notice: script },
+    { name: 'legacy language and string hook', source: tierA, options: { language: ' LilyPond ', preprocess: (): string => "c'1" }, lang: 'LILYPOND' },
+    { name: 'default Notula language', source: "c'1\n", options: {}, lang: 'NOTULA' },
+    { name: 'custom language without a hook', source: "c'1\n", options: { languages: [' Score '] }, lang: 'SCORE' },
+    { name: 'string hook with default languages', source: '  original source  \n', options: { preprocess: (): string => "c'1" }, lang: 'NOTULA' },
+  ])('renders $name across all adapters', ({ source, options, lang, notice }) => {
+    const captureSource = vi.fn(options.preprocess);
+    const hooked = options.preprocess ? { ...options, preprocess: captureSource } : options;
+    const { html, hast, dom } = renderAcrossAdapters(source, hooked, lang);
+    if (options.preprocess) {
+      expect(captureSource.mock.calls).toEqual(Array.from({ length: 3 }, () => [source, lang.toLowerCase()]));
+    }
+    expect(html).toContain('<svg');
+    expect(hast.children?.[0]?.tagName).toBe('svg');
+    expect(dom.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
+    if (!notice) {
+      expect(html).not.toContain('notula-notice');
+      expect(hast.children).toHaveLength(1);
+      expect(dom.children).toHaveLength(1);
+      return;
+    }
+    const escaped = notice === script ? '&lt;script&gt;alert(1)&lt;/script&gt;' : notice;
+    expect(html).toContain(`<p class="notula-notice" style="${noticeStyle}">${escaped}</p>`);
+    expect(html).not.toContain('<script>');
+    expect(hast.children?.[1]).toEqual({
+      type: 'element', tagName: 'p', properties: { className: ['notula-notice'], style: noticeStyle },
+      children: [{ type: 'text', value: notice }],
+    });
+    expect(dom.children[1]).toMatchObject({ tagName: 'p', className: 'notula-notice', textContent: notice, children: [] });
+    expect(dom.children[1]?.getAttribute('style')).toBe(noticeStyle);
+  });
+
+  it('preserves a multi-code pre element in DOM auto-render when one child is rejected', () => {
+    const root = new MockElement('div');
+    root.ownerDocument = mockDocument();
+    const pre = root.appendChild(new MockElement('pre'));
+    const rejected = pre.appendChild(new MockElement('code', 'language-lilypond', 'rejected content'));
+    const valid = pre.appendChild(new MockElement('code', 'language-notula', "c'1"));
+    renderNotulaInElement(root as unknown as HTMLElement, {
+      languages: ['notula', 'lilypond'],
+      preprocess: (s, lang) => (lang === 'lilypond' ? { source: '', reject: true } : s),
+    }).destroy();
+    expect(root.children[0]).toBe(pre);
+    expect(pre.children).toEqual([rejected, valid]);
+  });
+});
 
 describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
   it('renders fenced notula blocks and inline micro/compact spans via markdown-it plugin', () => {
@@ -396,8 +504,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
     const fakeRoot = {
       clientWidth: root.clientWidth,
       querySelectorAll(selector: string) {
-        if (selector === 'pre > code.language-notula') return [code1, code2, code3];
-        if (selector === 'code') return [inlineMicro];
+        if (selector === 'code') return [code1, code2, code3, inlineMicro];
         return [];
       },
     } as unknown as HTMLElement;
@@ -417,7 +524,7 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const fixedHandle = renderNotulaInElement(
         {
           clientWidth: 600,
-          querySelectorAll: (sel: string) => (sel === 'pre > code.language-notula' ? [codeFixed] : []),
+          querySelectorAll: (sel: string) => (sel === 'code' ? [codeFixed] : []),
         } as unknown as HTMLElement,
         { autoResize: true, maxWidthSp: 40 }
       );
@@ -425,7 +532,8 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       fixedHandle.destroy();
 
       // Dynamic autoResize observes each distinct host.
-      const handle = renderNotulaInElement(fakeRoot, { autoResize: true, defaultPxPerSp: 12 });
+      const preprocess = vi.fn((source: string) => ({ source, notice: 'Resize notice' }));
+      const handle = renderNotulaInElement(fakeRoot, { autoResize: true, defaultPxPerSp: 12, preprocess });
       expect(observers.length).toBe(1);
       const obs = observers[0]!;
       expect(obs.observed.size).toBe(2);
@@ -437,6 +545,8 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       const block3 = hostB.children[0]!;
 
       const initial = [block1.children[0], block2.children[0], block3.children[0]];
+      const notice = block1.children[1];
+      expect(notice?.textContent).toBe('Resize notice');
       const mounted = () => [block1.children[0], block2.children[0], block3.children[0]];
       expect(initial[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
       expect(hostB.children[1]!.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
@@ -455,6 +565,8 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
       expect(resized[0]).not.toBe(initial[0]);
       expect(resized[1]).not.toBe(initial[1]);
       expect(resized[2]).toBe(initial[2]);
+      expect(block1.children[1]).toBe(notice);
+      expect(preprocess).toHaveBeenCalledTimes(3);
       for (const [index, code] of [code1, code2].entries()) {
         expect(readSvgTree(resized[index]!)).toEqual(renderToSvgTree(code.textContent, {
           standalone: true, color: 'currentColor', pxPerSp: 12, maxWidth: 28,

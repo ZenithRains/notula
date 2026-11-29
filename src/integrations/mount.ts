@@ -24,32 +24,17 @@ export interface NotulaBlockHandle {
 
 const mounts = new WeakMap<HTMLElement, () => void>();
 const dark = '--paper:#242320;--ink:#eeeae0;--muted:#ada89c;--line:#4a4740';
-const css = `
-.notula-chat{--paper:#fcfbf7;--ink:#292720;--muted:#69655d;--line:#dedbd2;
-  position:relative;min-width:0;padding-top:2.45rem;background:var(--paper);color:var(--ink);
-  border:1px solid var(--line);border-radius:.55rem}
-.notula-chat[data-theme=dark]{${dark}}
-@media(prefers-color-scheme:dark){.notula-chat[data-theme=auto]{${dark}}}
-.notula-chat [hidden]{display:none!important}
-.notula-chat button{font:inherit;color:inherit;background:var(--paper);border:0;cursor:pointer}
-.notula-chat button:focus-visible{outline:2px solid var(--muted)}
-.notula-chat-pill{position:absolute;top:.45rem;right:.5rem;display:flex;
-  border:1px solid var(--line);border-radius:1rem;overflow:hidden}
-.notula-chat-pill button{min-width:2.1rem;min-height:1.55rem;font-size:12px}
-.notula-chat-pill button+button{border-left:1px solid var(--line)}
-.notula-chat-score{position:relative}
-.notula-chat-viewport{overflow-x:auto;overflow-y:hidden}
-.notula-chat-viewport>svg{display:block;max-width:none}
-.notula-chat-score[data-collapsed]::after{content:'';position:absolute;inset:auto 0 0;height:2.75rem;
-  background:linear-gradient(transparent,var(--paper));pointer-events:none}
-.notula-chat .notula-chat-expand{display:block;margin:.35rem .55rem .5rem auto;
-  font-size:12px;padding:.23rem .6rem;border:1px solid var(--line);border-radius:.8rem}
-.notula-chat-score[data-collapsed] .notula-chat-expand{position:absolute;z-index:1;bottom:.5rem;right:.55rem;margin:0}
-.notula-chat pre{margin:0;padding:.65rem .8rem;background:transparent;overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere}
-.notula-chat-placeholder,.notula-chat-notice{margin:0;padding:.6rem .8rem;color:var(--muted)}
-.notula-chat-placeholder{font-size:13px}
-.notula-chat-notice{font-size:11px}
-`;
+const css = `.notula-chat{--paper:#fcfbf7;--ink:#292720;--muted:#69655d;--line:#dedbd2;position:relative;min-width:0;padding-top:2.45rem;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:.55rem}` +
+  `.notula-chat[data-theme=dark]{${dark}}@media(prefers-color-scheme:dark){.notula-chat[data-theme=auto]{${dark}}}` +
+  `.notula-chat [hidden]{display:none!important}.notula-chat button{font:inherit;color:inherit;background:var(--paper);border:0;cursor:pointer}` +
+  `.notula-chat button:focus-visible{outline:2px solid var(--muted)}.notula-chat-pill{position:absolute;top:.45rem;right:.5rem;display:flex;border:1px solid var(--line);border-radius:1rem;overflow:hidden}` +
+  `.notula-chat-pill button{min-width:2.1rem;min-height:1.55rem;font-size:12px}.notula-chat-pill button+button{border-left:1px solid var(--line)}` +
+  `.notula-chat-score{position:relative}.notula-chat-viewport{overflow-x:auto;overflow-y:hidden}.notula-chat-viewport>svg{display:block;max-width:none}` +
+  `.notula-chat-score[data-collapsed]::after{content:'';position:absolute;inset:auto 0 0;height:2.75rem;background:linear-gradient(transparent,var(--paper));pointer-events:none}` +
+  `.notula-chat .notula-chat-expand{display:block;margin:.35rem .55rem .5rem auto;font-size:12px;padding:.23rem .6rem;border:1px solid var(--line);border-radius:.8rem}` +
+  `.notula-chat-score[data-collapsed] .notula-chat-expand{position:absolute;z-index:1;bottom:.5rem;right:.55rem;margin:0}` +
+  `.notula-chat pre{margin:0;padding:.65rem .8rem;background:transparent;overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere}` +
+  `.notula-chat-placeholder,.notula-chat-notice{margin:0;padding:.6rem .8rem;color:var(--muted)}.notula-chat-placeholder{font-size:13px}.notula-chat-notice{font-size:11px}`;
 
 function createBlock(doc: Document) {
   if (!doc.querySelector('style[data-notula-block-style]')) {

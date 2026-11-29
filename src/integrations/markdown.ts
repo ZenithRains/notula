@@ -1,16 +1,23 @@
 import { isSafeCssColor } from '../core/color.js';
-import { clampFinite } from '../core/number.js';
-import { pushMapArray } from '../shared.js';
-import { renderToHast, renderToString, renderToSvgTree, type RenderOptions } from '../render.js';
-import { sanitizeFinite, sanitizeXmlChars, type HastElementNode, type HastNode } from '../svg/emitter.js';
+import { clamp, clampFinite } from '../core/number.js';
+import { compileTree, renderToSvgTree, type RenderOptions } from '../render.js';
+import { escapeXml, sanitizeFinite, serializeSvgNode, svgNodeToHast, type HastNode, type SvgElementNode } from '../svg/emitter.js';
 import { mountSvgNode } from '../svg/dom.js';
-import { compileMicroHast, renderMicroToString } from '../micro/micro.js';
 import { parseNotulaInline, isRenderedNotula } from './markdown-dom.js';
 import { observeResize } from './resize.js';
 
 export type { HastNode };
 
+export interface PreprocessResult {
+  readonly source: string;
+  readonly notice?: string;
+  readonly reject?: boolean;
+}
+
 export interface MarkdownNotulaOptions {
+  readonly language?: string;
+  readonly languages?: readonly string[]; // default ['notula']
+  readonly preprocess?: (source: string, lang: string) => PreprocessResult | string;
   readonly standalone?: boolean; // default true
   readonly defaultPxPerSp?: number; // default 12
   readonly maxWidthSp?: number;
@@ -23,6 +30,58 @@ export interface MarkdownNotulaOptions {
 
 export type NotulaPluginOptions = MarkdownNotulaOptions;
 
+const noticeAttrs = { class: 'notula-notice', style: 'margin:0.35rem 0 0;font-size:11px;color:#69655d' };
+
+function blockLanguages(options: MarkdownNotulaOptions): ReadonlySet<string> {
+  return new Set((options.languages ?? [options.language ?? 'notula']).map(lang => lang.trim().toLowerCase()));
+}
+
+function classLanguage(classes: unknown, languages: ReadonlySet<string>): string | undefined {
+  const tokens = typeof classes === 'string' ? classes.split(/\s+/) : classes;
+  if (!Array.isArray(tokens)) return;
+  for (const token of tokens) {
+    if (typeof token !== 'string') continue;
+    const name = token.toLowerCase();
+    if (name.startsWith('language-') && languages.has(name.slice(9))) return name.slice(9);
+  }
+}
+
+function wrapSvg(tagName: string, className: string, svg: SvgElementNode, notice?: string): SvgElementNode {
+  const children = [svg];
+  if (notice) children.push(noticeNode(notice));
+  return { tagName, attrs: { class: className }, children };
+}
+
+function noticeNode(notice: string): SvgElementNode {
+  return { tagName: 'p', attrs: noticeAttrs, children: [notice] };
+}
+
+function renderBlock(
+  raw: string, lang: string, options: MarkdownNotulaOptions, settings: RenderOptions, budget: RenderBudget,
+) {
+  if (!(budget.blocks > 0)) return;
+  budget.blocks--;
+  try {
+    const result = options.preprocess?.(raw, lang) ?? raw;
+    const { source, notice, reject } = typeof result === 'string' ? { source: result } : result;
+    if (reject === true) return;
+    const svg = renderBlockSvg(source, settings);
+    if (svg) return { source, svg, notice: typeof notice === 'string' ? notice : undefined };
+  } catch { /* Rejected preprocessing falls back to the source block. */ }
+}
+
+function renderBlockSvg(source: string, settings: RenderOptions) {
+  try {
+    const trimmed = source.trim();
+    if (!trimmed) return;
+    const { diagnostics, ir, layout, svgNode } = compileTree(settings.mode === 'micro' ? trimmed : source, settings);
+    if (layout.items.length && (settings.mode === 'micro' || ir.staves.some(s => s.measures.some(m => m.events.length > 0))) &&
+        !diagnostics.some(d => d.severity === 'error')) return svgNode;
+  } catch {
+    return undefined;
+  }
+}
+
 export function normalizeBlockBudget(maxBlocks?: number): number {
   return Math.max(0, Math.floor(maxBlocks ?? 128) || 0);
 }
@@ -31,70 +90,66 @@ function renderBudget(options: MarkdownNotulaOptions) {
   return { blocks: normalizeBlockBudget(options.maxBlocks), inline: Math.floor(options.maxInline ?? 512) };
 }
 
+type RenderBudget = ReturnType<typeof renderBudget>;
+
+function renderInline(text: string, budget: RenderBudget, settings: RenderOptions, code?: Element) {
+  if (!(budget.inline > 0)) return;
+  const inline = parseNotulaInline(text, code);
+  if (!inline) return;
+  budget.inline--;
+  const { source, mode } = inline;
+  return { mode, svg: renderToSvgTree(source, { ...settings, mode }) };
+}
+
 function resolveEmbedColor(color?: string): string {
   return isSafeCssColor(color) ? color : 'currentColor';
 }
 
-function embedEmPerSp(options: NotulaPluginOptions): number {
-  return sanitizeFinite(options.emPerSp, 0.25, 0.05, 2);
+function inkOptions(options: MarkdownNotulaOptions) {
+  return { standalone: options.standalone ?? true, palette: options.palette, color: resolveEmbedColor(options.color) };
 }
 
-function compactInlineOptions(emPerSp: number): RenderOptions {
-  return { mode: 'compact', sizeUnit: 'em', emPerSp };
+function compactInlineOptions(options: MarkdownNotulaOptions): RenderOptions {
+  return { ...inkOptions(options), sizeUnit: 'em', emPerSp: sanitizeFinite(options.emPerSp, 0.25, 0.05, 2) };
 }
 
 interface ParsedFenceConfig {
-  readonly mode?: 'display' | 'compact' | 'micro';
-  readonly maxWidth?: number;
-  readonly pxPerSp?: number;
-  readonly standalone?: boolean;
+  mode?: 'display' | 'compact' | 'micro';
+  maxWidth?: number;
+  pxPerSp?: number;
+  standalone?: boolean;
 }
 
-const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 function escapeHtml(str: string): string {
-  return sanitizeXmlChars(str).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]!);
+  return escapeXml(str).replaceAll('&apos;', '&#39;');
 }
 
 export function parseFenceParams(info: string): ParsedFenceConfig {
-  const tokens = info.trim().split(/\s+/).filter(Boolean);
-  let mode: 'display' | 'compact' | 'micro' | undefined;
-  let maxWidth: number | undefined;
-  let pxPerSp: number | undefined;
-  let standalone: boolean | undefined;
-
-  for (const tok of tokens.slice(1)) {
-    if (tok === 'compact' || tok === 'micro' || tok === 'display') mode = tok;
-    else if (tok.startsWith('maxWidth=')) {
-      const n = Number(tok.slice(9));
-      if (Number.isFinite(n) && n > 0) maxWidth = clampFinite(n, 12, 500);
-    } else if (tok.startsWith('pxPerSp=')) {
-      const n = Number(tok.slice(8));
-      if (Number.isFinite(n) && n > 0) pxPerSp = clampFinite(n, 4, 64);
-    } else if (tok === 'standalone=false') standalone = false;
-    else if (tok === 'standalone=true') standalone = true;
+  const config: ParsedFenceConfig = {};
+  for (const token of info.trim().split(/\s+/).slice(1)) {
+    if (token === 'compact' || token === 'micro' || token === 'display') config.mode = token;
+    else if (token === 'standalone=true' || token === 'standalone=false') config.standalone = token === 'standalone=true';
+    else {
+      const match = /^(maxWidth|pxPerSp)=(.+)$/.exec(token);
+      if (!match) continue;
+      const value = Number(match[2]);
+      if (!Number.isFinite(value) || value <= 0) continue;
+      if (match[1] === 'maxWidth') config.maxWidth = clamp(value, 12, 500);
+      else config.pxPerSp = clamp(value, 4, 64);
+    }
   }
-
-  return { mode, maxWidth, pxPerSp, standalone };
+  return config;
 }
 
-function buildRenderOptions(
-  fenceCfg: ParsedFenceConfig,
-  pluginOpts: NotulaPluginOptions
-): RenderOptions {
-  const defaultPxPerSp = sanitizeFinite(pluginOpts.defaultPxPerSp, 12, 4, 64);
-  const defaultMaxWidth = clampFinite(pluginOpts.maxWidthSp, 12, 500);
+function buildRenderOptions(fence: ParsedFenceConfig, options: MarkdownNotulaOptions): RenderOptions {
+  const inline = compactInlineOptions(options);
   return {
-    mode: fenceCfg.mode ?? 'display',
-    pxPerSp: sanitizeFinite(fenceCfg.pxPerSp, defaultPxPerSp, 4, 64),
-    maxWidth:
-      fenceCfg.maxWidth !== undefined
-        ? clampFinite(fenceCfg.maxWidth, 12, 500)
-        : defaultMaxWidth,
-    standalone: fenceCfg.standalone ?? pluginOpts.standalone ?? true,
-    sizeUnit: fenceCfg.mode === 'compact' ? 'em' : 'px',
-    emPerSp: embedEmPerSp(pluginOpts),
-    palette: pluginOpts.palette,
-    color: resolveEmbedColor(pluginOpts.color),
+    ...inline,
+    mode: fence.mode,
+    pxPerSp: fence.pxPerSp ?? sanitizeFinite(options.defaultPxPerSp, 12, 4, 64),
+    maxWidth: fence.maxWidth ?? clampFinite(options.maxWidthSp, 12, 500),
+    standalone: fence.standalone ?? inline.standalone,
+    sizeUnit: fence.mode === 'compact' ? 'em' : 'px',
   };
 }
 
@@ -138,8 +193,8 @@ export function notulaMarkdownItPlugin<
   const defaultFence = md.renderer.rules.fence;
   const defaultCodeInline = md.renderer.rules.code_inline;
   const render = md.renderer.render;
-  let budget: ReturnType<typeof renderBudget> | undefined;
-  const ruleBudgets = new WeakMap<object, ReturnType<typeof renderBudget>>();
+  let budget: RenderBudget | undefined;
+  const ruleBudgets = new WeakMap<object, RenderBudget>();
   const getBudget = (tokens: object) => {
     if (budget) return budget;
     let current = ruleBudgets.get(tokens);
@@ -155,55 +210,32 @@ export function notulaMarkdownItPlugin<
       budget = previous;
     }
   };
-  const standalone = pluginOpts.standalone ?? true;
-  const compact = compactInlineOptions(embedEmPerSp(pluginOpts));
-  const color = resolveEmbedColor(pluginOpts.color);
+  const compact = compactInlineOptions(pluginOpts);
+  const languages = blockLanguages(pluginOpts);
 
   md.renderer.rules.fence = (tokens, idx, ...rest) => {
     const tok = tokens[idx];
-    let isNotula = false;
-    if (tok) {
-      const info = tok.info.trim();
-      isNotula = /^notula(?:\s|$)/.test(info);
-      const remaining = getBudget(tokens);
-      if (isNotula && remaining.blocks > 0) {
-        remaining.blocks--;
-        const cfg = parseFenceParams(info);
-        if (cfg.mode === 'micro') {
-          const svg = renderMicroToString(tok.content.trim(), {
-            standalone: cfg.standalone ?? standalone,
-            palette: pluginOpts.palette,
-            color,
-          });
-          return `<span class="notula-inline">${svg}</span>`;
-        }
-        const svg = renderToString(tok.content, buildRenderOptions(cfg, pluginOpts));
-        return `<div class="notula-block">${svg}</div>\n`;
+    const lang = tok?.info.trim().split(/\s+/, 1)[0]?.toLowerCase();
+    const matched = !!lang && languages.has(lang);
+    if (tok && matched) {
+      const cfg = parseFenceParams(tok.info);
+      const block = renderBlock(tok.content, lang, pluginOpts, buildRenderOptions(cfg, pluginOpts), getBudget(tokens));
+      if (block) {
+        const markup = serializeSvgNode(block.svg);
+        if (cfg.mode === 'micro' && !block.notice) return `<span class="notula-inline">${markup}</span>`;
+        const footnote = block.notice ? serializeSvgNode(noticeNode(block.notice)) : '';
+        return `<div class="notula-block">${markup}${footnote}</div>\n`;
       }
     }
     return defaultFence
       ? defaultFence(tokens, idx, ...rest)
-      : `<pre><code${isNotula ? ' class="language-notula"' : ''}>${escapeHtml(tok?.content ?? '')}</code></pre>\n`;
+      : `<pre><code${matched ? ` class="language-${escapeHtml(lang)}"` : ''}>${escapeHtml(tok?.content ?? '')}</code></pre>\n`;
   };
 
   md.renderer.rules.code_inline = (tokens, idx, ...rest) => {
     const tok = tokens[idx];
-    const remaining = getBudget(tokens);
-    if (tok && remaining.inline > 0) {
-      const inline = parseNotulaInline(tok.content);
-      if (inline) {
-        remaining.inline--;
-        const { mode, source } = inline;
-        const svg = renderToString(source, {
-          ...compact,
-          mode,
-          standalone,
-          palette: pluginOpts.palette,
-          color,
-        });
-        return `<span class="notula-inline notula-${mode}-wrap">${svg}</span>`;
-      }
-    }
+    const inline = tok && renderInline(tok.content, getBudget(tokens), compact);
+    if (inline) return `<span class="notula-inline notula-${inline.mode}-wrap">${serializeSvgNode(inline.svg)}</span>`;
     return defaultCodeInline
       ? defaultCodeInline(tokens, idx, ...rest)
       : `<code>${escapeHtml(tok?.content ?? '')}</code>`;
@@ -211,115 +243,73 @@ export function notulaMarkdownItPlugin<
 }
 
 function getTextContent(root: HastNode): string {
-  const parts: string[] = [];
+  let text = '';
   const stack: HastNode[] = [root];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    if (node.type === 'text') {
-      if (node.value) parts.push(node.value);
-    } else if (node.children) {
-      for (let i = node.children.length - 1; i >= 0; i -= 1) {
-        stack.push(node.children[i]!);
-      }
-    }
+  for (let node; (node = stack.pop());) {
+    if (node.type === 'text') text += node.value ?? '';
+    else for (let i = node.children?.length ?? 0; i > 0; i--) stack.push(node.children![i - 1]!);
   }
-  return parts.join('');
+  return text;
 }
 
-const wrapHast = (tagName: string, className: string[], svg: HastElementNode): HastNode => ({
-  type: 'element', tagName, properties: { className }, children: [svg],
-});
+function transformHastBlock(
+  pre: HastNode, options: MarkdownNotulaOptions, languages: ReadonlySet<string>, budget: RenderBudget,
+): HastNode {
+  const code = pre.children?.[0];
+  if (pre.children?.length !== 1 || code?.type !== 'element' || code.tagName !== 'code' || !(budget.blocks > 0)) return pre;
+  const lang = classLanguage(code.properties?.className, languages);
+  if (!lang) return pre;
+  const meta = typeof code.data?.meta === 'string' ? code.data.meta : '';
+  const cfg = parseFenceParams(`${lang} ${meta}`);
+  const block = renderBlock(getTextContent(code), lang, options, buildRenderOptions(cfg, options), budget);
+  if (!block) return pre;
+  return svgNodeToHast(cfg.mode === 'micro' && !block.notice
+    ? wrapSvg('span', 'notula-inline notula-micro-wrap', block.svg)
+    : wrapSvg('div', 'notula-block', block.svg, block.notice));
+}
 
 function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): HastNode {
-  if (!root.children) return root;
+  if (!root.children || root.tagName === 'pre') return root;
   const budget = renderBudget(pluginOpts);
-  const standalone = pluginOpts.standalone ?? true;
-  const compact = compactInlineOptions(embedEmPerSp(pluginOpts));
-  const color = resolveEmbedColor(pluginOpts.color);
-  const wrapMicro = (svg: HastElementNode) => wrapHast('span', ['notula-inline', 'notula-micro-wrap'], svg);
+  const compact = compactInlineOptions(pluginOpts);
+  const languages = blockLanguages(pluginOpts);
 
-  interface Frame {
-    readonly source: HastNode;
-    readonly outChildren: HastNode[];
-    readonly inPre: boolean;
-    cursor: number;
-  }
-
-  const rootOutChildren: HastNode[] = [];
-  const stack: Frame[] = [{ source: root, outChildren: rootOutChildren, cursor: 0, inPre: root.tagName === 'pre' }];
-
+  const output = { ...root, children: [] as HastNode[] };
+  const stack = [{ remaining: root.children.values(), children: output.children }];
   while (stack.length > 0) {
-    const top = stack[stack.length - 1]!;
-    const srcChildren = top.source.children ?? [];
-    if (top.cursor >= srcChildren.length) {
+    const { remaining, children } = stack[stack.length - 1]!;
+    const { value: child, done } = remaining.next();
+    if (done) {
       stack.pop();
-      const finished: HastNode = { ...top.source, children: top.outChildren };
-      if (stack.length === 0) return finished;
-      stack[stack.length - 1]!.outChildren.push(finished);
       continue;
     }
 
-    const child = srcChildren[top.cursor]!;
-    top.cursor += 1;
-
-    if (child.type === 'element' && child.tagName === 'pre' && child.children?.length === 1) {
-      const code = child.children[0]!;
-      const classes = Array.isArray(code.properties?.className)
-        ? (code.properties!.className as string[])
-        : [];
-      if (code.type === 'element' && code.tagName === 'code' && classes.includes('language-notula')) {
-        if (!(budget.blocks > 0)) {
-          top.outChildren.push(child);
-          continue;
-        }
-        budget.blocks--;
-        const text = getTextContent(code);
-        const meta = typeof code.data?.meta === 'string' ? code.data.meta : '';
-        const cfg = meta.trim().length > 0 ? parseFenceParams(`notula ${meta}`) : {};
-        if (cfg.mode === 'micro') {
-          const svgHast = compileMicroHast(text.trim(), {
-            standalone: cfg.standalone ?? standalone,
-            palette: pluginOpts.palette,
-            color,
-          });
-          top.outChildren.push(wrapMicro(svgHast));
-          continue;
-        }
-        const svgHast = renderToHast(text, buildRenderOptions(cfg, pluginOpts));
-        top.outChildren.push(wrapHast('div', ['notula-block'], svgHast));
-        continue;
-      }
+    const tag = child.type === 'element' && child.tagName;
+    if (tag === 'pre') {
+      children.push(transformHastBlock(child, pluginOpts, languages, budget));
+      continue;
     }
 
-    if (child.type === 'element' && child.tagName === 'code' && !top.inPre) {
+    if (tag === 'code') {
       if (!(budget.inline > 0)) {
-        top.outChildren.push(child);
+        children.push(child);
         continue;
       }
-      const inline = parseNotulaInline(getTextContent(child));
+      const inline = renderInline(getTextContent(child), budget, compact);
       if (inline) {
-        budget.inline--;
-        const { mode, source } = inline;
-        const svgHast = renderToHast(source, {
-          ...compact,
-          mode,
-          standalone,
-          palette: pluginOpts.palette,
-          color,
-        });
-        top.outChildren.push(wrapHast('span', ['notula-inline', `notula-${mode}-wrap`], svgHast));
+        children.push(svgNodeToHast(wrapSvg('span', `notula-inline notula-${inline.mode}-wrap`, inline.svg)));
         continue;
       }
     }
 
-    if (!child.children) {
-      top.outChildren.push(child);
-    } else {
-      stack.push({ source: child, outChildren: [], cursor: 0, inPre: top.inPre || child.tagName === 'pre' });
+    if (!child.children) children.push(child);
+    else {
+      const copy = { ...child, children: [] as HastNode[] };
+      children.push(copy);
+      stack.push({ remaining: child.children.values(), children: copy.children });
     }
   }
-
-  return root;
+  return output;
 }
 
 export function createRehypeNotulaPlugin(pluginOpts: NotulaPluginOptions = {}) {
@@ -330,12 +320,6 @@ export function createRehypeNotulaPlugin(pluginOpts: NotulaPluginOptions = {}) {
 
 export interface AutoRenderOptions extends NotulaPluginOptions {
   readonly autoResize?: boolean;
-}
-
-interface BlockRecord {
-  readonly target: HTMLElement;
-  readonly dsl: string;
-  lastMaxWidthSp: number | undefined;
 }
 
 function quantizeBlockWidthSp(rawWidthPx: number, pxPerSp: number): number {
@@ -349,68 +333,61 @@ export function renderNotulaInElement(
   const doc = root.ownerDocument ?? document;
   const pxPerSp = sanitizeFinite(options.defaultPxPerSp, 12, 4, 64);
   const maxWidthSp = clampFinite(options.maxWidthSp, 12, 500);
-  const compact = compactInlineOptions(embedEmPerSp(options));
-  const ink = {
-    standalone: options.standalone ?? true,
-    palette: options.palette,
-    color: resolveEmbedColor(options.color),
-  };
-  const mount = (target: Element, dsl: string, settings: RenderOptions): void => {
-    mountSvgNode(doc, target, renderToSvgTree(dsl, { ...ink, ...settings }));
-  };
-
+  const compact = compactInlineOptions(options);
+  const ink = { ...inkOptions(options), pxPerSp };
   const budget = renderBudget(options);
-  const hostMap = new Map<HTMLElement, BlockRecord[]>();
+  const languages = blockLanguages(options);
+  const cleanups: Array<() => void> = [];
 
-  // Block elements: <pre><code class="language-notula">
-  const blockCodes = Array.from(root.querySelectorAll('pre > code.language-notula'));
-  for (const codeEl of blockCodes) {
+  const codes = Array.from(root.querySelectorAll('code'));
+  for (const codeEl of codes) {
     if (!(budget.blocks > 0)) break;
     const pre = codeEl.parentElement;
-    if (!pre || isRenderedNotula(codeEl)) continue;
-    budget.blocks--;
-    const dsl = codeEl.textContent ?? '';
+    if (!pre || pre.tagName.toLowerCase() !== 'pre' || pre.children.length !== 1 || isRenderedNotula(codeEl)) continue;
+    const lang = classLanguage(codeEl.className, languages);
+    if (!lang) continue;
+    const host = pre.parentElement ?? root;
+    const rawW = host.clientWidth;
+    const settings = { ...ink, maxWidth: maxWidthSp ??
+      (Number.isFinite(rawW) && rawW > 0 ? quantizeBlockWidthSp(rawW, pxPerSp) : undefined) };
+    const block = renderBlock(codeEl.textContent ?? '', lang, options, settings, budget);
+    if (!block) continue;
     const wrapper = doc.createElement('div');
     wrapper.className = 'notula-block';
-    wrapper.setAttribute?.('data-notula-rendered', '1');
-    pre.replaceWith(wrapper);
-
-    const host = wrapper.parentElement ?? root;
-    const rawW = host.clientWidth;
-    const initialMaxW =
-      maxWidthSp ??
-      (Number.isFinite(rawW) && rawW > 0 ? quantizeBlockWidthSp(rawW, pxPerSp) : undefined);
-
-    if (options.autoResize && options.maxWidthSp === undefined) {
-      pushMapArray(hostMap, host, { target: wrapper, dsl, lastMaxWidthSp: initialMaxW });
+    wrapper.setAttribute('data-notula-rendered', '1');
+    let footnote: HTMLElement | undefined;
+    if (block.notice) {
+      footnote = doc.createElement('p');
+      footnote.className = noticeAttrs.class;
+      footnote.setAttribute('style', noticeAttrs.style);
+      footnote.textContent = block.notice;
     }
-
-    mount(wrapper, dsl, { pxPerSp, maxWidth: initialMaxW });
+    const paint = (svg: SvgElementNode) => {
+      mountSvgNode(doc, wrapper, svg);
+      if (footnote) wrapper.appendChild(footnote);
+    };
+    paint(block.svg);
+    pre.replaceWith(wrapper);
+    if (options.autoResize && options.maxWidthSp === undefined) {
+      cleanups.push(observeResize(host, width => {
+        const maxWidth = quantizeBlockWidthSp(width, pxPerSp);
+        if (maxWidth === settings.maxWidth) return;
+        settings.maxWidth = maxWidth;
+        const svg = renderBlockSvg(block.source, settings);
+        if (svg) paint(svg);
+      }, doc.defaultView?.ResizeObserver));
+    }
   }
 
   // Inline elements: <code>notula:...</code> / <code>notula-compact:...</code>
-  const inlineCodes = Array.from(root.querySelectorAll('code'));
-  for (const codeEl of inlineCodes) {
+  for (const codeEl of codes) {
     if (!(budget.inline > 0)) break;
-    const inline = parseNotulaInline(codeEl.textContent ?? '', codeEl);
+    const inline = renderInline(codeEl.textContent ?? '', budget, compact, codeEl);
     if (!inline) continue;
-    budget.inline--;
     const span = doc.createElement('span');
     span.className = 'notula-inline';
-    mount(span, inline.source, { ...compact, mode: inline.mode });
+    mountSvgNode(doc, span, inline.svg);
     codeEl.replaceWith(span);
-  }
-
-  const cleanups: Array<() => void> = [];
-  for (const [host, records] of hostMap) {
-    cleanups.push(observeResize(host, width => {
-      const nextMaxW = quantizeBlockWidthSp(width, pxPerSp);
-      for (const rec of records) {
-        if (rec.lastMaxWidthSp === nextMaxW) continue;
-        rec.lastMaxWidthSp = nextMaxW;
-        mount(rec.target, rec.dsl, { pxPerSp, maxWidth: nextMaxW });
-      }
-    }, doc.defaultView?.ResizeObserver));
   }
 
   return {

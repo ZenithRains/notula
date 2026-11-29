@@ -10,6 +10,7 @@ export {
   type MarkdownItTokenLike,
   type MarkdownNotulaOptions,
   type NotulaPluginOptions,
+  type PreprocessResult,
 } from './markdown.js';
 export { extractCompletedPrefix, type CompletedPrefixResult } from './streaming.js';
 export {

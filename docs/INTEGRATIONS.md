@@ -123,6 +123,47 @@ export function mountArticle(article: HTMLElement) {
 
 Call `mountArticle` with the container after it mounts and call the returned cleanup function when leaving the page. Build-time SVG is already rendered, so use this path on the original code elements when you need client reflow.
 
+## Opt in to LilyPond fences
+
+All three adapters accept `languages` and `preprocess` for fenced blocks. Language names match case-insensitively and default to `['notula']`, so ordinary `lilypond` fences stay as code. The legacy `language` option selects one language when `languages` is omitted. Inline `notula:` and `notula-compact:` keep their own syntax.
+
+`preprocess(source, lang)` receives the original block text and the lowercased language name. Return a string or a `PreprocessResult` with `source`, optional `notice`, and optional `reject`. A rejection, a thrown exception, or a failed or empty render leaves the original code block in place. A successful render can include a plain-text footnote.
+
+Save this as `score-blocks.ts` and use the function for your pipeline. Register the rehype plugin after Markdown has been converted to HAST. Keep the selected fences available to the adapter by running syntax highlighting afterward or excluding those languages.
+
+```typescript
+import MarkdownIt from 'markdown-it';
+import { unified } from 'unified';
+import remarkParse from 'remark-parse';
+import remarkRehype from 'remark-rehype';
+import rehypeStringify from 'rehype-stringify';
+import { fromLilypond } from 'notula/lilypond';
+import {
+  createRehypeNotulaPlugin, notulaMarkdownItPlugin, renderNotulaInElement,
+  type MarkdownNotulaOptions,
+} from 'notula/integrations';
+
+const options: MarkdownNotulaOptions = {
+  languages: ['notula', 'lilypond'],
+  preprocess(source, lang) {
+    if (lang === 'notula') return source;
+    const imported = fromLilypond(source);
+    if (!imported.ok) return { source: '', reject: true };
+    const notice = imported.omitted.length ? `Omitted: ${imported.omitted.join(', ')}` : undefined;
+    return { source: imported.source, notice };
+  },
+};
+
+export const markdownIt = new MarkdownIt().use(notulaMarkdownItPlugin, options);
+export const rehype = unified().use(remarkParse).use(remarkRehype)
+  .use(createRehypeNotulaPlugin(options)).use(rehypeStringify);
+
+export function mountScoreBlocks(article: HTMLElement) {
+  const handle = renderNotulaInElement(article, { ...options, autoResize: true });
+  return () => handle.destroy();
+}
+```
+
 ## React and Vue
 
 Give Notula an empty host element whose contents it can own. In Next.js, the React example can be used directly as a Client Component.
@@ -161,6 +202,107 @@ export const VueScore = defineComponent({
 ```
 
 For server rendering into a HAST pipeline, `renderToHast` returns an SVG element tree. See `scoreToHtml` above for a direct serialization example.
+
+## Streaming scores in chat
+
+Give each `notula` fence an empty host keyed by the message and fence position. Pass the accumulated fence body to `mountNotulaBlock` on mount and to `handle.update` as tokens arrive. Set `streaming: false` when the fence closes so Notula renders the full source, including a final measure without a barline. Call `handle.destroy()` when the host unmounts. The block supplies a source toggle, collapsible score view, and an optional `notice` footnote.
+
+For a custom preview, `extractCompletedPrefix(source)` returns `renderable`, `completedMeasures`, `hasPendingTail`, and `holdWholeBlock`. While streaming, use `renderable` when it is non-empty and show a pending state until there is a safe prefix. Some multi-staff constructs need the whole block before they can be previewed. Pass the full source to your renderer when the fence closes. `mountNotulaBlock` already handles this preview logic and coalesces streaming updates.
+
+### Shared playback
+
+Save this as `chat-score-audio.ts` and share the module across message components. `onPlay` runs from the click handler, so it can create and resume one page-owned `AudioContext` before loading `notula/audio`. Returning cleanup immediately lets the mount cancel pending playback when the user stops or the component unmounts. Call `closeChatAudio()` after the page has destroyed all its score handles.
+
+```typescript
+import type { MountNotulaPlayContext } from 'notula/integrations';
+import type { NotulaPlayer } from 'notula/audio';
+
+let audioContext: AudioContext | undefined;
+
+export async function closeChatAudio() {
+  const ctx = audioContext;
+  audioContext = undefined;
+  await ctx?.close();
+}
+
+export function playChatScore({ source, isPlaying, setPlaying }: MountNotulaPlayContext) {
+  if (isPlaying) return;
+  const Audio = window.AudioContext ??
+    (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Audio) { setPlaying(false); return; }
+  const ctx = audioContext ??= new Audio();
+  let cancelled = false;
+  let player: NotulaPlayer | undefined;
+  void Promise.all([ctx.resume(), import('notula/audio')]).then(([, audio]) => {
+    if (cancelled) return;
+    player = new audio.NotulaPlayer(ctx);
+    player.play(source, { sound: 'felt', onEnd: () => setPlaying(false) });
+  }).catch(() => setPlaying(false));
+  return () => {
+    cancelled = true;
+    player?.dispose();
+  };
+}
+```
+
+### React
+
+Keep the mount and update effects separate so new tokens reuse the same handle. In React StrictMode, the setup and cleanup cycle gets a fresh handle each time and disposes the previous observer, timer, and playback. This example enables playback once the fence closes.
+
+```tsx
+'use client';
+
+import { useEffect, useRef } from 'react';
+import { mountNotulaBlock, type NotulaBlockHandle } from 'notula/integrations';
+import { playChatScore } from './chat-score-audio.js';
+
+export function ChatScore({ source, streaming }: { source: string; streaming: boolean }) {
+  const host = useRef<HTMLDivElement>(null);
+  const handle = useRef<NotulaBlockHandle | null>(null);
+
+  useEffect(() => {
+    if (!host.current) return;
+    const block = mountNotulaBlock(host.current, '', { streaming: true });
+    handle.current = block;
+    return () => {
+      handle.current = null;
+      block.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    handle.current?.update(source, { streaming, onPlay: streaming ? undefined : playChatScore });
+  }, [source, streaming]);
+
+  return <div ref={host} />;
+}
+```
+
+### Svelte 5
+
+```svelte
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { mountNotulaBlock, type NotulaBlockHandle } from 'notula/integrations';
+  import { playChatScore } from './chat-score-audio.js';
+
+  let { source, streaming }: { source: string; streaming: boolean } = $props();
+  let host: HTMLDivElement;
+  let handle = $state<NotulaBlockHandle>();
+
+  onMount(() => {
+    const block = mountNotulaBlock(host, '', { streaming: true });
+    handle = block;
+    return () => block.destroy();
+  });
+
+  $effect(() => {
+    handle?.update(source, { streaming, onPlay: streaming ? undefined : playChatScore });
+  });
+</script>
+
+<div bind:this={host}></div>
+```
 
 ## Obsidian
 
