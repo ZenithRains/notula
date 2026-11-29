@@ -4,8 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 
-const JSDELIVR_PREFIX =
-  'https://cdn.jsdelivr.net/gh/smpldsnds/sfzinstruments-splendid-grand-piano@main/samples/';
+const SPRITE_URL = './samples/piano-sprite.m4a';
 
 function audioParam() {
   return {
@@ -28,7 +27,7 @@ function mountPlayground() {
   document.body.replaceChildren(...Array.from(page.body.children));
   return {
     play: document.querySelector<HTMLButtonElement>('#playBtn')!,
-    sound: document.querySelector<HTMLSelectElement>('#soundSelect')!,
+    preset: document.querySelector<HTMLSelectElement>('#presetSelect')!,
     status: document.querySelector('#soundStatus')!,
     dsl: document.querySelector<HTMLTextAreaElement>('#dslInput')!,
     speed: document.querySelector<HTMLSelectElement>('#speedSelect')!,
@@ -43,6 +42,7 @@ it('resets the Play button when AudioContext construction throws', async () => {
   });
   try {
     await import('../playground/main.js');
+    expect(document.querySelector('#soundSelect')).toBeNull();
     play.click();
     expect(play.textContent).toBe('▶ Play');
     expect(play.classList.contains('playing')).toBe(false);
@@ -53,15 +53,14 @@ it('resets the Play button when AudioContext construction throws', async () => {
 });
 
 it.each([
-  { scenario: 'loads only needed grand piano samples from jsDelivr and clears loading status', ok: true },
-  { scenario: 'falls back when samples fail to decode', decodeFail: true },
-  { scenario: 'falls back immediately on a captive portal HTML response', html: true },
-  { scenario: 'falls back when sample loading exceeds 4000ms timeout', stall: 'timeout' as const },
-  { scenario: 'cancels sample loading when Stop is clicked', stall: 'stop' as const },
-  { scenario: 'cancels sample loading when built-in piano is selected', stall: 'switch' as const },
-  { scenario: 'plays built-in piano with zero sample requests', offline: true },
-])('$scenario', async ({ ok, decodeFail, html, stall, offline }) => {
-  const { play, sound, status, dsl, speed } = mountPlayground();
+  { scenario: 'loads single-file sprite once and reuses cache across presets and speed changes', ok: true },
+  { scenario: 'falls back to Felt Piano when sprite decode fails', decodeFail: true },
+  { scenario: 'falls back to Felt Piano on HTTP 404', http404: true },
+  { scenario: 'falls back to Felt Piano on captive portal HTML response', html: true },
+  { scenario: 'falls back to Felt Piano when sprite loading exceeds 4000ms timeout', stall: 'timeout' as const },
+  { scenario: 'cancels sprite loading when Stop is clicked', stall: 'stop' as const },
+])('$scenario', async ({ ok, decodeFail, http404, html, stall }) => {
+  const { play, preset, status, dsl, speed } = mountPlayground();
   const createOscillator = vi.fn(() => ({
     ...audioNode(),
     type: 'sine',
@@ -74,6 +73,7 @@ it.each([
     ...audioNode(),
     buffer: null as unknown,
     playbackRate: audioParam(),
+    onended: null as (() => void) | null,
     start: vi.fn(),
     stop: vi.fn(),
   }));
@@ -94,8 +94,8 @@ it.each([
     createBufferSource = createBufferSource;
     createOscillator = createOscillator;
     decodeAudioData = vi.fn(async (bytes: ArrayBuffer) => {
-      if (!new Uint8Array(bytes)[0]) throw new Error('Invalid sample audio');
-      return { duration: 1 };
+      if (!new Uint8Array(bytes)[0]) throw new Error('Invalid sprite audio');
+      return { duration: 72 };
     });
     constructor() { context = this; createContext(); }
   }
@@ -104,8 +104,20 @@ it.each([
   vi.useFakeTimers();
   vi.stubGlobal('AudioContext', TestContext);
   const arrayBuffer = vi.fn();
-  const fetchSample = vi.fn(async (_url: string, _options?: { signal?: AbortSignal }) => {
-    if (stall) return new Promise<never>(() => {});
+  const fetchSprite = vi.fn(async (_url: string, options?: { signal?: AbortSignal }) => {
+    if (stall) {
+      return new Promise<never>((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+      });
+    }
+    if (http404) {
+      return {
+        ok: false,
+        status: 404,
+        headers: new Headers({ 'content-type': 'text/plain' }),
+        arrayBuffer,
+      };
+    }
     if (html) {
       return {
         ok: true,
@@ -117,105 +129,83 @@ it.each([
     return {
       ok: true,
       status: 200,
-      headers: new Headers({ 'content-type': 'audio/ogg' }),
+      headers: new Headers({ 'content-type': 'audio/mp4' }),
       arrayBuffer: async () => Uint8Array.of(ok ? 1 : 0).buffer,
     };
   });
-  vi.stubGlobal('fetch', fetchSample);
+  vi.stubGlobal('fetch', fetchSprite);
   try {
     await import('../playground/main.js');
-    expect(sound.value).toBe('smplr');
+    expect(document.querySelector('#soundSelect')).toBeNull();
     speed.value = '1';
     dsl.value = "\\tempo 4 = 100 c'4 |.";
     dsl.dispatchEvent(new Event('input'));
-    if (offline) {
-      sound.value = 'builtin';
-      sound.dispatchEvent(new Event('change'));
-    }
     await vi.advanceTimersByTimeAsync(0);
     expect(createContext).not.toHaveBeenCalled();
-    expect(fetchSample).not.toHaveBeenCalled();
+    expect(fetchSprite).not.toHaveBeenCalled();
 
     play.click();
     expect(createContext).toHaveBeenCalledOnce();
     expect(context!.resume).toHaveBeenCalledOnce();
-
-    if (offline) {
-      await vi.advanceTimersByTimeAsync(0);
-      expect(createOscillator).toHaveBeenCalled();
-      expect(fetchSample).not.toHaveBeenCalled();
-      expect(status.textContent).toBe('');
-      return;
-    }
-
     expect(status.textContent).toBe('Loading piano…');
-    expect(fetchSample).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fetchSample).toHaveBeenCalled();
-    expect(fetchSample.mock.calls.length).toBeLessThanOrEqual(4);
-    expect(fetchSample.mock.calls.every(([url]) => String(url).startsWith(JSDELIVR_PREFIX))).toBe(true);
+    expect(fetchSprite).toHaveBeenCalledOnce();
+    expect(fetchSprite.mock.calls[0]![0]).toBe(SPRITE_URL);
 
     if (ok) {
-      expect(context!.decodeAudioData).toHaveBeenCalled();
-      expect(createBufferSource).toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(context!.decodeAudioData).toHaveBeenCalledOnce();
+      expect(createBufferSource).toHaveBeenCalledOnce();
       expect(createOscillator).not.toHaveBeenCalled();
       expect(status.textContent).toBe('');
       expect(play.classList.contains('playing')).toBe(true);
+
+      // Switching speed while playing reuses the cached sprite with zero extra requests.
+      speed.value = '1.25';
+      speed.dispatchEvent(new Event('change'));
+      expect(fetchSprite).toHaveBeenCalledOnce();
+      expect(context!.decodeAudioData).toHaveBeenCalledOnce();
+      expect(status.textContent).toBe('');
+
+      // Switching to another preset and playing is synchronous 0ms with zero extra fetches.
+      preset.value = 'liszt';
+      preset.dispatchEvent(new Event('change'));
+      play.click();
+      expect(fetchSprite).toHaveBeenCalledOnce();
+      expect(context!.decodeAudioData).toHaveBeenCalledOnce();
+      expect(status.textContent).toBe('');
+      expect(play.classList.contains('playing')).toBe(true);
+      expect(createOscillator).not.toHaveBeenCalled();
       return;
     }
 
-    if (stall) {
+    if (stall === 'stop') {
+      play.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSprite.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+      expect(play.textContent).toBe('▶ Play');
+      expect(status.textContent).toBe('');
+      expect(createOscillator).not.toHaveBeenCalled();
+      return;
+    }
+
+    if (stall === 'timeout') {
+      await vi.advanceTimersByTimeAsync(3_999);
       expect(status.textContent).toBe('Loading piano…');
-      if (stall === 'stop') play.click();
-      if (stall === 'switch') {
-        sound.value = 'builtin';
-        sound.dispatchEvent(new Event('change'));
-      }
-      if (stall === 'timeout') {
-        await vi.advanceTimersByTimeAsync(3_999);
-        expect(status.textContent).toBe('Loading piano…');
-        expect(createOscillator).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
-      } else {
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      expect(fetchSample.mock.calls.every(([, opts]) => opts?.signal?.aborted)).toBe(true);
-      if (stall !== 'timeout') {
-        expect(play.textContent).toBe('▶ Play');
-        expect(status.textContent).toBe('');
-        expect(createOscillator).not.toHaveBeenCalled();
-        if (stall === 'switch') {
-          const requests = fetchSample.mock.calls.length;
-          play.click();
-          expect(createOscillator).toHaveBeenCalled();
-          expect(fetchSample).toHaveBeenCalledTimes(requests);
-          expect(createContext).toHaveBeenCalledOnce();
-        }
-        return;
-      }
-    } else if (html) {
+      expect(createOscillator).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchSprite.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    } else if (html || http404) {
       await vi.advanceTimersByTimeAsync(0);
       expect(arrayBuffer).not.toHaveBeenCalled();
       expect(context!.decodeAudioData).not.toHaveBeenCalled();
     } else if (decodeFail) {
       await vi.advanceTimersByTimeAsync(0);
-      expect(context!.decodeAudioData).toHaveBeenCalled();
+      expect(context!.decodeAudioData).toHaveBeenCalledOnce();
     }
 
     expect(status.textContent).toBe('Offline fallback');
     expect(createOscillator).toHaveBeenCalled();
     expect(play.classList.contains('playing')).toBe(true);
-
-    if (html) {
-      const requests = fetchSample.mock.calls.length;
-      speed.value = '0.75';
-      speed.dispatchEvent(new Event('change'));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(status.textContent).toBe('Offline fallback');
-      // 60s circuit breaker avoids retrying the failed CDN on speed change.
-      expect(fetchSample).toHaveBeenCalledTimes(requests);
-      expect(createContext).toHaveBeenCalledOnce();
-    }
   } finally {
     window.dispatchEvent(new Event('pagehide'));
     expect(context!.close).toHaveBeenCalledOnce();

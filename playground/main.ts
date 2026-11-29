@@ -7,7 +7,7 @@ import {
   layoutScore,
   parse,
   render,
-  type AudioSoundState,
+  type AudioVoiceBackend,
   type CompileResult,
   type LayoutTree,
   type PlaybackHighlightController,
@@ -17,6 +17,11 @@ import {
 import { clearElementSafe, mountSvgNode } from '../src/svg/dom.js';
 import { createPanoramaScroll } from '../src/integrations/panorama-scroll.js';
 import { fantaisieImpromptu, laCampanella, rachmaninoffPrelude } from './classical-presets.js';
+import {
+  PIANO_SPRITE_TIMEOUT_MS,
+  getCachedPianoSpriteBackend,
+  loadPianoSpriteBackend,
+} from './piano-sprite.js';
 
 const en = {
   tagline: 'I want my AI to write real sheet music!',
@@ -116,7 +121,6 @@ const previewStage = document.querySelector<HTMLElement>('#previewStage')!;
 const diagBar = document.querySelector<HTMLUListElement>('#diagBar')!;
 const playBtn = document.querySelector<HTMLButtonElement>('#playBtn')!;
 const speedSelect = document.querySelector<HTMLSelectElement>('#speedSelect')!;
-const soundSelect = document.querySelector<HTMLSelectElement>('#soundSelect')!;
 const soundStatus = document.querySelector<HTMLElement>('#soundStatus')!;
 const layoutSelect = document.querySelector<HTMLSelectElement>('#layoutSelect')!;
 const resumeFollowBtn = document.querySelector<HTMLButtonElement>('#resumeFollowBtn')!;
@@ -144,12 +148,10 @@ let wrapWidth = defaultWrapWidth;
 let lastCompilation: CompileResult;
 let highlight: PlaybackHighlightController | undefined;
 
-const SAMPLE_BASE_URL =
-  'https://cdn.jsdelivr.net/gh/smpldsnds/sfzinstruments-splendid-grand-piano@main/samples';
-const SAMPLE_TIMEOUT_MS = 4000;
-
-const player = new NotulaPlayer();
-let soundState: AudioSoundState | undefined;
+let player = new NotulaPlayer();
+let audioContext: AudioContext | undefined;
+let spriteLoad: AbortController | undefined;
+let offlineFallback = false;
 
 const panoramaScroll = createPanoramaScroll(previewStage);
 let followActive = true;
@@ -252,10 +254,9 @@ function finishPan(): void {
 }
 
 function updatePlaybackLabels(): void {
-  const active = playBtn.classList.contains('playing');
+  const active = !!spriteLoad || playBtn.classList.contains('playing');
   playBtn.textContent = active ? copy.stop : copy.play;
-  soundStatus.textContent =
-    soundState === 'loading' ? copy.loading : soundState === 'fallback' ? copy.fallback : '';
+  soundStatus.textContent = spriteLoad ? copy.loading : offlineFallback ? copy.fallback : '';
 }
 
 function applyLanguage(): void {
@@ -289,6 +290,9 @@ async function copyText(text: string, message: CopyKey = 'copied'): Promise<void
 }
 
 function stopPlayback(): void {
+  const load = spriteLoad;
+  spriteLoad = undefined;
+  load?.abort();
   player.stop();
   highlight?.clear();
   panoramaScroll.cancel();
@@ -296,7 +300,7 @@ function stopPlayback(): void {
   activeX = undefined;
   playbackTimeline = undefined;
   resumeFollowBtn.hidden = true;
-  soundState = undefined;
+  offlineFallback = false;
   playBtn.classList.remove('playing');
   updatePlaybackLabels();
 }
@@ -353,21 +357,29 @@ function loadPreset(): void {
   updateScore();
 }
 
-function playFromStart(): void {
+function ensureAudioContext(): AudioContext | undefined {
+  if (!audioContext || audioContext.state === 'closed') {
+    const AudioCtx =
+      window.AudioContext ??
+      (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      audioContext = new AudioCtx();
+      player = new NotulaPlayer(audioContext);
+    }
+  }
+  return audioContext;
+}
+
+function playWithBackend(backend?: AudioVoiceBackend, fallback = false): void {
   stopPlayback();
+  offlineFallback = fallback;
   playBtn.classList.add('playing');
   updatePlaybackLabels();
   try {
     const timeline = player.play(lastCompilation.ir, {
-      sound: soundSelect.value === 'smplr' ? 'grand' : 'felt',
-      sampleBaseUrl: SAMPLE_BASE_URL,
-      sampleTimeoutMs: SAMPLE_TIMEOUT_MS,
+      backend,
+      sound: backend ? undefined : 'felt',
       playbackRate: Number(speedSelect.value) || 1,
-      onSoundState(state) {
-        if (!player.isPlaying()) return;
-        soundState = state;
-        updatePlaybackLabels();
-      },
       onActiveEvents,
       onEnd: stopPlayback,
     });
@@ -376,6 +388,48 @@ function playFromStart(): void {
     } else {
       stopPlayback();
     }
+  } catch {
+    stopPlayback();
+  }
+}
+
+async function playFromStart(): Promise<void> {
+  try {
+    const ctx = ensureAudioContext();
+    if (!ctx) {
+      playWithBackend(undefined, true);
+      return;
+    }
+    if (typeof ctx.resume === 'function' && (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted')) {
+      void ctx.resume().catch(() => {});
+    }
+    const cached = getCachedPianoSpriteBackend(ctx);
+    if (cached) {
+      playWithBackend(cached);
+      return;
+    }
+
+    stopPlayback();
+    const load = new AbortController();
+    spriteLoad = load;
+    playBtn.classList.add('playing');
+    updatePlaybackLabels();
+
+    let backend: AudioVoiceBackend;
+    try {
+      backend = await loadPianoSpriteBackend(ctx, {
+        signal: load.signal,
+        timeoutMs: PIANO_SPRITE_TIMEOUT_MS,
+      });
+    } catch {
+      if (spriteLoad !== load) return;
+      spriteLoad = undefined;
+      playWithBackend(undefined, true);
+      return;
+    }
+    if (spriteLoad !== load) return;
+    spriteLoad = undefined;
+    playWithBackend(backend);
   } catch {
     stopPlayback();
   }
@@ -525,18 +579,23 @@ document.querySelector('#pasteRenderBtn')!.addEventListener('click', async () =>
 });
 
 playBtn.addEventListener('click', () => {
-  if (player.isPlaying()) stopPlayback();
-  else playFromStart();
+  if (spriteLoad || player.isPlaying()) stopPlayback();
+  else void playFromStart();
 });
 speedSelect.addEventListener('change', () => {
-  if (player.isPlaying()) playFromStart();
-});
-soundSelect.addEventListener('change', () => {
-  stopPlayback();
+  if (!player.isPlaying()) return;
+  const cached = audioContext ? getCachedPianoSpriteBackend(audioContext) : undefined;
+  playWithBackend(cached, offlineFallback);
 });
 window.addEventListener('pagehide', () => {
+  const ctx = audioContext;
   stopPlayback();
-  player.dispose();
+  audioContext = undefined;
+  try {
+    player.dispose();
+  } finally {
+    if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
+  }
 });
 
 exportPngBtn.addEventListener('click', async () => {

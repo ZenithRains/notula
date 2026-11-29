@@ -43,6 +43,7 @@ const analyzeModule = normalizePath(resolve(__dirname, 'src/ir/analyze.ts'));
 const layoutDirectory = normalizePath(resolve(__dirname, 'src/layout')) + '/';
 
 export default defineConfig({
+  publicDir: false,
   plugins: [
     {
       name: 'notula-es-minify',
