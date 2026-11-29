@@ -1,0 +1,73 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-npm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Verify and publish with OIDC provenance
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Verify npm supports Trusted Publishing (>= 11.5.1)
+        run: |
+          npm --version
+          node -e '
+            const v = require("node:child_process").execSync("npm -v", { encoding: "utf8" }).trim();
+            const [maj, min, pat] = v.split(".").map(Number);
+            if (maj < 11 || (maj === 11 && (min < 5 || (min === 5 && pat < 1)))) {
+              console.error("npm >= 11.5.1 is required for OIDC Trusted Publishing, got", v);
+              process.exit(1);
+            }
+          '
+
+      - name: Verify release tag matches package.json version
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG_NAME: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
+        run: |
+          node -e '
+            const pkg = require("./package.json");
+            const expected = "v" + pkg.version;
+            if (process.env.TAG_NAME !== expected) {
+              console.error(`Tag ${process.env.TAG_NAME} does not match package.json version (${expected})`);
+              process.exit(1);
+            }
+          '
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run build:lib
+      - run: npm run build:obsidian
+
+      - name: Run parallel tests
+        run: npx vitest run --exclude tests/security-robustness.test.ts --exclude tests/dist-smoke.test.ts --exclude tests/security-stress.test.ts
+
+      - name: Run timing suites serially
+        run: npx vitest run --no-file-parallelism tests/security-robustness.test.ts tests/dist-smoke.test.ts tests/security-stress.test.ts
+
+      - name: Check package exports and types
+        run: |
+          npx --yes publint
+          npx --yes @arethetypeswrong/cli --pack
+
+      - name: Publish package with OIDC provenance
+        run: npm publish --provenance --access public
