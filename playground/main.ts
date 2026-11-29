@@ -21,6 +21,7 @@ import {
   PIANO_SPRITE_TIMEOUT_MS,
   getCachedPianoSpriteBackend,
   loadPianoSpriteBackend,
+  prefetchPianoSprite,
 } from './piano-sprite.js';
 
 const en = {
@@ -626,3 +627,4 @@ render(String.raw`\clef treble \time 2/4 c'8 d' e' g' |.`, document.querySelecto
 });
 applyLanguage();
 loadPreset();
+void prefetchPianoSprite().catch(() => {});
