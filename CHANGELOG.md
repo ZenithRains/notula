@@ -4,6 +4,22 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-30
+
+### Added
+
+- Standalone clean-room `notula/lilypond` subpath (`fromLilypond`, `4.44 KiB` gzipped, zero runtime/DOM/audio/layout dependencies) implementing a 3-tier semantic contract (Tier A silent ignore, Tier B omitted-feature list for restrained footnotes, Tier C explicit rejection rather than mis-rendered music), bounded top-level variable expansion, `\language "english"`, and `\repeat volta 2` (including LilyPond 2.24 inside-body `\alternative` and `\volta 1/2`).
+- Completed-Measures-Only streaming helper (`extractCompletedPrefix`) and lightweight audio-decoupled chat UI mounter (`mountNotulaBlock`) in `notula/integrations`, with React StrictMode-safe single-subtree lifecycle, cached `ScoreIR` resize reflow, monotonic `min-height` ratchet during streaming, responsive rastral scaling (`8.0` / `9.2` / `10.0 px/sp`, `overflow-x: auto`), dark/light adaptive palette, collapsible tall scores, floating `▶/■` + `</>` pill (with `>8px` drag guard and optional `onPlay` hook), and zero static `notula/audio` dependency.
+- Orthogonal `languages` (default `['notula']`) and `preprocess` (`{ source, notice?, reject? }`) hooks unified across `notulaMarkdownItPlugin`, `createRehypeNotulaPlugin`, and `renderNotulaInElement`, with lossless native code-block fallback and XSS-safe 11px muted grey footnotes.
+
+### Changed
+
+- Updated `docs/INTEGRATIONS.md` with LLM chat UI recipes (opt-in `notula/lilypond`, React/Svelte streaming `mountNotulaBlock`, and page-level singleton `AudioContext` lazy playback).
+
+### Fixed
+
+- Bounded `data-hl` highlight tag length to 64 code units in `src/dsl/parser.ts`, converted `\tempo` lexer diagnostic scanning to an $O(n)$ monotonic cursor, and added reciprocal `dist-lib` subpath sourcemap isolation gates.
+
 ## [0.8.2] - 2026-11-29
 
 ### Added
