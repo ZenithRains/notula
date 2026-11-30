@@ -9,13 +9,12 @@
     <a href="https://github.com/ZenithRains/notula/actions/workflows/ci.yml"><img src="https://github.com/ZenithRains/notula/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-78716c?style=flat-square" alt="License: MIT"></a>
     <img src="https://img.shields.io/badge/runtime_deps-0-78716c?style=flat-square" alt="0 runtime deps">
-    <img src="https://img.shields.io/badge/index-107%20kB%20gz-78716c?style=flat-square" alt="Index: about 107 kB gzip">
   </p>
 </div>
 
-Notula renders short music examples to SVG for the web and Markdown.
+Give AI chat, Markdown, and the web real sheet music — zero fonts, MIT, renders completed bars as tokens stream.
 
-[Local Playground](#local-playground) · [Syntax](docs/SYNTAX.md) · [Integrations](docs/INTEGRATIONS.md) · [llms.txt](llms.txt) · [中文](README.zh-CN.md)
+[Playground](https://zenithrains.github.io/notula/) · [Syntax](docs/SYNTAX.md) · [Integrations](docs/INTEGRATIONS.md) · [llms.txt](llms.txt) · [中文](README.zh-CN.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
@@ -23,6 +22,65 @@ Notula renders short music examples to SVG for the web and Markdown.
 </picture>
 
 *Beethoven, Piano Sonata No. 8 in C minor, Op. 13 (Pathétique), I. Grave, mm. 1 to 4.* [Breitkopf & Härtel, Leipzig, 1862, p. 121](https://imslp.org/wiki/Special:ReverseLookup/243128)
+
+## Quick Start
+
+### Install and import LilyPond
+
+```sh
+npm install notula
+```
+
+Import short LilyPond snippets found in the wild with `notula/lilypond` (4.4 KiB gzipped), then render to standalone SVG.
+
+```js
+import { renderToString } from 'notula';
+import { fromLilypond } from 'notula/lilypond';
+
+const lilypond = String.raw`\relative c' { \time 2/4 c8( d e f) | g2 \bar "|." }`;
+const score = fromLilypond(lilypond);
+if (!score.ok) throw new Error(score.reason);
+
+console.log(renderToString(score.source));
+```
+
+### Stream scores in AI chat
+
+Load the adapter when the first `notula` fence appears to keep about 95 KiB of gzipped JavaScript out of the initial chat bundle. Give each fence its own `host` element.
+
+```js
+const { mountNotulaBlock } = await import("notula/integrations");
+const block = mountNotulaBlock(host, '', { streaming: true });
+
+// Pass the accumulated fence body as tokens arrive.
+block.update(String.raw`\time 2/4 c'4 d' | e'`, { streaming: true });
+// Render the full score when the fence closes.
+block.update(String.raw`\time 2/4 c'4 d' | e'2 |.`, { streaming: false });
+```
+
+Call `block.destroy()` when the host unmounts. [Chat integration guide](docs/INTEGRATIONS.md#streaming-scores-in-chat)
+
+### Embed in one HTML file
+
+Save this as an HTML file and open it in a browser. The CDN module registers the Web Component without a build step.
+
+```html
+<!doctype html>
+<meta charset="utf-8">
+<title>Notula score</title>
+<script type="module" src="https://cdn.jsdelivr.net/npm/notula/dist-lib/element.js"></script>
+<notula-score lang="lilypond">\relative c' { c4 d e f \bar "|." }</notula-score>
+```
+
+### Write music theory in Markdown
+
+Use Micro-Inline for a symbol, Compact-Inline for a short staff, and `\hl` for harmonic highlights. [Markdown setup](docs/INTEGRATIONS.md#vitepress-and-markdown-it)
+
+```markdown
+Micro-Inline `notula:\rn "V^7"` names the dominant seventh.
+Compact-Inline `notula-compact:\time 2/4 g'4 b' | c''2 |.` shows the resolution.
+Harmonic highlight `notula-compact:\time 2/4 \hl primary { <g' b' d'' f''>2_"V^7" } | <c' e' g'>2_"I" |.` colors the dominant chord.
+```
 
 <details>
 <summary>Notula DSL source</summary>
@@ -58,45 +116,6 @@ Notula renders short music examples to SVG for the web and Markdown.
 ```
 
 </details>
-
-## Quick start
-
-Once Notula is published to npm, install it in your project.
-
-```sh
-npm install notula
-```
-
-For a checkout, see the [local tarball installation steps](docs/INTEGRATIONS.md).
-
-```ts
-import { renderToString } from 'notula';
-import { playScore } from 'notula/audio';
-
-const source = String.raw`\clef treble \time 3/4 c'4 e' g' | c''2. |.`;
-const svg = renderToString(source);
-
-// Call from a click or other user gesture in the browser.
-playScore(source, { bpm: 96 });
-```
-
-Importing `notula` and rendering SVG are 100% offline with zero network requests. The zero-dependency `notula/audio` entry defaults to an on-demand sampled grand piano (`sound: 'grand'`), fetching only the public-domain Steinway samples needed for the current score from `smpldsnds.github.io` on `play()`. If loading fails, is blocked by CSP, or exceeds 2.5 seconds, playback falls back silently to the built-in offline **Felt Piano** synth (with a 60-second circuit breaker). Pass `{ sound: 'felt' }` for 100% offline playback, `{ sampleBaseUrl }` for a self-hosted mirror, `{ sampleFetcher }` for custom transports, or `{ backend }` for a custom `AudioVoiceBackend`. [Integration guide](docs/INTEGRATIONS.md#optional-sampled-piano)
-
-### Local Playground
-
-Run these commands from a checkout and open the URL printed in the terminal.
-
-```sh
-npm ci && npm run dev
-```
-
-The Playground defaults to **Grand Piano (smplr)**. Rendering and editing scores make zero sample requests. Pressing **Play** fetches public-domain Steinway samples from `smpldsnds.github.io` when needed. If loading fails or reaches the 2.5-second timeout, playback switches automatically to the built-in synth and shows **Offline fallback**. Select **Built-in Piano (Offline)** in the sound menu for immediate local playback.
-
-With Node.js 22.18 or later, run `npm run docs:assets` after `npm run build:lib` to regenerate the logo and previews.
-
-## Obsidian playback
-
-The Obsidian plugin defaults to **Grand piano (smplr)**. It fetches samples only on **Play** and falls back to the offline synth if loading fails or reaches the 2.5-second timeout. Choose **Built-in synth (offline)** under **Sound source**, select **Synth** in a block toolbar, or add `% notula: sound=builtin` to a block for local playback. The toolbar’s **Export image** menu offers **Copy PNG**, **Save PNG (2×)**, and **Save SVG**. [Plugin guide and network disclosure](examples/obsidian-plugin/README.md)
 
 ## Dense chords
 
@@ -201,6 +220,20 @@ The Obsidian plugin defaults to **Grand piano (smplr)**. It fetches samples only
 ```
 
 </details>
+
+## Playground and playback
+
+The Playground preloads the Steinway Audio Sprite as a single MP3 (about 485 KiB). Once loaded, it plays offline with zero per-note sample fetches. If loading or decoding fails, playback switches to the built-in Felt Piano synth.
+
+To run the Playground locally, use `npm ci && npm run dev` from a checkout and open the URL printed in the terminal. With Node.js 22.18 or later, run `npm run docs:assets` after `npm run build:lib` to regenerate the logo and previews.
+
+### Obsidian playback
+
+The **Notula Music Scores** community plugin embeds the same Steinway Audio Sprite in its bundle. **Grand piano (offline)** decodes it on the first **Play**, with zero network requests for playback. If decoding fails, the plugin switches to **Felt piano (synth)**. Select that sound in **Sound source** or add `% notula: sound=builtin` to a block to use it directly. The toolbar’s **Export image** menu offers **Copy PNG**, **Save PNG (2×)**, and **Save SVG**. [Community plugin guide](https://github.com/ZenithRains/obsidian-notula-scores#readme)
+
+### Audio API
+
+The zero-dependency `notula/audio` entry fetches public-domain Steinway samples on demand when you call `play()` with the default `sound: 'grand'`. It falls back to the offline Felt Piano synth if sampling fails or times out. Use `{ sound: 'felt' }` for fully offline playback. [Audio integration guide](docs/INTEGRATIONS.md#optional-sampled-piano)
 
 ## How It Works & Engraving Standards
 

@@ -119,6 +119,25 @@
       </section>
 
       <div class="lower-band">
+        <section class="lower-block chat-demo-block" aria-labelledby="chatDemoHeading">
+          <div class="chat-demo-header">
+            <h2 id="chatDemoHeading" data-i18n="chatDemoHeading">AI chat streaming preview</h2>
+            <button id="chatDemoReplay" type="button">▶ Replay stream</button>
+          </div>
+          <p class="chat-demo-prompt" data-i18n="chatDemoPrompt">Write a 4-bar C minor melody with expressive dynamics</p>
+          <div class="chat-demo-reply" role="group" aria-label="Assistant reply" data-i18n-label="chatDemoReply">
+            <div class="chat-demo-source">
+              <p class="chat-demo-caption">LilyPond</p>
+              <pre><code id="chatDemoCode" translate="no"></code></pre>
+            </div>
+            <div class="chat-demo-engraving">
+              <p class="chat-demo-caption" data-i18n="chatDemoScore">Sheet music</p>
+              <div id="chatDemoScore"></div>
+              <p id="chatDemoAudioStatus" class="chat-demo-audio-status" role="status"></p>
+            </div>
+          </div>
+        </section>
+
         <section class="lower-block inline-block" aria-labelledby="inlineHeading">
           <h2 id="inlineHeading" data-i18n="inlineHeading">Sheet music right in your notes, just like math!</h2>
           <p class="inline-demo">

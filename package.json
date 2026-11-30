@@ -1,6 +1,6 @@
 {
   "name": "notula",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "A TypeScript music notation engine for short scores, standalone SVG, and Web Audio playback.",
   "license": "MIT",
   "repository": {
@@ -24,7 +24,7 @@
     "katex"
   ],
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": ["./dist-lib/element.js"],
   "main": "./dist-lib/index.js",
   "types": "./dist-lib/index.d.ts",
   "exports": {
@@ -39,6 +39,10 @@
     "./integrations": {
       "types": "./dist-lib/integrations/index.d.ts",
       "import": "./dist-lib/integrations.js"
+    },
+    "./element": {
+      "types": "./dist-lib/integrations/element.d.ts",
+      "import": "./dist-lib/element.js"
     },
     "./lilypond": {
       "types": "./dist-lib/lilypond/index.d.ts",
@@ -66,7 +70,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:lib": "node -e \"require('node:fs').rmSync('dist-lib', { recursive: true, force: true })\" && tsc -p tsconfig.lib.json && vite build --config vite.lib.config.ts",
+    "build:lib": "node -e \"require('node:fs').rmSync('dist-lib', { recursive: true, force: true })\" && tsc -p tsconfig.lib.json && vite build --config vite.lib.config.ts && vite build --config vite.lib.config.ts --mode element",
     "build:obsidian": "node scripts/build-obsidian.mjs",
     "prepack": "npm run build:lib",
     "typecheck": "tsc --noEmit",

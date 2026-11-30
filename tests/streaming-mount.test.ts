@@ -259,6 +259,29 @@ describe('mountNotulaBlock', () => {
     expect(compile).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the visible SVG while a second staff is incomplete', () => {
+    vi.useFakeTimers();
+    const container = fixture();
+    const firstStaff = String.raw`\staff { c4 d e f | }`;
+    const pending = String.raw`${firstStaff} \staff {`;
+    expect(extractCompletedPrefix(pending).holdWholeBlock).toBe(true);
+    const handle = mount(container, firstStaff, { streaming: true });
+    const score = container.querySelector<HTMLElement>('.notula-chat-score')!;
+    const previous = score.querySelector('svg');
+    expect(Number(previous?.getAttribute('height'))).toBeGreaterThan(0);
+
+    handle.update(pending);
+    vi.advanceTimersByTime(150);
+
+    expect(score.querySelector('svg')).toBe(previous);
+    expect(score.hidden).toBe(false);
+    expect(container.querySelector<HTMLElement>('[role=status]')?.hidden).toBe(true);
+
+    handle.update(`${pending} g4 a b c | }`);
+    vi.advanceTimersByTime(150);
+    expect(score.querySelectorAll('.notula-notehead')).toHaveLength(8);
+  });
+
   it('keeps the previous SVG when a streaming prefix fails to compile and recovers on the next valid prefix', () => {
     vi.useFakeTimers();
     const container = fixture();

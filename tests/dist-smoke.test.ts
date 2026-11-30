@@ -39,6 +39,7 @@ const DIST_OBSIDIAN_DIR = path.resolve(ROOT_DIR, 'dist-obsidian');
 const ENTRY_INDEX = path.resolve(DIST_LIB_DIR, 'index.js');
 const ENTRY_AUDIO = path.resolve(DIST_LIB_DIR, 'audio.js');
 const ENTRY_INTEGRATIONS = path.resolve(DIST_LIB_DIR, 'integrations.js');
+const ENTRY_ELEMENT = path.resolve(DIST_LIB_DIR, 'element.js');
 const ENTRY_LILYPOND = path.resolve(DIST_LIB_DIR, 'lilypond.js');
 const ENTRY_OBSIDIAN = path.resolve(DIST_LIB_DIR, 'obsidian.js');
 
@@ -175,13 +176,48 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(indexSize.raw).toBeLessThanOrEqual(350 * 1024);
     expect(indexSize.gz).toBeLessThanOrEqual(110 * 1024);
 
-    const allJsFiles = fs
+    const coreFiles = fs
       .readdirSync(DIST_LIB_DIR)
-      .filter((f) => f.endsWith('.js') && f !== 'lilypond.js')
+      .filter((f) => f.endsWith('.js') && f !== 'lilypond.js' && f !== 'element.js')
       .map((f) => path.resolve(DIST_LIB_DIR, f));
-    const totalSize = measureClosure(allJsFiles);
-    expect(totalSize.raw).toBeLessThanOrEqual(360 * 1024);
-    expect(totalSize.gz).toBeLessThanOrEqual(120 * 1024);
+    const coreTotal = measureClosure(coreFiles);
+    expect(coreTotal.raw).toBeLessThanOrEqual(360 * 1024);
+    expect(coreTotal.gz).toBeLessThanOrEqual(120 * 1024);
+  });
+
+  it('ships a self-contained Web Component that auto-registers and renders both languages', async () => {
+    const js = fs.readFileSync(ENTRY_ELEMENT, 'utf8');
+    expect(parseStaticSpecifiers(js)).toEqual([]);
+    expect(js).not.toMatch(/\bimport\s*\(|Object\.hasOwn|innerHTML/);
+    expect(readSourceMapSources(ENTRY_ELEMENT).every(source => !/src\/audio\//.test(source))).toBe(true);
+    expect(zlib.gzipSync(fs.readFileSync(ENTRY_ELEMENT)).byteLength).toBeLessThanOrEqual(105 * 1024);
+    expect(fs.existsSync(path.resolve(DIST_LIB_DIR, 'integrations/element.d.ts'))).toBe(true);
+
+    const entryUrl = url.pathToFileURL(ENTRY_ELEMENT).href;
+    const ssr = await import(entryUrl) as typeof import('notula/element');
+    expect(ssr.defineNotulaScoreElement()).toBe(ssr.NotulaScoreElement);
+
+    const window = new Window();
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('customElements', window.customElements);
+    try {
+      const browser = await import(`${entryUrl}?browser`) as typeof import('notula/element');
+      expect(window.customElements.get('notula-score')).toBe(browser.NotulaScoreElement);
+      for (const [lang, source] of [
+        ['notula', "c'4 e' g' c'' |."],
+        ['lilypond', String.raw`\relative c' { c4 d e f \bar "|." }`],
+      ] as const) {
+        const element = window.document.createElement('notula-score');
+        if (lang === 'lilypond') element.setAttribute('lang', lang);
+        element.textContent = source;
+        window.document.body.append(element);
+        expect(element.querySelector('svg')?.namespaceURI).toBe(SVG_NS);
+        expect(element.querySelectorAll('.notula-notehead')).toHaveLength(4);
+      }
+    } finally {
+      await window.happyDOM.close();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('ships a standalone LilyPond subpath within its own gzip ceiling', () => {
@@ -231,6 +267,10 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     expect(pkg.exports?.['./lilypond']).toEqual({
       types: './dist-lib/lilypond/index.d.ts',
       import: './dist-lib/lilypond.js',
+    });
+    expect(pkg.exports?.['./element']).toEqual({
+      types: './dist-lib/integrations/element.d.ts',
+      import: './dist-lib/element.js',
     });
     for (const name of fs.readdirSync(DIST_LIB_DIR).filter(name => name.endsWith('.js'))) {
       const file = path.resolve(DIST_LIB_DIR, name);

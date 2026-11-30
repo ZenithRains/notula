@@ -88,7 +88,7 @@ function fieldPattern(fields: string[]): RegExp | undefined {
   return fields.length ? new RegExp(`^(?:${fields.join('|')})$`) : undefined;
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   publicDir: false,
   plugins: [
     {
@@ -141,7 +141,7 @@ export default defineConfig({
     emptyOutDir: false,
     target: 'esnext',
     rollupOptions: {
-      output: {
+      output: mode === 'element' ? { inlineDynamicImports: true } : {
         chunkFileNames: 'c-[hash].js',
         onlyExplicitManualChunks: true,
         manualChunks(id) {
@@ -151,7 +151,7 @@ export default defineConfig({
       },
     },
     lib: {
-      entry: {
+      entry: mode === 'element' ? { element: resolve(__dirname, 'src/integrations/element.ts') } : {
         index: resolve(__dirname, 'src/index.ts'),
         audio: resolve(__dirname, 'src/audio/index.ts'),
         integrations: resolve(__dirname, 'src/integrations/index.ts'),
@@ -165,4 +165,4 @@ export default defineConfig({
     sourcemap: 'hidden',
     minify: false,
   },
-});
+}));

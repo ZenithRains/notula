@@ -14,6 +14,8 @@ import {
   type PlaybackTimeline,
   type RenderOptions,
 } from '../src/index.js';
+import { extractCompletedPrefix, mountNotulaBlock, type MountNotulaPlayContext } from '../src/integrations/index.js';
+import { fromLilypond } from '../src/lilypond/index.js';
 import { clearElementSafe, mountSvgNode } from '../src/svg/dom.js';
 import { createPanoramaScroll } from '../src/integrations/panorama-scroll.js';
 import { fantaisieImpromptu, laCampanella, rachmaninoffPrelude } from './classical-presets.js';
@@ -49,6 +51,15 @@ const en = {
   layoutPanorama: 'Panorama',
   resumeFollow: 'Follow',
   savePng: 'Save PNG',
+  chatDemoHeading: 'AI chat streaming preview',
+  chatDemoPrompt: 'Write a 4-bar C minor melody with expressive dynamics',
+  chatDemoReply: 'Assistant reply',
+  chatDemoScore: 'Sheet music',
+  chatReplay: '▶ Replay stream',
+  chatStopStream: '■ Stop stream',
+  chatWaiting: 'Waiting for the first bar…',
+  chatPlay: 'Play score',
+  chatStop: 'Stop score',
   inlineHeading: 'Sheet music right in your notes, just like math!',
   inlineStart: 'For example: in G major,',
   inlineBetween: 'resolves to tonic, with',
@@ -95,6 +106,15 @@ const zh: Record<CopyKey, string> = {
   layoutPanorama: '全景',
   resumeFollow: '恢复跟随',
   savePng: '存图 PNG',
+  chatDemoHeading: 'AI 对话流式出谱演示',
+  chatDemoPrompt: '写一段 4 小节 C 小调抒情旋律',
+  chatDemoReply: '助手回复',
+  chatDemoScore: '五线谱',
+  chatReplay: '▶ 重播流式出谱',
+  chatStopStream: '■ 停止演示',
+  chatWaiting: '等待第一个小节…',
+  chatPlay: '试听乐谱',
+  chatStop: '停止试听',
   inlineHeading: '笔记正文混排，像写公式一样！',
   inlineStart: '随便一小段为例：G 大调导音',
   inlineBetween: '解决到主音，重属七',
@@ -126,6 +146,10 @@ const soundStatus = document.querySelector<HTMLElement>('#soundStatus')!;
 const layoutSelect = document.querySelector<HTMLSelectElement>('#layoutSelect')!;
 const resumeFollowBtn = document.querySelector<HTMLButtonElement>('#resumeFollowBtn')!;
 const exportPngBtn = document.querySelector<HTMLButtonElement>('#exportPngBtn')!;
+const chatReplayBtn = document.querySelector<HTMLButtonElement>('#chatDemoReplay')!;
+const chatCode = document.querySelector<HTMLElement>('#chatDemoCode')!;
+const chatScore = document.querySelector<HTMLElement>('#chatDemoScore')!;
+const chatAudioStatus = document.querySelector<HTMLElement>('#chatDemoAudioStatus')!;
 const aiPrompt = document.querySelector<HTMLInputElement>('#aiPrompt')!;
 const toast = document.querySelector<HTMLElement>('#toast')!;
 
@@ -142,6 +166,19 @@ const reducedMotion = typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-reduced-motion: reduce)')
   : { matches: false };
 
+const chatLilypond = String.raw`\version "2.24.0"
+\relative c'' {
+  \key c \minor \time 3/4
+  c4\p( ees8 d c4) |
+  bes4\<( c8 d ees4) |
+  f4\mf( ees8 d g4) |
+  c,2.\p \bar "|."
+}`;
+const chatTokens = chatLilypond.match(/\s*\S+/g)!;
+const chatScoreSource = fromLilypond(chatLilypond).source;
+const chatTypingMs = 12_000;
+const chatHoldMs = 3_000;
+
 let isChinese = navigator.language.toLowerCase().startsWith('zh');
 let copy = isChinese ? zh : en;
 let toastTimer: number | undefined;
@@ -153,6 +190,9 @@ let player = new NotulaPlayer();
 let audioContext: AudioContext | undefined;
 let spriteLoad: AbortController | undefined;
 let offlineFallback = false;
+let chatPlayback: MountNotulaPlayContext | undefined;
+let chatStreamInterval: number | undefined;
+let chatStreamFinish: number | undefined;
 
 const panoramaScroll = createPanoramaScroll(previewStage);
 let followActive = true;
@@ -255,9 +295,17 @@ function finishPan(): void {
 }
 
 function updatePlaybackLabels(): void {
-  const active = !!spriteLoad || playBtn.classList.contains('playing');
-  playBtn.textContent = active ? copy.stop : copy.play;
-  soundStatus.textContent = spriteLoad ? copy.loading : offlineFallback ? copy.fallback : '';
+  playBtn.textContent = playBtn.classList.contains('playing') ? copy.stop : copy.play;
+  const status = spriteLoad ? copy.loading : offlineFallback ? copy.fallback : '';
+  soundStatus.textContent = chatPlayback ? '' : status;
+  chatAudioStatus.textContent = chatPlayback ? status : '';
+  chatScore.querySelector('.notula-chat-pill button:not([aria-pressed])')
+    ?.setAttribute('aria-label', chatPlayback ? copy.chatStop : copy.chatPlay);
+}
+
+function updateChatReplayLabel(): void {
+  chatReplayBtn.textContent = chatStreamInterval !== undefined || chatStreamFinish !== undefined
+    ? copy.chatStopStream : copy.chatReplay;
 }
 
 function applyLanguage(): void {
@@ -272,6 +320,8 @@ function applyLanguage(): void {
     el.setAttribute('aria-label', copy[el.dataset.i18nLabel as CopyKey]);
   });
   aiPrompt.value = copy.aiPrompt;
+  chatScore.querySelector('.notula-chat-placeholder')!.textContent = copy.chatWaiting;
+  updateChatReplayLabel();
   updatePlaybackLabels();
 }
 
@@ -299,6 +349,9 @@ function resetPlaybackUi(): void {
   resumeFollowBtn.hidden = true;
   offlineFallback = false;
   playBtn.classList.remove('playing');
+  const chat = chatPlayback;
+  chatPlayback = undefined;
+  chat?.setPlaying(false);
   updatePlaybackLabels();
 }
 
@@ -311,7 +364,7 @@ function stopPlayback(): void {
 }
 
 function updateScore(): void {
-  stopPlayback();
+  if (!chatPlayback) stopPlayback();
   highlight?.dispose();
   const panorama = isPanorama();
   const wasPanorama = previewStage.classList.contains('is-panorama');
@@ -376,20 +429,19 @@ function ensureAudioContext(): AudioContext | undefined {
 }
 
 function playWithBackend(backend?: AudioVoiceBackend, fallback = false): void {
-  stopPlayback();
   offlineFallback = fallback;
-  playBtn.classList.add('playing');
+  if (!chatPlayback) playBtn.classList.add('playing');
   updatePlaybackLabels();
   try {
-    const timeline = player.play(lastCompilation.ir, {
+    const timeline = player.play(chatPlayback?.source ?? lastCompilation.ir, {
       backend,
       sound: backend ? undefined : 'felt',
-      playbackRate: Number(speedSelect.value) || 1,
-      onActiveEvents,
+      playbackRate: chatPlayback ? 1 : Number(speedSelect.value) || 1,
+      onActiveEvents: chatPlayback ? undefined : onActiveEvents,
       onEnd: resetPlaybackUi,
     });
     if (player.isPlaying()) {
-      playbackTimeline = timeline;
+      if (!chatPlayback) playbackTimeline = timeline;
     } else {
       stopPlayback();
     }
@@ -398,7 +450,9 @@ function playWithBackend(backend?: AudioVoiceBackend, fallback = false): void {
   }
 }
 
-async function playFromStart(): Promise<void> {
+async function playFromStart(chat?: MountNotulaPlayContext): Promise<void> {
+  stopPlayback();
+  chatPlayback = chat;
   try {
     const ctx = ensureAudioContext();
     if (!ctx) {
@@ -414,10 +468,9 @@ async function playFromStart(): Promise<void> {
       return;
     }
 
-    stopPlayback();
     const load = new AbortController();
     spriteLoad = load;
-    playBtn.classList.add('playing');
+    if (!chatPlayback) playBtn.classList.add('playing');
     updatePlaybackLabels();
 
     let backend: AudioVoiceBackend;
@@ -438,6 +491,62 @@ async function playFromStart(): Promise<void> {
   } catch {
     stopPlayback();
   }
+}
+
+function playChatScore(chat: MountNotulaPlayContext): (() => void) | undefined {
+  if (chat.isPlaying) {
+    updatePlaybackLabels();
+    return;
+  }
+  void playFromStart(chat);
+  return () => {
+    if (chatPlayback === chat) stopPlayback();
+  };
+}
+
+function finishChatStream(): void {
+  window.clearInterval(chatStreamInterval);
+  window.clearTimeout(chatStreamFinish);
+  chatStreamInterval = chatStreamFinish = undefined;
+  chatCode.classList.remove('is-streaming');
+  chatCode.textContent = chatLilypond;
+  chatBlock.update(chatScoreSource, { streaming: false, onPlay: playChatScore });
+  updateChatReplayLabel();
+  updatePlaybackLabels();
+}
+
+function replayChatStream(): void {
+  if (chatStreamInterval !== undefined || chatStreamFinish !== undefined) {
+    finishChatStream();
+    return;
+  }
+
+  if (!playBtn.classList.contains('playing')) stopPlayback();
+  chatCode.textContent = '';
+  chatCode.classList.add('is-streaming');
+  chatBlock.update('', { streaming: true, onPlay: undefined });
+
+  let index = 0;
+  let raw = '';
+  let previousPrefix = '';
+  chatStreamInterval = window.setInterval(() => {
+    raw += chatTokens[index++]!;
+    chatCode.textContent = raw;
+    // Close the raw LilyPond prefix at the last bar so the importer gets a complete expression.
+    const { renderable } = extractCompletedPrefix(raw);
+    if (renderable && renderable !== previousPrefix) {
+      previousPrefix = renderable;
+      const imported = fromLilypond(renderable);
+      if (imported.ok) chatBlock.update(imported.source);
+    }
+    if (index === chatTokens.length) {
+      window.clearInterval(chatStreamInterval);
+      chatStreamInterval = undefined;
+      chatCode.classList.remove('is-streaming');
+      chatStreamFinish = window.setTimeout(finishChatStream, chatHoldMs);
+    }
+  }, chatTypingMs / chatTokens.length);
+  updateChatReplayLabel();
 }
 
 function unfence(text: string): string | undefined {
@@ -584,17 +693,20 @@ document.querySelector('#pasteRenderBtn')!.addEventListener('click', async () =>
 });
 
 playBtn.addEventListener('click', () => {
-  if (spriteLoad || player.isPlaying()) stopPlayback();
+  if (!chatPlayback && (spriteLoad || player.isPlaying())) stopPlayback();
   else void playFromStart();
 });
 speedSelect.addEventListener('change', () => {
-  if (!player.isPlaying()) return;
+  if (chatPlayback || !player.isPlaying()) return;
   const cached = audioContext ? getCachedPianoSpriteBackend(audioContext) : undefined;
-  playWithBackend(cached, offlineFallback);
+  const fallback = offlineFallback;
+  stopPlayback();
+  playWithBackend(cached, fallback);
 });
 window.addEventListener('pagehide', () => {
   const ctx = audioContext;
   stopPlayback();
+  if (chatStreamInterval !== undefined || chatStreamFinish !== undefined) finishChatStream();
   audioContext = undefined;
   try {
     player.dispose();
@@ -616,6 +728,15 @@ exportPngBtn.addEventListener('click', async () => {
 document.querySelector('#copyPromptBtn')!.addEventListener('click', () => {
   void copyText(aiPrompt.value);
 });
+
+chatCode.textContent = chatLilypond;
+const chatBlock = mountNotulaBlock(chatScore, chatScoreSource, {
+  theme: 'light',
+  pxPerSp: 7,
+  coalesceMs: 0,
+  onPlay: playChatScore,
+});
+chatReplayBtn.addEventListener('click', replayChatStream);
 
 render('F#', document.querySelector('#inlineChord')!, { mode: 'micro', color: 'currentColor' });
 render(String.raw`\rn "V^6_5/V"`, document.querySelector('#inlineRoman')!, { mode: 'micro', color: 'currentColor' });

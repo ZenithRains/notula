@@ -9,13 +9,12 @@
     <a href="https://github.com/ZenithRains/notula/actions/workflows/ci.yml"><img src="https://github.com/ZenithRains/notula/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-78716c?style=flat-square" alt="License: MIT"></a>
     <img src="https://img.shields.io/badge/runtime_deps-0-78716c?style=flat-square" alt="0 runtime deps">
-    <img src="https://img.shields.io/badge/index-107%20kB%20gz-78716c?style=flat-square" alt="Index: about 107 kB gzip">
   </p>
 </div>
 
-Notula 将短小的乐谱片段渲染为 SVG，可嵌入网页和 Markdown。
+让 AI 对话、Markdown 与网页直出雕版级五线谱——零外部字体、MIT 开源、流式按完整小节出谱。
 
-[本地 Playground](#local-playground) · [语法](docs/SYNTAX.md) · [集成](docs/INTEGRATIONS.md) · [llms.txt](llms.txt) · [English](README.md)
+[在线 Playground](https://zenithrains.github.io/notula/) · [语法](docs/SYNTAX.md) · [集成](docs/INTEGRATIONS.md) · [llms.txt](llms.txt) · [English](README.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
@@ -23,6 +22,65 @@ Notula 将短小的乐谱片段渲染为 SVG，可嵌入网页和 Markdown。
 </picture>
 
 *贝多芬《C 小调第八钢琴奏鸣曲〈悲怆〉》，Op. 13，第一乐章 Grave，第 1 至 4 小节。* [布赖特科普夫与黑特尔，莱比锡，1862 年，第 121 页](https://imslp.org/wiki/Special:ReverseLookup/243128)
+
+## 快速开始
+
+### 安装并导入 LilyPond
+
+```sh
+npm install notula
+```
+
+用 `notula/lilypond`（gzip 压缩后 4.4 KiB）导入网上找到的 LilyPond 短谱，再渲染为独立 SVG。
+
+```js
+import { renderToString } from 'notula';
+import { fromLilypond } from 'notula/lilypond';
+
+const lilypond = String.raw`\relative c' { \time 2/4 c8( d e f) | g2 \bar "|." }`;
+const score = fromLilypond(lilypond);
+if (!score.ok) throw new Error(score.reason);
+
+console.log(renderToString(score.source));
+```
+
+### 在 AI 对话中流式出谱
+
+等第一个 `notula` 代码块出现时再加载适配器，首屏即可少加载约 95 KiB 的 gzip 压缩代码。为每个谱块提供独立的 `host` 容器。
+
+```js
+const { mountNotulaBlock } = await import("notula/integrations");
+const block = mountNotulaBlock(host, '', { streaming: true });
+
+// 随着 token 到达，传入目前收到的全部谱块正文。
+block.update(String.raw`\time 2/4 c'4 d' | e'`, { streaming: true });
+// 代码块闭合后渲染完整乐谱。
+block.update(String.raw`\time 2/4 c'4 d' | e'2 |.`, { streaming: false });
+```
+
+卸载容器时调用 `block.destroy()`。[对话集成指南](docs/INTEGRATIONS.md#streaming-scores-in-chat)
+
+### 嵌入单文件 HTML
+
+保存为 HTML 文件后直接用浏览器打开。CDN 模块会注册 Web Component，无需构建。
+
+```html
+<!doctype html>
+<meta charset="utf-8">
+<title>Notula 乐谱</title>
+<script type="module" src="https://cdn.jsdelivr.net/npm/notula/dist-lib/element.js"></script>
+<notula-score lang="lilypond">\relative c' { c4 d e f \bar "|." }</notula-score>
+```
+
+### 在 Markdown 中写乐理
+
+用 Micro-Inline 插入单个符号，用 Compact-Inline 插入短谱，用 `\hl` 高亮和声。[Markdown 集成指南](docs/INTEGRATIONS.md#vitepress-and-markdown-it)
+
+```markdown
+Micro-Inline `notula:\rn "V^7"` 标记属七和弦。
+Compact-Inline `notula-compact:\time 2/4 g'4 b' | c''2 |.` 展示解决到主音的过程。
+和声高亮 `notula-compact:\time 2/4 \hl primary { <g' b' d'' f''>2_"V^7" } | <c' e' g'>2_"I" |.` 为属七和弦着色。
+```
 
 <details>
 <summary>Notula DSL source</summary>
@@ -58,46 +116,6 @@ Notula 将短小的乐谱片段渲染为 SVG，可嵌入网页和 Markdown。
 ```
 
 </details>
-
-## 快速开始
-
-Notula 发布到 npm 后，在项目中运行以下命令。
-
-```sh
-npm install notula
-```
-
-也可从仓库[打包并在本地安装](docs/INTEGRATIONS.md)。
-
-```ts
-import { renderToString } from 'notula';
-import { playScore } from 'notula/audio';
-
-const source = String.raw`\clef treble \time 3/4 c'4 e' g' | c''2. |.`;
-const svg = renderToString(source);
-
-// 在浏览器中由点击等用户操作触发播放。
-playScore(source, { bpm: 96 });
-```
-
-导入 `notula` 与渲染 SVG 保持 100% 纯离线零请求。零运行时依赖的 `notula/audio` 入口在 `play()` 时默认启用按需采样施坦威大钢琴（`sound: 'grand'`），仅按当前谱例实际音高与力度从 `smpldsnds.github.io` 拉取公版采样；若断网、被 CSP 拦截或超过 2.5 秒超时，自动静默回退至内置离线 **Felt Piano（弱音毡钢琴）** 合成器（带 60 秒失败熔断冷却）。传入 `{ sound: 'felt' }` 可强制纯离线播放，传入 `{ sampleBaseUrl }` 可切自托管或镜像 CDN，传入 `{ sampleFetcher }` / `{ backend }` 可定制传输层或音源后端。[集成指南](docs/INTEGRATIONS.md#optional-sampled-piano)
-
-<a name="local-playground"></a>
-### 本地 Playground
-
-在仓库目录中运行以下命令，然后打开终端显示的地址。
-
-```sh
-npm ci && npm run dev
-```
-
-Playground 默认使用 **Grand Piano (smplr)**。渲染和编辑乐谱时不会请求音频采样。点击 **Play** 后，才会按需从 `smpldsnds.github.io` 下载属于公有领域的施坦威钢琴采样。加载失败或达到 2.5 秒超时后，播放器自动使用内置音源并显示 **Offline fallback**。可在音源菜单中一键切换至 **Built-in Piano (Offline)**。
-
-使用 Node.js 22.18 或更新版本时，可在 `npm run build:lib` 后运行 `npm run docs:assets`，重新生成预览和页首图标。
-
-## Obsidian 播放
-
-Obsidian 插件默认使用 **Grand piano (smplr)**，仅在点击 **Play** 时按需下载采样。加载失败或达到 2.5 秒超时后自动切换到离线音源。可在 **Sound source** 中选择 **Built-in synth (offline)**，在单个谱例的工具栏选择 **Synth**，或在代码块首行添加 `% notula: sound=builtin`。工具栏的 **Export image** 菜单提供 **Copy PNG**、**Save PNG (2×)** 和 **Save SVG**。[插件指南与联网说明](examples/obsidian-plugin/README.md)
 
 ## 密集和弦
 
@@ -202,6 +220,20 @@ Obsidian 插件默认使用 **Grand piano (smplr)**，仅在点击 **Play** 时�
 ```
 
 </details>
+
+## Playground 与试听
+
+Playground 预加载一个约 485 KiB 的施坦威 Audio Sprite MP3。加载完成后即可离线试听，播放时无需逐音请求采样。若加载或解码失败，会自动切换到内置的 Felt Piano 弱音毡钢琴合成器。
+
+如需在本地运行 Playground，请在仓库目录执行 `npm ci && npm run dev`，再打开终端显示的地址。使用 Node.js 22.18 或更新版本时，可先运行 `npm run build:lib`，再运行 `npm run docs:assets` 重新生成标志和预览图。
+
+### Obsidian 播放
+
+社区插件 **Notula Music Scores** 内嵌同一个施坦威 Audio Sprite。默认音源 **Grand piano (offline)** 在首次点击 **Play** 时解码，播放全程无需联网。若解码失败，插件会切换到 **Felt piano (synth)**。也可在 **Sound source** 中直接选择该音源，或在谱块首行添加 `% notula: sound=builtin`。工具栏的 **Export image** 菜单提供 **Copy PNG**、**Save PNG (2×)** 和 **Save SVG**。[社区插件指南](https://github.com/ZenithRains/obsidian-notula-scores#readme)
+
+### 音频 API
+
+`notula/audio` 无运行时依赖。调用 `play()` 时，默认音源 `sound: 'grand'` 按需下载公有领域的施坦威钢琴采样，失败或超时后切换到离线的 Felt Piano 合成器。传入 `{ sound: 'felt' }` 可全程离线播放。[音频集成指南](docs/INTEGRATIONS.md#optional-sampled-piano)
 
 ## 架构、规范与净室实现
 

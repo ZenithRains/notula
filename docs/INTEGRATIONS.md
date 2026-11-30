@@ -1,8 +1,8 @@
 # Integrate Notula into a site or vault
 
-Once Notula is published to npm, install it with `npm install notula`. To install from a checkout, run `npm ci` and `npm pack` in the Notula repository. Copy the tarball to your app and run `npm install ./notula-<version>.tgz`, replacing `<version>` with the version in the generated filename.
+Install with `npm install notula`. To test a local checkout, run `npm ci` and `npm pack` in the Notula repository, then run `npm install` with the path to the generated tarball from your app.
 
-The package entry points are `notula` for rendering, `notula/integrations` for Markdown and DOM adapters, `notula/audio` for playback, `notula/obsidian` for the Obsidian adapter, and `notula/lilypond` for importing short LilyPond snippets.
+The package entry points are `notula` for rendering, `notula/element` for declarative HTML, `notula/integrations` for Markdown and DOM adapters, `notula/audio` for playback, `notula/obsidian` for the Obsidian adapter, and `notula/lilypond` for importing short LilyPond snippets.
 
 Call `fromLilypond(lilypondSource)` from `notula/lilypond`. A successful import returns Notula DSL in `source` and lists any skipped musical markings or contexts in `omitted`. Pass `source` to `compile` to render and check its diagnostics. A rejected import returns `ok: false` and a `reason`.
 
@@ -28,6 +28,26 @@ import { render } from 'notula';
 const host = document.getElementById('score');
 if (host) render(String.raw`\time 2/4 c'4 d' | e'2 |.`, host, { standalone: true });
 ```
+
+## The `<notula-score>` Web Component
+
+For a single HTML file, load the CDN module and add `<notula-score>` wherever you want a score. The module registers the element automatically.
+
+```html
+<script type="module" src="https://cdn.jsdelivr.net/npm/notula/dist-lib/element.js"></script>
+<notula-score>c'4 e' g' c'' |.</notula-score>
+<notula-score lang="lilypond" theme="dark">
+  <script type="text/plain">\relative c' { c4 d e f \bar "|." }</script>
+</notula-score>
+```
+
+In an npm app, run `npm install notula` and add `import 'notula/element'` to your browser entry to register the same tag. To register a custom tag, call the `defineNotulaScoreElement(tagName)` export.
+
+The default language is Notula. Set `lang="lilypond"` or `lang="ly"` for LilyPond. Language names are case insensitive. Imports report omitted notation and show the original source if rejected. Set `theme="light"` or `theme="dark"` to override `auto`, and use `px-per-sp` to scale the SVG.
+
+Put the score in direct text or in a `<script type="text/plain">` child. Use the script form for chords containing `<`. A pre-rendered `<svg>` child can serve as a fallback if the module is blocked.
+
+Set the `source` attribute to update a mounted score. Remove it to restore the initial text. Set `streaming` during incremental updates and remove it when the source is complete.
 
 ## VitePress and markdown-it
 
@@ -306,13 +326,17 @@ export function ChatScore({ source, streaming }: { source: string; streaming: bo
 
 ## Obsidian
 
-Add a fenced `notula` block to a note. Use `% notula: zoom=1.25 view=panorama speed=0.75 audio=on sound=builtin theme=inherit` as its first non-empty line to override the vault defaults. Choose `sound=builtin` for the offline synth or `sound=smplr` for the sampled grand piano. Use the `</>` toolbar toggle to switch between source and score. Panorama keeps the music on one scrollable system and follows the active notes during playback.
+In the **Notula Music Scores** community plugin, **Grand piano (offline)** uses a single Steinway Audio Sprite (about 485 KiB of MP3 audio) embedded in the plugin bundle. The plugin decodes it on the first **Play** with zero per-note sample fetches and falls back to **Felt piano (synth)** if decoding fails.
 
-Open **Export image** in the score toolbar for **Copy PNG**, **Save PNG (2×)**, and **Save SVG**. Set **Export theme**, default zoom, view, and playback options in **Settings → Notula Music Scores**. [Installation and plugin controls](../examples/obsidian-plugin/README.md)
+Add a fenced `notula` block to a note. Use `% notula: zoom=1.25 view=panorama speed=0.75 audio=on sound=builtin theme=inherit` as its first non-empty line to override the vault defaults. The `sound=builtin` setting selects Felt Piano directly. Use the `</>` toolbar toggle to switch between source and score. Panorama keeps the music on one scrollable system and follows the active notes during playback.
+
+Open **Export image** in the score toolbar for **Copy PNG**, **Save PNG (2×)**, and **Save SVG**. Set **Export theme**, default zoom, view, and playback options in **Settings → Notula Music Scores**. [Community plugin installation and controls](https://github.com/ZenithRains/obsidian-notula-scores#readme)
 
 ## Optional sampled piano
 
-Importing `notula` and rendering SVG are 100% offline with zero network requests. `notula/audio` ships a zero-dependency on-demand sampled grand piano (`sound: 'grand'`, default) that fetches only the public-domain Steinway samples needed for the current score from `smpldsnds.github.io` when `play()` is called, falling back silently to the built-in offline Felt Piano synth on network/CSP failure or after 2.5 seconds (with a 60-second circuit breaker). Pass `{ sound: 'felt' }` for 100% offline playback, `{ sampleBaseUrl }` to point at a self-hosted mirror, or `{ sampleFetcher }` for non-Fetch transports (such as Obsidian's `requestUrl`). You can still pass a custom `AudioVoiceBackend` (for example, `smplr`) via `{ backend }` to bypass the built-in sampler completely. [smplr piano documentation](https://github.com/danigb/smplr#splendidgrandpiano)
+Importing `notula` and rendering SVG require zero network requests. The zero-dependency `notula/audio` API defaults to `sound: 'grand'`. On `play()`, it fetches the public-domain Steinway samples needed by the score from `smpldsnds.github.io`. If the network or CSP blocks loading, or loading exceeds 2.5 seconds, playback falls back to the offline Felt Piano synth and pauses sample attempts for 60 seconds.
+
+Use `{ sound: 'felt' }` for fully offline playback, `{ sampleBaseUrl }` to use a mirror, or `{ sampleFetcher }` to provide your own transport. The example below uses `{ backend }` to supply a custom `AudioVoiceBackend` powered by `smplr`. [smplr piano documentation](https://github.com/danigb/smplr#splendidgrandpiano)
 
 ```ts sampled-piano.ts
 import { NotulaPlayer, type AudioPlayerOptions, type AudioVoiceBackend } from 'notula/audio';

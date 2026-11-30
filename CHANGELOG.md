@@ -4,6 +4,18 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-11-30
+
+### Added
+
+- Self-contained `<notula-score>` Web Component subpath (`notula/element`, built as standalone `dist-lib/element.js`) for zero-build HTML, teaching notes, and AI Artifacts, supporting `lang="notula" | "lilypond"` and `theme="auto" | "light" | "dark"`.
+- Interactive 15-second **Live AI Chat Streaming Demo** on the Notula website showcasing completed-measure streaming (`mountNotulaBlock` + `fromLilypond`) and offline Steinway playback.
+
+### Changed
+
+- Rewrote `README.md`, `README.zh-CN.md`, and `docs/INTEGRATIONS.md` top sections to highlight `v0.9.x` capabilities (`notula/lilypond`, dynamic `import()` streaming chat mounting, `<notula-score>`, and inline music notation) and removed stale pre-publish / legacy `smplr` references.
+- Polished `mountNotulaBlock` floating pill hover states and spacing.
+
 ## [0.9.0] - 2026-11-30
 
 ### Added
