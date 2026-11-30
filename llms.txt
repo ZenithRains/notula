@@ -1,16 +1,19 @@
 # Notula
 
-> Notula renders short scores and standalone music symbols to SVG for the web and Markdown.
+> Notula renders short scores (1 symbol to 16 bars) to SVG for the web and Markdown.
 
-Pass score source to `compile(source)` and require empty `result.diagnostics`. For inline staves pass `{ mode: 'compact', sizeUnit: 'em' }`. Use `String.raw` in JavaScript to preserve backslashes. `%` starts a line comment.
+## Quick Score Syntax (write valid Notula directly)
 
-## JavaScript API
-
-- `notula` exports `compile(source)` for SVG and diagnostics, `renderToString(source)` for an SVG string, `render(source, host)` for DOM mounting, and `compileMicro(expression)` for an inline symbol result with `.svg`.
-- The default is `standalone: true`, which embeds music glyphs as SVG `<path>` elements. Pass `{ standalone: false }` to render music glyphs as Bravura font `<text>` elements and load the font in the host.
-- `notula/audio` provides Web Audio playback. `notula/integrations` provides Markdown and DOM adapters. `notula/obsidian` provides the Obsidian adapter.
-- `notula/lilypond` exports `fromLilypond(source)` for importing a subset of LilyPond. When `ok` is true, pass the returned `source` to `compile` and inspect `omitted` and the compiler diagnostics. A rejected import returns a `reason`.
-- `notula/element` registers `<notula-score>` in browsers. Use text content or a `<script type="text/plain">` child for the initial source, or set the `source` attribute for updates. Supported attributes include `lang="notula|lilypond|ly"`, `theme="auto|light|dark"`, the boolean `streaming` attribute, and numeric `px-per-sp`. In plain HTML, load `dist-lib/element.js` with a module script from the package CDN.
+- **Pitch (use absolute pitch, avoid `\relative`)**: `c d e f g a b`, sharps `is` (`fis`, `cis`), flats `es` (`bes`, `ees`). Always spell accidentals explicitly regardless of `\key`. Octaves: `c'` = C4 (middle C), `c''` = C5, `c` = C3, `c,` = C2.
+- **Duration & Rhythm**: `1 2 4 8 16 32` + optional `.` / `..` (inherited across notes/rests `r`/spacers `s`). Chords: `<c' e' g'>4`. Tie: `c'4~ c'4`. Slur: `c'8( d' e' f')`. Beam: `c'8[ d' e' f']`. Triplet: `\tuplet 3/2 { c'8 d' e' }`.
+- **Structure**: `\clef treble|bass`, `\key g \major` or `\key c \minor`, `\time 3/4` (or `4/4`, `6/8`), `\tempo "Andante" 4 = 84`, barlines `|` and final `|.`. Dynamics (`\pp \p \mp \mf \f \ff`, hairpins `\< \> \!`), pedal (`\sustainOn \sustainOff`).
+- **Piano Grand Staff** (`\grandStaff { \staff { ... } \staff { ... } }`, keep exact beats per bar in both hands; output inside a ` ```notula ` fence):
+```notula
+\grandStaff {
+  \staff { \clef treble \key c \minor \time 3/4 \tempo "Andante" 4 = 80 g'4\p( c''4 ees''8[ d'']) | c''4( b'4) r4 |. }
+  \staff { \clef bass \key c \minor \time 3/4 c4\sustainOn <g c' ees'>4 <g c' ees'>4\sustainOff | g,4 <g b d'>4 r4 |. }
+}
+```
 
 ## Pitch and duration
 
@@ -137,6 +140,16 @@ g'4\ch "G7" b'4 | c''2\ch "Cmaj7" |.
 
 Scale degrees in context: `notula-compact:\clef alto \time 2/4 c'4\deg "1" d'\deg "2" |.`.
 ````
+
+## JavaScript API
+
+Pass score source to `compile(source)` and require empty `result.diagnostics`. For inline staves pass `{ mode: 'compact', sizeUnit: 'em' }`. Use `String.raw` in JavaScript to preserve backslashes. `%` starts a line comment.
+
+- `notula` exports `compile(source)` for SVG and diagnostics, `renderToString(source)` for an SVG string, `render(source, host)` for DOM mounting, and `compileMicro(expression)` for an inline symbol result with `.svg`.
+- The default is `standalone: true`, which embeds music glyphs as SVG `<path>` elements. Pass `{ standalone: false }` to render music glyphs as Bravura font `<text>` elements and load the font in the host.
+- `notula/audio` provides Web Audio playback. `notula/integrations` provides Markdown and DOM adapters. `notula/obsidian` provides the Obsidian adapter.
+- `notula/lilypond` exports `fromLilypond(source)` for importing a subset of LilyPond. When `ok` is true, pass the returned `source` to `compile` and inspect `omitted` and the compiler diagnostics. A rejected import returns a `reason`.
+- `notula/element` registers `<notula-score>` in browsers. Use text content or a `<script type="text/plain">` child for the initial source, or set the `source` attribute for updates. Supported attributes include `lang="notula|lilypond|ly"`, `theme="auto|light|dark"`, the boolean `streaming` attribute, and numeric `px-per-sp`. In plain HTML, load `dist-lib/element.js` with a module script from the package CDN.
 
 ## References
 

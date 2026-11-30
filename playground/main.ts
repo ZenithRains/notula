@@ -68,7 +68,22 @@ const en = {
   inlineEnd: '.',
   motifLabel: 'Four notes: C, D, E, G',
   aiLabel: 'Send this to any LLM',
-  aiPrompt: 'Read https://zenithrains.github.io/notula/llms.txt and write a short Classical or Romantic piano piece in Notula.',
+  aiPrompt: 'Write a short Classical or Romantic piano piece in Notula (includes built-in syntax cheat sheet — no web search needed).',
+  aiPromptClipboard: [
+    'Write a short (4-8 bar) Classical or Romantic piano piece in Notula syntax inside a ```notula code block.',
+    'Follow these exact Notula rules (no web search needed):',
+    '- Use absolute pitch (do NOT use \\relative): c d e f g a b; sharps end in "is" (fis, cis), flats end in "es" (bes, ees). Always spell accidentals explicitly regardless of \\key.',
+    '- Octaves: c\' = C4 (middle C), c\'\' = C5, c = C3, c, = C2.',
+    '- Durations: 1 2 4 8 16 32 with optional dots (4., 8.); inherited by following notes/rests (r). Chords: <c\' e\' g\'>4. Tie: c\'4~ c\'4. Slur: c\'8( d\' e\' f\'). Beam: c\'8[ d\' e\' f\']. Triplet: \\tuplet 3/2 { c\'8 d\' e\' }.',
+    '- Piano Grand Staff: \\grandStaff { \\staff { \\clef treble ... } \\staff { \\clef bass ... } }. Keep exact beats per bar in both hands; separate bars with | and end with |..',
+    '- Optional expression: \\tempo "Andante" 4 = 80, dynamics (\\pp \\p \\mp \\mf \\f \\ff, \\< \\> \\!), pedal (\\sustainOn \\sustainOff).',
+    '- Example:',
+    '\\grandStaff {',
+    '  \\staff { \\clef treble \\key c \\minor \\time 3/4 \\tempo "Andante" 4 = 80 g\'4\\p( c\'\'4 ees\'\'8[ d\'\']) | c\'\'4( b\'4) r4 |. }',
+    '  \\staff { \\clef bass \\key c \\minor \\time 3/4 c4\\sustainOn <g c\' ees\'>4 <g c\' ees\'>4\\sustainOff | g,4 <g b d\'>4 r4 |. }',
+    '}',
+    'Full reference (optional): https://cdn.jsdelivr.net/gh/ZenithRains/notula@main/llms.txt',
+  ].join('\n'),
   copy: 'Copy',
   installation: 'Installation',
   resources: 'Resources',
@@ -123,7 +138,22 @@ const zh: Record<CopyKey, string> = {
   inlineEnd: '。',
   motifLabel: '四个音：C、D、E、G',
   aiLabel: '把这句发给大语言模型',
-  aiPrompt: '读 https://zenithrains.github.io/notula/llms.txt 后，用 Notula 随机写一段古典或浪漫派钢琴小品。',
+  aiPrompt: '用 Notula 写一段古典或浪漫派钢琴小品（点击复制内置精简语法，免联网直贴可用）。',
+  aiPromptClipboard: [
+    '请用 Notula 语法写一段 4-8 小节的古典或浪漫派钢琴小品，输出在 ```notula 代码块中。',
+    '请严格遵守以下 Notula 语法规则（无需联网即可直接编写）：',
+    '- 一律使用绝对音高（不要用 \\relative）：音名 c d e f g a b；升号加 is（如 fis、cis），降号加 es（如 bes、ees），无论 \\key 调号是什么都必须显式拼出升降号。',
+    '- 八度记号：c\' = 中央 C（C4），c\'\' = C5，c = C3，c, = C2。',
+    '- 时值：1 2 4 8 16 32 及附点（4.、8.），后续音符与休止符 r 自动继承前一个时值。和弦：<c\' e\' g\'>4；延音线：c\'4~ c\'4；圆滑线：c\'8( d\' e\' f\')；符杠：c\'8[ d\' e\' f\']；三连音：\\tuplet 3/2 { c\'8 d\' e\' }。',
+    '- 钢琴大谱表：\\grandStaff { \\staff { \\clef treble ... } \\staff { \\clef bass ... } }。左右手每小节拍数必须严格对齐拍号，小节线用 |，终止线用 |.。',
+    '- 可选表情记号：\\tempo "Andante" 4 = 80、力度（\\pp \\p \\mp \\mf \\f \\ff、渐强弱 \\< \\> \\!）、踏板（\\sustainOn \\sustainOff）。',
+    '- 2 小节范例：',
+    '\\grandStaff {',
+    '  \\staff { \\clef treble \\key c \\minor \\time 3/4 \\tempo "Andante" 4 = 80 g\'4\\p( c\'\'4 ees\'\'8[ d\'\']) | c\'\'4( b\'4) r4 |. }',
+    '  \\staff { \\clef bass \\key c \\minor \\time 3/4 c4\\sustainOn <g c\' ees\'>4 <g c\' ees\'>4\\sustainOff | g,4 <g b d\'>4 r4 |. }',
+    '}',
+    '完整文档（可选参考）：https://cdn.jsdelivr.net/gh/ZenithRains/notula@main/llms.txt',
+  ].join('\n'),
   copy: '复制',
   installation: '安装',
   resources: '资源',
@@ -726,7 +756,7 @@ exportPngBtn.addEventListener('click', async () => {
   }
 });
 document.querySelector('#copyPromptBtn')!.addEventListener('click', () => {
-  void copyText(aiPrompt.value);
+  void copyText(copy.aiPromptClipboard);
 });
 
 chatCode.textContent = chatLilypond;
