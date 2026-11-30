@@ -302,13 +302,17 @@ export function emitSvgTree(tree: LayoutTree, options: SvgEmitOptions = {}): Svg
   const padX = sanitizeFinite(options.paddingX, isCompact ? 0.45 : 1.2, 0, 50);
   const padY = sanitizeFinite(options.paddingY, isCompact ? 0.55 : 1.5, 0, 50);
   const color = isSafeCssColor(options.color) ? options.color : '#18181b';
+  const useEm = options.sizeUnit === 'em';
+  const fitCompact = isCompact && useEm && options.emPerSp === undefined;
 
   const minX = tree.minX ?? 0;
   const totalSpW = tree.width - minX + padX * 2;
-  const contentSpH = Math.max(4, tree.maxY - tree.minY);
+  const contentSpH = fitCompact
+    ? 2 * Math.max(2, tree.maxY, -tree.minY)
+    : Math.max(4, tree.maxY - tree.minY);
   const totalSpH = contentSpH + padY * 2;
 
-  const originY = padY + tree.maxY;
+  const originY = padY + (fitCompact ? contentSpH / 2 : tree.maxY);
   const svgW = totalSpW * pxPerSp;
   const svgH = totalSpH * pxPerSp;
 
@@ -317,14 +321,17 @@ export function emitSvgTree(tree: LayoutTree, options: SvgEmitOptions = {}): Svg
   const ptStr = (pt: Point): string => `${fmtSvgNumber(toSvgX(pt.x))},${fmtSvgNumber(toSvgY(pt.y))}`;
   const cubic = (a: Point, b: Point, c: Point): string => `C ${ptStr(a)} ${ptStr(b)} ${ptStr(c)}`;
 
-  const useEm = options.sizeUnit === 'em';
-  const emPerSp = sanitizeFinite(options.emPerSp, 0.22, 0.05, 2);
+  const emPerSp = fitCompact ? 1.875 / totalSpH : sanitizeFinite(options.emPerSp, 0.22, 0.05, 2);
   const stylePieces: string[] = [];
   if (useEm) {
     stylePieces.push(`width:${fmtSvgNumber(totalSpW * emPerSp)}em`, `height:${fmtSvgNumber(totalSpH * emPerSp)}em`);
   }
   if (options.inline || isCompact || useEm) {
-    stylePieces.push('display:inline-block', 'vertical-align:middle');
+    const shift = originY - totalSpH;
+    const align = isCompact
+      ? `${fmtSvgNumber(shift * (useEm ? emPerSp : pxPerSp))}${useEm ? 'em' : 'px'}`
+      : 'middle';
+    stylePieces.push('display:inline-block', `vertical-align:${align}`);
   }
 
   const rootAttrs: Record<string, string> = {
@@ -363,7 +370,7 @@ export function emitSvgTree(tree: LayoutTree, options: SvgEmitOptions = {}): Svg
       const y1 = toSvgY(item.y1);
       const x2 = toSvgX(item.x2);
       const y2 = toSvgY(item.y2);
-      const tPx = item.thickness * pxPerSp;
+      const tPx = item.thickness * pxPerSp * (isCompact && item.role === 'staffLine' ? 1.2 : 1);
       const hasDash = item.dashArray !== undefined;
       const isHoriz = !hasDash && item.role !== 'hairpin' && Math.abs(y1 - y2) < 1e-6;
       const isVert = !hasDash && !isHoriz && item.role !== 'hairpin' && Math.abs(x1 - x2) < 1e-6;

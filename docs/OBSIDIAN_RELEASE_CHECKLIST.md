@@ -1,6 +1,6 @@
 # Obsidian Community Plugins release checklist
 
-Plugin ID `notula-scores`. Current release target is `0.9.1`. <!-- x-release-please-version -->
+Plugin ID `notula-scores`. Current release target is `0.9.2`. <!-- x-release-please-version -->
 
 ## Release repository
 

@@ -370,8 +370,10 @@ export function buildRomanNumeralItems(
 
   const items: LayoutItem[] = [];
   const box = newMutBBox(0, 0);
-  const mkHarmonicText = (txt: string, x: number): TextBox => {
-    const tb = makeTextBox(txt, x, 0, fontSizeSp, 'start', role, {
+  const micro = role === 'microText';
+  const raisedPlus = micro && parsed.figures.length === 1 && parsed.rootText.endsWith('+');
+  const mkHarmonicText = (txt: string, x: number, y = 0, size = fontSizeSp): TextBox => {
+    const tb = makeTextBox(txt, x, y, size, 'start', role, {
       color,
       highlightTag,
       safetyBoost: 1.04,
@@ -380,14 +382,14 @@ export function buildRomanNumeralItems(
     mergeBBox(box, tb.bbox);
     return tb;
   };
-  let cursorX = mkHarmonicText(parsed.rootText, 0).bbox.maxX;
+  let cursorX = mkHarmonicText(raisedPlus ? parsed.rootText.slice(0, -1) : parsed.rootText, 0).bbox.maxX;
 
   if (parsed.figures.length > 0) {
-    cursorX += 0.08;
     const fontRatio = fontSizeSp / PEDAGOGY_CONSTANTS.belowFontSizeSp;
-    const scale =
-      (parsed.figures.length === 1 ? PEDAGOGY_CONSTANTS.figScale : PEDAGOGY_CONSTANTS.figScale * 0.88) *
-      fontRatio;
+    const single = parsed.figures.length === 1;
+    const scale = micro
+      ? fontSizeSp * 0.49 / metrics.glyphs.figbass6.height
+      : PEDAGOGY_CONSTANTS.figScale * (single ? 1 : 0.88) * fontRatio;
     const figStack = buildFiguredBassStack(
       parsed.figures,
       fontSizeSp * 0.72,
@@ -397,8 +399,15 @@ export function buildRomanNumeralItems(
       highlightTag,
       role === 'microText' ? 'microText' : 'romanFigure'
     );
-    box.maxX = Math.max(box.maxX, cursorX + figStack.width);
-    pushShiftedItems(figStack.items, cursorX, 0, items, box);
+    const figureTop = fontSizeSp * (single ? 0.79 : 0.93);
+    const figureY = micro ? figureTop - figStack.maxY : 0;
+    if (raisedPlus) {
+      const plusSize = fontSizeSp * 0.58;
+      const figureCenter = (figStack.minY + figStack.maxY) / 2 + figureY;
+      cursorX = mkHarmonicText('+', cursorX, figureCenter - plusSize * 0.29, plusSize).bbox.maxX;
+    }
+    cursorX += raisedPlus ? 0.04 : 0.08;
+    pushShiftedItems(figStack.items, cursorX, figureY, items, box);
     cursorX = box.maxX;
   }
 
@@ -420,7 +429,8 @@ export function buildScaleDegreeLocalItems(
   scale: number,
   metrics: SmuflMetrics,
   color?: string,
-  highlightTag?: string
+  highlightTag?: string,
+  caretClearance?: number
 ): { items: LayoutItem[]; width: number; minY: number; maxY: number; digitCenterX: number } {
   const rawItems: LayoutItem[] = [];
   let digitStartX = 0;
@@ -451,7 +461,8 @@ export function buildScaleDegreeLocalItems(
   rawItems.push(digit);
 
   const cx = (digit.bbox.minX + digit.bbox.maxX) / 2;
-  const y0 = digit.bbox.maxY + 0.14 * scale;
+  const caretBase = caretClearance === undefined ? digit.bbox.maxY : itemsUnionBBox(rawItems).maxY;
+  const y0 = caretBase + (caretClearance ?? 0.14) * scale;
   const halfW = Math.max(0.32 * scale, (digit.bbox.maxX - digit.bbox.minX) * 0.56);
   const chevronH = 0.34 * scale;
   const strokeT = 0.11 * scale;
@@ -576,6 +587,8 @@ export function buildLeadSheetChordLocalItems(
 
   if (chord.quality.length > 0) {
     const altRe = /(##|x|#|bb|b)(?=\d)/g;
+    const micro = textRole === 'microText';
+    const afterAccGap = micro ? 0.16 : CHORD_SYMBOL_CONSTANTS.qualGapSp;
     let lastIdx = 0;
     let am: RegExpExecArray | null;
     while ((am = altRe.exec(chord.quality)) !== null) {
@@ -583,23 +596,24 @@ export function buildLeadSheetChordLocalItems(
         pushText(
           chord.quality.slice(lastIdx, am.index),
           CHORD_SYMBOL_CONSTANTS.qualityFontSizeSp,
-          CHORD_SYMBOL_CONSTANTS.qualGapSp,
+          lastIdx > 0 ? afterAccGap : CHORD_SYMBOL_CONSTANTS.qualGapSp,
           boldText
         );
       }
-      pushAcc(
-        am[1],
-        CHORD_SYMBOL_CONSTANTS.qualAccGapSp,
-        CHORD_SYMBOL_CONSTANTS.qualAccYSp,
-        CHORD_SYMBOL_CONSTANTS.qualAccScale
-      );
+      const acc = am[1]!;
+      const accScale = CHORD_SYMBOL_CONSTANTS.qualAccScale;
+      const gm = metrics.glyphs[ACC_GLYPH_MAP[acc]!];
+      const accY = CHORD_SYMBOL_CONSTANTS.qualityFontSizeSp * 0.35
+        - (gm.bBoxSW[1] + gm.bBoxNE[1]) * accScale / 2;
+      pushAcc(acc, micro ? 0.16 : CHORD_SYMBOL_CONSTANTS.qualAccGapSp,
+        micro ? accY : CHORD_SYMBOL_CONSTANTS.qualAccYSp, accScale);
       lastIdx = am.index + am[0].length;
     }
     if (lastIdx < chord.quality.length) {
       pushText(
         chord.quality.slice(lastIdx),
         CHORD_SYMBOL_CONSTANTS.qualityFontSizeSp,
-        CHORD_SYMBOL_CONSTANTS.qualGapSp,
+        lastIdx > 0 ? afterAccGap : CHORD_SYMBOL_CONSTANTS.qualGapSp,
         boldText
       );
     }

@@ -1,5 +1,7 @@
 import { MockElement, mockDocument, readSvgTree, SVG_NS } from './helpers/dom.js';
 import { Window } from 'happy-dom';
+import { StateField, type Extension } from '@codemirror/state';
+import * as cmView from '@codemirror/view';
 import { describe, expect, it, vi } from 'vitest';
 import type { ObsidianChildLike } from '../src/integrations/obsidian.js';
 import { BRAVURA_METRICS } from '../src/metrics/bravura-metrics.js';
@@ -175,6 +177,8 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
     const indexSize = measureClosure(collectReachableFiles(ENTRY_INDEX));
     expect(indexSize.raw).toBeLessThanOrEqual(350 * 1024);
     expect(indexSize.gz).toBeLessThanOrEqual(110 * 1024);
+
+    expect(zlib.gzipSync(fs.readFileSync(ENTRY_OBSIDIAN)).byteLength).toBeLessThanOrEqual(112 * 1024);
 
     const coreFiles = fs
       .readdirSync(DIST_LIB_DIR)
@@ -507,7 +511,7 @@ describe.skipIf(!HAS_DIST_DIR)('dist-lib build smoke, bundle graph & reflow benc
 });
 
 describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', () => {
-  it('bundles manifest.json, styles.css, and a self-contained CJS main.js with only obsidian external', async () => {
+  it('bundles plugin assets and a CJS main.js using only Obsidian and CodeMirror host modules', async () => {
     const mainPath = path.resolve(DIST_OBSIDIAN_DIR, 'main.js');
     const manifestPath = path.resolve(DIST_OBSIDIAN_DIR, 'manifest.json');
     const stylesPath = path.resolve(DIST_OBSIDIAN_DIR, 'styles.css');
@@ -546,23 +550,35 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     while ((reqMatch = reqRe.exec(code)) !== null) {
       if (reqMatch[1]) reqSpecifiers.push(reqMatch[1]);
     }
-    expect(reqSpecifiers).toEqual(['obsidian']);
+    expect(reqSpecifiers).toContain('obsidian');
+    expect(reqSpecifiers).toContain('@codemirror/view');
+    expect(reqSpecifiers).toContain('@codemirror/language');
+    expect(reqSpecifiers.every(spec => spec === 'obsidian' || spec.startsWith('@codemirror/'))).toBe(true);
     expect(code).not.toMatch(/\bimport\s*\(/);
-    expect(code).not.toMatch(/innerHTML|\beval\s*\(/);
+    expect(code).not.toMatch(/innerHTML|Object\.hasOwn|\beval\s*\(/);
     expect(code).not.toMatch(/\bvault\s*\.\s*config\b|\battachmentFolderPath\b/);
     expect(code).not.toMatch(/\bconsole\s*\.\s*(?:warn|log)\b/);
     expect(code).toContain('Copyright (c) 2026 danigb');
 
     class MockPlugin extends MockObsidianPlugin {
       registered: Array<() => void> = [];
+      editorExtensions: Extension[] = [];
       override register(cb: () => void) {
         this.registered.push(cb);
+      }
+      registerEditorExtension(extension: Extension) {
+        this.editorExtensions.push(extension);
       }
     }
 
     const cjsMod: { exports: unknown } = { exports: {} };
     const fakeRequire = (spec: string) => {
-      if (spec === 'obsidian') return { ...mockObsidianModule, Plugin: MockPlugin, Platform: { isMobile: false } };
+      if (spec === 'obsidian') return {
+        ...mockObsidianModule, Plugin: MockPlugin, Platform: { isMobile: false },
+        editorLivePreviewField: StateField.define({ create: () => false, update: enabled => enabled }),
+      };
+      if (spec === '@codemirror/view') return cmView;
+      if (spec === '@codemirror/language') return { syntaxTree: () => ({ length: 0, iterate() {} }) };
       throw new Error(`Unexpected runtime require in dist-obsidian/main.js: ${spec}`);
     };
     const factory = new Function('require', 'module', 'exports', code) as (
@@ -596,6 +612,7 @@ describe.skipIf(!HAS_DIST_OBSIDIAN)('dist-obsidian CJS release artifact smoke', 
     vi.stubGlobal('fetch', fetchSample);
     try {
       await plugin.onload();
+      expect(plugin.editorExtensions).toHaveLength(1);
       expect(plugin.codeProcessors.has('notula')).toBe(true);
       expect(plugin.postProcessors.length).toBe(1);
       expect(plugin.postProcessorOrders).toEqual([1]);

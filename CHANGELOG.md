@@ -4,6 +4,19 @@ Notable changes to Notula are recorded here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-11-30
+
+### Added
+
+- Obsidian **Live Preview** inline notation rendering via a lightweight CodeMirror 6 `ViewPlugin` (`notula:...` and `notula-compact:...`), expanding back to source on cursor entry and rendering inline SVG when the cursor leaves.
+- `\pitch <name>` support in `Micro-Inline` mode (e.g. `\pitch fis` → `F♯`), with clean fallback on unrecognized commands instead of drawing raw `\command` text.
+
+### Fixed
+
+- Balanced single-digit Roman numeral superscript sizing and baseline (e.g. `V7`, `ii7`, `vii°7`) to match stacked inversions (`V6/5/V`) in `Micro-Inline` mode.
+- Improved `Compact-Inline` optical vertical alignment, right-side breathing room, and CJK/Latin mixed-prose line-height stability.
+- Unified `notula-micro-wrap` / `notula-compact-wrap` wrapper classes in `renderNotulaInElement` to match `markdown-it` and `rehype`.
+
 ## [0.9.1] - 2026-11-30
 
 ### Added

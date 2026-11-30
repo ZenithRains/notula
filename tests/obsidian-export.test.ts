@@ -3,12 +3,15 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EditorSelection, EditorState, StateEffect, StateField } from '@codemirror/state';
+import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   computePngExportPlan, copyPng, mountExportControl, prepareExportSvg, rasterizeSvgToPng,
   renderExportSettings, saveExportFile,
 } from '../examples/obsidian-plugin/export.js';
-import { createNotulaObsidianPluginClass } from '../src/integrations/obsidian.js';
+import { createNotulaObsidianPluginClass, createObsidianLivePreviewInlineExtension } from '../src/integrations/obsidian.js';
+import { renderNotulaInElement } from '../src/integrations/markdown.js';
 import {
   MockObsidianPlugin, mockMarkdownContext, mockObsidianModule, settingsRows,
 } from './helpers/obsidian.js';
@@ -60,6 +63,89 @@ function readSvg(source: string): Element {
   expect(parsed.documentElement.localName).toBe('svg');
   return parsed.documentElement;
 }
+
+describe('Obsidian Live Preview inline scores', () => {
+  it('shares Reading View SVGs and reveals Markdown at the cursor, selection, or click', () => {
+    const micro = 'notula:\\pitch fis';
+    const compact = "notula-compact:<f' b'>4";
+    const unknown = 'notula:\\foo';
+    const opening = 'before ';
+    const ticks = '`';
+    const source = opening + ticks + micro + ticks + ' ' + ticks + compact + ticks +
+      '\n' + ticks + unknown + ticks + '\n~~~markdown\n' + ticks + micro + ticks + '\n~~~';
+    const microFrom = opening.length;
+    const microTo = microFrom + micro.length + 2;
+    const compactFrom = microTo + 1;
+    const compactTo = compactFrom + compact.length + 2;
+    const fenceFrom = source.indexOf('~~~');
+    const nodes = [
+      { name: 'inline-code', from: microFrom + 1, to: microTo - 1 },
+      { name: 'strong_inline-code', from: compactFrom + 1, to: compactTo - 1 },
+      { name: 'inline-code', from: compactTo + 2, to: fenceFrom - 1 },
+      { name: 'line-HyperMD-codeblock_hmd-codeblock', from: fenceFrom, to: source.length },
+      { name: 'inline-code', from: source.lastIndexOf(micro), to: source.lastIndexOf(micro) + micro.length },
+    ];
+    const setLivePreview = StateEffect.define<boolean>();
+    const editorLivePreviewField = StateField.define({
+      create: () => true,
+      update: (enabled, tr) => tr.effects.find(effect => effect.is(setLivePreview))?.value ?? enabled,
+    });
+    const tree = {
+      length: source.length,
+      iterate({ enter }: { enter: (node: typeof nodes[number]) => void }) { nodes.forEach(enter); },
+    };
+    const syntaxTree = vi.fn(() => tree);
+    const extension = createObsidianLivePreviewInlineExtension({
+      Decoration, ViewPlugin, WidgetType, editorLivePreviewField, syntaxTree,
+    });
+    const editor = new EditorView({
+      doc: source,
+      extensions: [editorLivePreviewField, EditorState.allowMultipleSelections.of(true), extension],
+      parent: document.body,
+    });
+    try {
+      const readingView = document.createElement('p');
+      for (const text of [micro, compact]) {
+        const code = document.createElement('code');
+        code.textContent = text;
+        readingView.appendChild(code);
+      }
+      renderNotulaInElement(readingView).destroy();
+      const widgets = () => Array.from(editor.dom.querySelectorAll('.notula-inline-editable svg'));
+      expect(widgets()).toHaveLength(2);
+      expect(widgets().map(svg => svg.outerHTML))
+        .toEqual(Array.from(readingView.querySelectorAll('svg'), svg => svg.outerHTML));
+      expect(editor.contentDOM.textContent).toContain(ticks + unknown + ticks);
+      expect(editor.contentDOM.textContent).toContain(ticks + micro + ticks);
+      expect(editor.state.doc.toString()).toBe(source);
+
+      for (const anchor of [microFrom, microFrom + 1, microTo - 1, microTo]) {
+        editor.dispatch({ selection: { anchor } });
+        expect(widgets()).toHaveLength(1);
+        expect(editor.contentDOM.querySelector('.cm-line')?.textContent).toContain(ticks + micro + ticks);
+      }
+      editor.dispatch({
+        selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.range(microFrom, compactTo)]),
+      });
+      expect(widgets()).toHaveLength(0);
+
+      editor.dispatch({ selection: { anchor: 0 } });
+      widgets()[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(editor.state.selection.main.head).toBe(compactFrom + 1);
+      expect(widgets()).toHaveLength(1);
+      expect(editor.contentDOM.textContent).toContain(ticks + compact + ticks);
+
+      syntaxTree.mockClear();
+      editor.dispatch({ effects: setLivePreview.of(false) });
+      expect(widgets()).toHaveLength(0);
+      expect(syntaxTree).not.toHaveBeenCalled();
+      expect(editor.contentDOM.querySelector('.cm-line')?.textContent)
+        .toBe(source.split('\n')[0]);
+    } finally {
+      editor.destroy();
+    }
+  });
+});
 
 describe('standalone exports', () => {
   it('pads the CSS-sized SVG, restores the normal playback appearance, and uses print colors in a dark host', () => {

@@ -215,9 +215,8 @@
   cursor: grabbing;
 }
 
-.notula-inline svg {
-  display: inline-block;
-  vertical-align: -0.25em;
+.notula-inline-editable {
+  cursor: text;
 }
 
 .notula-score .notula-playing.notula-notehead,

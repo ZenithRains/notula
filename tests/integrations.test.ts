@@ -212,6 +212,46 @@ describe('Markdown block language and preprocessing hooks', () => {
 });
 
 describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
+  it('shares inline wrapper classes and keeps invalid inline code intact across adapters', () => {
+    const root = new MockElement('div');
+    root.ownerDocument = mockDocument();
+    const micro = root.appendChild(new MockElement('code', '', String.raw`notula:\pitch fis`));
+    const compact = root.appendChild(new MockElement('code', '', "notula-compact:<f' b'>4"));
+    const invalid = [
+      String.raw`notula:\foo <bar>&`, 'notula:', 'notula-compact:',
+      'notula-compact:\\clef treble', "notula-compact:c'4 \\foo",
+    ];
+    const rejected = invalid.map(source => {
+      const code = root.appendChild(new MockElement('code', 'custom', source));
+      code.setAttribute('data-label', 'preserve');
+      return code;
+    });
+    renderNotulaInElement(root as unknown as HTMLElement).destroy();
+    expect(micro.parentElement).toBeNull();
+    expect(compact.parentElement).toBeNull();
+    expect(root.children.slice(0, 2).map(node => node.className))
+      .toEqual(['notula-inline notula-micro-wrap', 'notula-inline notula-compact-wrap']);
+    expect(root.children.slice(2)).toEqual(rejected);
+    expect(rejected.map(node => node.textContent)).toEqual(invalid);
+    expect(rejected.every(node => node.tagName === 'code' && node.getAttribute('data-label') === 'preserve')).toBe(true);
+
+    const markdown = new MarkdownIt();
+    const defaultMarkdown = new MarkdownIt();
+    notulaMarkdownItPlugin(markdown);
+    for (const source of invalid) {
+      const codeSpan = '`' + source + '`';
+      expect(markdown.renderInline(codeSpan)).toBe(defaultMarkdown.renderInline(codeSpan));
+    }
+
+    const codeNodes: HastNode[] = invalid.map(value => ({
+      type: 'element', tagName: 'code', properties: { className: ['custom'] },
+      children: [{ type: 'text', value }],
+    }));
+    const hast = createRehypeNotulaPlugin()()({ type: 'root', children: codeNodes });
+    expect(hast.children).toEqual(codeNodes);
+    hast.children?.forEach((node, i) => expect(node).toBe(codeNodes[i]));
+  });
+
   it('renders fenced notula blocks and inline micro/compact spans via markdown-it plugin', () => {
     const fakeMd: MarkdownItLike = {
       renderer: {
@@ -868,9 +908,9 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
 
       const postChildren: ObsidianChildLike[] = [];
       plugin.postProcessors[0]!(postEl as unknown as HTMLElement, mockMarkdownContext(postEl, postChildren));
-      expect(postEl.children[0]!.className).toBe('notula-inline');
+      expect(postEl.children[0]!.className).toBe('notula-inline notula-micro-wrap');
       expect(postEl.children[0]!.querySelectorAll('path')[0]?.namespaceURI).toBe(SVG_NS);
-      expect(postEl.children[1]!.className).toBe('notula-inline');
+      expect(postEl.children[1]!.className).toBe('notula-inline notula-compact-wrap');
       expect(postEl.children[1]!.querySelectorAll('path')[0]?.namespaceURI).toBe(SVG_NS);
       expect(postChildren.length).toBe(1);
 
@@ -969,8 +1009,9 @@ describe('Phase 4: Markdown & Rehype Zero-Dependency Integrations', () => {
         expect(block.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
       }
       expect(paragraph.children).toHaveLength(obsidianInlineTokens.length);
-      for (const span of paragraph.children) {
-        expect(span.className).toBe('notula-inline');
+      for (const [i, span] of paragraph.children.entries()) {
+        const mode = obsidianInlineTokens[i]!.startsWith('notula-compact:') ? 'compact' : 'micro';
+        expect(span.className).toBe('notula-inline notula-' + mode + '-wrap');
         expect(span.children[0]).toMatchObject({ tagName: 'svg', namespaceURI: SVG_NS });
       }
       const noteSvg = paragraph.children.at(-1)!.children[0]!;

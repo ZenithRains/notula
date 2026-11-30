@@ -33,7 +33,7 @@ await build({
       fileName: () => 'main.js',
     },
     rollupOptions: {
-      external: ['obsidian'],
+      external: id => id === 'obsidian' || id.startsWith('@codemirror/'),
       output: {
         exports: 'auto',
         inlineDynamicImports: true,

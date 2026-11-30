@@ -1,3 +1,5 @@
+import type { EditorState, Extension, StateField } from '@codemirror/state';
+import type { DecorationSet, EditorView, ViewUpdate } from '@codemirror/view';
 import type { RenderOptions } from '../render.js';
 import { isSafeCssColor } from '../core/color.js';
 import { clamp, clampFinite } from '../core/number.js';
@@ -10,7 +12,9 @@ import { emitSvgTree } from '../svg/emitter.js';
 import { clearElementSafe, mountSvgNode } from '../svg/dom.js';
 import type { PlaybackTimeline } from '../audio/timeline.js';
 import { attachPlaybackHighlight, type PlaybackHighlightController } from '../audio/highlight.js';
-import { normalizeBlockBudget, renderNotulaInElement } from './markdown.js';
+import {
+  compactInlineOptions, normalizeBlockBudget, renderInline, renderNotulaInElement, type MarkdownNotulaOptions,
+} from './markdown.js';
 import { observeResize } from './resize.js';
 import { getNotulaInlineMode, isRenderedNotula } from './markdown-dom.js';
 import { createPanoramaScroll } from './panorama-scroll.js';
@@ -52,6 +56,7 @@ export interface ObsidianPluginLike {
     sortOrder?: number
   ): unknown;
   register(cb: () => void): void;
+  registerEditorExtension?(extension: Extension): void;
   onload(): void | Promise<void>;
   onunload(): void;
 }
@@ -143,10 +148,140 @@ export interface NotulaObsidianOptions<T extends ObsidianPluginLike = ObsidianPl
   /** Settings text describing when the optional sampler downloads audio. */
   readonly soundDescription?: string;
   readonly MarkdownRenderChild?: ObsidianRenderChildCtor;
+  readonly livePreview?: ObsidianLivePreviewHost;
   readonly PluginSettingTab?: abstract new (app: NonNullable<T['app']>, plugin: T) => SettingsTab;
   readonly Setting?: new (containerEl: HTMLElement) => SettingRow;
   readonly onMountBlock?: (ctx: ObsidianBlockExtensionContext<T>) => void;
   readonly onRenderSettings?: (ctx: ObsidianSettingsExtensionContext<T>) => void;
+}
+
+export interface ObsidianLivePreviewHost {
+  readonly editorLivePreviewField: StateField<boolean>;
+  readonly Decoration: typeof import('@codemirror/view').Decoration;
+  readonly ViewPlugin: typeof import('@codemirror/view').ViewPlugin;
+  readonly WidgetType: typeof import('@codemirror/view').WidgetType;
+  readonly syntaxTree: (state: EditorState) => {
+    readonly length: number;
+    iterate(spec: {
+      from: number;
+      to: number;
+      enter(node: { readonly name: string; readonly from: number; readonly to: number }): void;
+    }): void;
+  };
+}
+
+export function createObsidianLivePreviewInlineExtension(
+  host: ObsidianLivePreviewHost, options: MarkdownNotulaOptions = {},
+): Extension {
+  const { Decoration, ViewPlugin, WidgetType, editorLivePreviewField, syntaxTree } = host;
+  const settings = compactInlineOptions(options);
+  type Inline = NonNullable<ReturnType<typeof renderInline>>;
+
+  class InlineScore extends WidgetType {
+    constructor(readonly from: number, readonly inline: Inline) { super(); }
+
+    override eq(other: InlineScore): boolean {
+      return this.from === other.from && this.inline === other.inline;
+    }
+
+    override toDOM(view: EditorView): HTMLElement {
+      const doc = view.dom.ownerDocument;
+      const span = doc.createElement('span');
+      span.className = `notula-inline notula-${this.inline.mode}-wrap notula-inline-editable`;
+      mountSvgNode(doc, span, this.inline.svg);
+      span.addEventListener('click', () => {
+        view.dispatch({ selection: { anchor: this.from } });
+        view.focus();
+      });
+      return span;
+    }
+  }
+
+  class InlinePreview {
+    decorations: DecorationSet = Decoration.none;
+    private tree?: ReturnType<typeof syntaxTree>;
+    private cache = new Map<string, Inline | undefined>();
+
+    constructor(view: EditorView) { this.build(view); }
+
+    private getTree(state: EditorState) {
+      return state.field(editorLivePreviewField, false) ? syntaxTree(state) : undefined;
+    }
+
+    update(update: ViewUpdate): void {
+      if (update.docChanged || update.viewportChanged || update.selectionSet ||
+          this.tree !== this.getTree(update.state)) this.build(update.view);
+    }
+
+    private build(view: EditorView): void {
+      const tree = this.tree = this.getTree(view.state);
+      const previous = this.cache;
+      this.cache = new Map();
+      if (!tree) {
+        this.decorations = Decoration.none;
+        return;
+      }
+      const ranges: ReturnType<typeof Decoration.prototype.range>[] = [];
+      const budget = { inline: Math.floor(options.maxInline ?? 512) };
+      const { doc, selection } = view.state;
+      let lastLine = 0;
+      for (const visible of view.visibleRanges) {
+        const last = doc.lineAt(visible.to).number;
+        for (let number = Math.max(lastLine + 1, doc.lineAt(visible.from).number); number <= last; number++) {
+          const line = doc.line(number);
+          if (!(budget.inline > 0)) break;
+          if (line.to > tree.length || !/notula(?:-compact)?:/.test(line.text)) continue;
+          const code: { from: number; to: number }[] = [];
+          let fenced = false;
+          tree.iterate({ from: line.from, to: line.to, enter(node) {
+            if (node.to <= line.from || node.from >= line.to) return;
+            if (node.name === 'FencedCode' || node.name === 'CodeBlock' ||
+                /(?:^|_)hmd-codeblock(?:_|$)/.test(node.name)) fenced = true;
+            if (node.name === 'InlineCode' || /(?:^|_)inline-code(?:_|$)/.test(node.name)) {
+              code.push({ from: node.from, to: node.to });
+            }
+          } });
+          if (fenced || !code.length) continue;
+
+          const ticks = [...line.text.matchAll(/`+/g)];
+          for (let i = 0; i < ticks.length && budget.inline > 0; i++) {
+            const open = ticks[i]!;
+            let prev = open.index - 1;
+            while (line.text[prev] === '\\') prev--;
+            if ((open.index - 1 - prev) % 2) continue;
+            let closeIndex = i + 1;
+            while (closeIndex < ticks.length && ticks[closeIndex]![0].length !== open[0].length) closeIndex++;
+            if (closeIndex === ticks.length) continue;
+            i = closeIndex;
+            const close = ticks[i]!;
+            const start = open.index + open[0].length;
+            const from = line.from + open.index;
+            const to = line.from + close.index + close[0].length;
+            if (!view.visibleRanges.some(visible => visible.from <= from && visible.to >= to) ||
+                !code.some(node => node.from <= line.from + start && node.to > line.from + start) ||
+                selection.ranges.some(range => range.from <= to && range.to >= from)) continue;
+            let content = line.text.slice(start, close.index);
+            // CommonMark removes one enclosing space when both ends are padded.
+            if (content.startsWith(' ') && content.endsWith(' ')) content = content.slice(1, -1);
+            if (!getNotulaInlineMode(content)) continue;
+            const inline = this.cache.has(content) ? this.cache.get(content)
+              : previous.has(content) ? previous.get(content)
+              : renderInline(content, { inline: 1 }, settings);
+            this.cache.set(content, inline);
+            budget.inline--;
+            if (inline) {
+              const widget = new InlineScore(line.from + start, inline);
+              ranges.push(Decoration.replace({ widget }).range(from, to));
+            }
+          }
+        }
+        lastLine = last;
+      }
+      this.decorations = Decoration.set(ranges);
+    }
+  }
+
+  return ViewPlugin.fromClass(InlinePreview, { decorations: value => value.decorations });
 }
 
 const isExtraSetting = (key: string): boolean =>
@@ -695,7 +830,7 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
   const pxPerSp = clampFinite(opts.pxPerSp, 4, 64) ?? 12;
   const maxWidth = clampFinite(opts.maxWidthSp, 12, 500);
   const blockBudget = normalizeBlockBudget(opts.maxBlocks);
-  const emPerSp = clampFinite(opts.emPerSp, 0.05, 2) ?? 0.25;
+  const emPerSp = opts.emPerSp;
   const standalone = opts.standalone ?? true;
   const color = isSafeCssColor(opts.color) ? opts.color : 'currentColor';
   const palette = opts.palette;
@@ -776,6 +911,9 @@ export function createNotulaObsidianPluginClass<T extends ObsidianPluginLike>(
     override onload(): void | Promise<void> {
       const superResult = super.onload?.();
       const generation = ++this.generation;
+      if (opts.livePreview) {
+        this.registerEditorExtension?.(createObsidianLivePreviewInlineExtension(opts.livePreview, opts));
+      }
       const mountedBlocks = new WeakMap<HTMLElement, () => void>();
       const host: BlockHost = {
         getSettings: () => this.settings,

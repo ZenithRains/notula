@@ -1,6 +1,6 @@
 import { isSafeCssColor } from '../core/color.js';
 import { clamp, clampFinite } from '../core/number.js';
-import { compileTree, renderToSvgTree, type RenderOptions } from '../render.js';
+import { compileTree, type RenderOptions } from '../render.js';
 import { escapeXml, sanitizeFinite, serializeSvgNode, svgNodeToHast, type HastNode, type SvgElementNode } from '../svg/emitter.js';
 import { mountSvgNode } from '../svg/dom.js';
 import { parseNotulaInline, isRenderedNotula } from './markdown-dom.js';
@@ -65,12 +65,12 @@ function renderBlock(
     const result = options.preprocess?.(raw, lang) ?? raw;
     const { source, notice, reject } = typeof result === 'string' ? { source: result } : result;
     if (reject === true) return;
-    const svg = renderBlockSvg(source, settings);
+    const svg = renderCheckedSvg(source, settings);
     if (svg) return { source, svg, notice: typeof notice === 'string' ? notice : undefined };
   } catch { /* Rejected preprocessing falls back to the source block. */ }
 }
 
-function renderBlockSvg(source: string, settings: RenderOptions) {
+function renderCheckedSvg(source: string, settings: RenderOptions) {
   try {
     const trimmed = source.trim();
     if (!trimmed) return;
@@ -92,13 +92,14 @@ function renderBudget(options: MarkdownNotulaOptions) {
 
 type RenderBudget = ReturnType<typeof renderBudget>;
 
-function renderInline(text: string, budget: RenderBudget, settings: RenderOptions, code?: Element) {
+export function renderInline(text: string, budget: Pick<RenderBudget, 'inline'>, settings: RenderOptions, code?: Element) {
   if (!(budget.inline > 0)) return;
   const inline = parseNotulaInline(text, code);
   if (!inline) return;
   budget.inline--;
   const { source, mode } = inline;
-  return { mode, svg: renderToSvgTree(source, { ...settings, mode }) };
+  const svg = renderCheckedSvg(source, { ...settings, mode });
+  if (svg) return { mode, svg };
 }
 
 function resolveEmbedColor(color?: string): string {
@@ -109,8 +110,8 @@ function inkOptions(options: MarkdownNotulaOptions) {
   return { standalone: options.standalone ?? true, palette: options.palette, color: resolveEmbedColor(options.color) };
 }
 
-function compactInlineOptions(options: MarkdownNotulaOptions): RenderOptions {
-  return { ...inkOptions(options), sizeUnit: 'em', emPerSp: sanitizeFinite(options.emPerSp, 0.25, 0.05, 2) };
+export function compactInlineOptions(options: MarkdownNotulaOptions): RenderOptions {
+  return { ...inkOptions(options), sizeUnit: 'em', emPerSp: clampFinite(options.emPerSp, 0.05, 2) };
 }
 
 interface ParsedFenceConfig {
@@ -145,6 +146,7 @@ function buildRenderOptions(fence: ParsedFenceConfig, options: MarkdownNotulaOpt
   const inline = compactInlineOptions(options);
   return {
     ...inline,
+    emPerSp: inline.emPerSp ?? 0.25,
     mode: fence.mode,
     pxPerSp: fence.pxPerSp ?? sanitizeFinite(options.defaultPxPerSp, 12, 4, 64),
     maxWidth: fence.maxWidth ?? clampFinite(options.maxWidthSp, 12, 500),
@@ -298,8 +300,10 @@ function transformHastNode(root: HastNode, pluginOpts: NotulaPluginOptions): Has
       const inline = renderInline(getTextContent(child), budget, compact);
       if (inline) {
         children.push(svgNodeToHast(wrapSvg('span', `notula-inline notula-${inline.mode}-wrap`, inline.svg)));
-        continue;
+      } else {
+        children.push(child);
       }
+      continue;
     }
 
     if (!child.children) children.push(child);
@@ -373,7 +377,7 @@ export function renderNotulaInElement(
         const maxWidth = quantizeBlockWidthSp(width, pxPerSp);
         if (maxWidth === settings.maxWidth) return;
         settings.maxWidth = maxWidth;
-        const svg = renderBlockSvg(block.source, settings);
+        const svg = renderCheckedSvg(block.source, settings);
         if (svg) paint(svg);
       }, doc.defaultView?.ResizeObserver));
     }
@@ -385,7 +389,7 @@ export function renderNotulaInElement(
     const inline = renderInline(codeEl.textContent ?? '', budget, compact, codeEl);
     if (!inline) continue;
     const span = doc.createElement('span');
-    span.className = 'notula-inline';
+    span.className = `notula-inline notula-${inline.mode}-wrap`;
     mountSvgNode(doc, span, inline.svg);
     codeEl.replaceWith(span);
   }

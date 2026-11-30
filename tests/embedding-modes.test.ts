@@ -50,6 +50,105 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
     expect(svg).toMatch(/height="[0-9.]+em"/);
   });
 
+  it('keeps the compact staff horizon and height stable across chords, slurs, and ledger lines', () => {
+    const sources = ["\\clef treble <f' b'>4 <e' c''>4", "\\clef bass c,4 e, g, c", "d'8( g' b' a')", "c'''4 d'''4"];
+    for (const source of sources) {
+      const { svg, layout } = compile(source, { mode: 'compact', sizeUnit: 'em' });
+      const heightEm = Number(/height="([\d.]+)em"/.exec(svg)![1]);
+      const svgHeight = Number(/viewBox="0 0 [\d.]+ ([\d.]+)"/.exec(svg)![1]);
+      const baselineShift = Number(/vertical-align:([-\d.]+)em/.exec(svg)![1]);
+      const lines = layout.items.filter((i): i is LineShape => i.kind === 'line' && i.role === 'staffLine');
+      expect(lines.map(i => i.y1)).toContain(0);
+      // The staff group contains its five rects in top-to-bottom order.
+      const staffRects = [...svg.matchAll(/<rect class="notula-staffLine"[^>]* y="([\d.]+)" [^>]*height="([\d.]+)"/g)];
+      const [, top, thickness] = staffRects[2]!;
+      const middleY = Number(top) + Number(thickness) / 2;
+      expect(heightEm).toBeCloseTo(1.875, 3);
+      expect(baselineShift).toBeCloseTo(-heightEm * (1 - middleY / svgHeight), 3);
+      expect(baselineShift).toBeCloseTo(-0.9375, 3);
+    }
+    const { layout } = compile(sources[0]!, { mode: 'compact' });
+    const staff = layout.items.find((i): i is LineShape => i.kind === 'line' && i.role === 'staffLine')!;
+    const heads = layout.items.filter((i): i is GlyphBox => i.kind === 'glyph' && i.role === 'notehead');
+    expect(staff.x2 - Math.max(...heads.map(i => i.bbox.maxX))).toBeCloseTo(1.3, 3);
+  });
+
+  it('uses one text scale and baseline for plain, superscript, and stacked Roman numerals', () => {
+    for (const numerals of [['V7', 'V6/5/V', 'V4/3', 'V4/2'], ['I', 'I6', 'I6/4']]) {
+      const geometry = numerals.map(numeral => {
+        const { tree, heightEm, verticalAlignEm } = compileMicro('\\rn ' + numeral);
+        const root = tree.items[0] as TextBox;
+        const emPerSp = heightEm / (tree.maxY - tree.minY);
+        return {
+          ascent: (root.bbox.maxY - root.y) * emPerSp,
+          baseline: verticalAlignEm + (root.y - tree.minY) * emPerSp,
+        };
+      });
+      for (const { ascent, baseline } of geometry) {
+        expect(ascent).toBeCloseTo(geometry[0]!.ascent, 6);
+        expect(baseline).toBeCloseTo(0, 6);
+      }
+    }
+  });
+
+  it('raises single Roman figures and sets augmented-sixth plus signs next to the figure', () => {
+    for (const numeral of ['V7', 'ii7', 'I6', 'V9', 'vii°7', 'viiø7', 'Ger+6', 'Fr+6']) {
+      const { tree } = compileMicro('\\rn ' + numeral);
+      const root = tree.items[0] as TextBox;
+      const fig = tree.items.find((item): item is GlyphBox => item.kind === 'glyph' && item.role === 'figbass')!;
+      const capHeight = root.fontSizeSp * 0.7;
+      const figureRatio = (fig.bbox.maxY - fig.bbox.minY) / capHeight;
+      expect(figureRatio).toBeGreaterThanOrEqual(0.66);
+      expect(figureRatio).toBeLessThanOrEqual(0.72);
+      expect(fig.bbox.minY).toBeGreaterThan(root.y + 0.7);
+      if (numeral.includes('+')) {
+        const plus = tree.items[1] as TextBox;
+        expect(root.text).toBe(numeral.slice(0, -2));
+        expect(plus.text).toBe('+');
+        expect(plus.fontSizeSp).toBeLessThan(root.fontSizeSp);
+        expect(plus.y).toBeGreaterThan(root.y);
+        expect(fig.bbox.minX - plus.bbox.maxX).toBeCloseTo(0.04, 3);
+      }
+    }
+  });
+
+  it.each([
+    ['fis', 'F', 'accidentalSharp'], ['bes', 'B', 'accidentalFlat'],
+    ['cisis', 'C', 'accidentalDoubleSharp'], ['ees', 'E', 'accidentalFlat'],
+    ['es', 'E', 'accidentalFlat'], ['as', 'A', 'accidentalFlat'],
+    ['eses', 'E', 'accidentalDoubleFlat'], ['ases', 'A', 'accidentalDoubleFlat'],
+    ['c', 'C', undefined],
+  ])('renders the pitch spelling %s', (name, letter, accidental) => {
+    const { tree } = compileMicro('\\pitch ' + name);
+    expect(tree.items[0]).toMatchObject({ kind: 'text', text: letter });
+    expect(tree.items[1]?.kind === 'glyph' && tree.items[1].glyphName || undefined).toBe(accidental);
+  });
+
+  it.each(['', '   ', '\\foo', 'F# \\foo bar', '\\note', '\\rest 3', '\\rn ""', '\\fig 6//4',
+    '\\clef invalid', '\\time x', '\\pitch invalid', '\\deg{9}', '\\deg{3', '\\deg "3',
+  ])('rejects malformed micro input %j', (source) => {
+    expect(compileMicro(source).tree.items).toHaveLength(0);
+  });
+
+  it('leaves room around altered chord tones and degree carets and keeps figured bass legible', () => {
+    const chord = compileMicro('F#m7b5').tree.items.slice(-3);
+    const [quality, flat, five] = chord.map(getItemBBox);
+    expect(flat!.minX - quality!.maxX).toBeCloseTo(0.16, 3);
+    expect(five!.minX - flat!.maxX).toBeCloseTo(0.16, 3);
+    expect((flat!.minY + flat!.maxY) / 2).toBeCloseTo(0.79, 2);
+    for (const source of ['\\deg #4', '\\deg b7']) {
+      const boxes = compileMicro(source).tree.items.map(getItemBBox);
+      const caret = boxes.pop()!;
+      expect(caret.minY - Math.max(...boxes.map(i => i.maxY))).toBeCloseTo(0.242, 3);
+    }
+    for (const source of ['\\fig #6/4/3', '\\fig 6/4']) {
+      const { tree, heightEm } = compileMicro(source);
+      const numeral = tree.items.find((i): i is GlyphBox => i.kind === 'glyph' && i.glyphName === 'figbass6')!;
+      const glyphHeightEm = (numeral.bbox.maxY - numeral.bbox.minY) * heightEm / (tree.maxY - tree.minY);
+      expect(glyphHeightEm).toBeGreaterThan(0.37);
+    }
+  });
+
   it('Micro-Inline renders pitch accidentals, isolated accidentals, notes, rests, Roman numerals, and figured bass within 1.2..1.6 em', () => {
     const cases = [
       'F#',
@@ -119,7 +218,7 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
       );
       const rowsByY: Array<{ minY: number; maxY: number }> = [];
       for (const g of figs) {
-        const hit = rowsByY.find((r) => Math.abs(r.minY - g.bbox.minY) < 0.25);
+        const hit = rowsByY.find(r => r.minY <= g.bbox.maxY && g.bbox.minY <= r.maxY);
         if (hit) {
           hit.minY = Math.min(hit.minY, g.bbox.minY);
           hit.maxY = Math.max(hit.maxY, g.bbox.maxY);
@@ -273,10 +372,6 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
       expect(numBottom - denTop).toBeGreaterThan(0.08);
     }
 
-    // Invalid clef arg falls back cleanly to text
-    const badClef = compileMicro('\\clef invalid');
-    expect(badClef.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === '\\clef invalid')).toBe(true);
-
     // Zero-arg commands must not swallow following tokens
     const seq = compileMicro('\\fermata F# \\mf \\caesura');
     expect(seq.heightEm).toBeGreaterThanOrEqual(1.2);
@@ -323,23 +418,11 @@ describe('3-Tier Embedding Modes (Display, Compact-Inline, Micro-Inline)', () =>
       expect(pathRes.svg).toContain('<path ');
     }
 
-    // Invalid arg falls back to microText cleanly
-    const badDeg = compileMicro('\\deg{9}');
-    expect(badDeg.heightEm).toBeGreaterThanOrEqual(1.2);
-    expect(badDeg.heightEm).toBeLessThanOrEqual(1.45);
-    expect(badDeg.tree.items.some((i): i is TextBox => i.kind === 'text' && i.text === '\\deg 9')).toBe(true);
-
     // Brace args also work with other ARG_COMMANDS in sequence
     const seq = compileMicro('\\rn{V^6_5/V} \\deg{#4}');
     expect(seq.heightEm).toBeLessThanOrEqual(1.45);
     expect(seq.tree.items.some((i): i is PolygonShape => i.kind === 'polygon' && i.role === 'degreeCaret')).toBe(true);
 
-    // Unterminated brace/quote arguments must fall back to literal text, never render a caret
-    for (const unclosed of ['\\deg{3', '\\deg "3']) {
-      const res = compileMicro(unclosed);
-      expect(res.tree.items.some((i) => i.role === 'degreeCaret')).toBe(false);
-      expect(res.tree.items.some((i): i is TextBox => i.kind === 'text')).toBe(true);
-    }
   });
 
   it('CHORD-SYM-01 & MICRO-02 share identical chord accidental glyphs between Compact and Micro-Inline', () => {

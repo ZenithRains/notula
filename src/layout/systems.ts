@@ -1568,8 +1568,10 @@ function solveSystemMeasures(
         effectiveClosingBarline === ':|' || effectiveClosingBarline === ':|:'
           ? metrics.engravingDefaults.repeatBarlineDotSeparation + metrics.glyphs.repeatDot.width
           : 0;
+      const trailingStaffGap = options.isCompact && mIdx === totalMeasureCount - 1 &&
+        options.suppressFinalImplicitBarline && effectiveClosingBarline === '|' ? 1.3 : 0;
       const minEndAfterLast = Math.max(
-        maxRightAfterLast + repeatBarDotAllowance,
+        maxRightAfterLast + repeatBarDotAllowance + trailingStaffGap,
         lastSliceX + Math.max(...lastSlice.slots.map((s) => s.col.rightExtent), 0) + preBarlineGap,
         maxDynRightWithGap
       );

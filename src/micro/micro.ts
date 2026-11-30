@@ -1,5 +1,5 @@
 import { clamp } from '../core/number.js';
-import { hasOwn, parseLeadSheetChordText, type BaseDurationDen, type ClefName } from '../dsl/ast.js';
+import { hasOwn, parseLeadSheetChordText, type BaseDurationDen, type ClefName, type ParsedLeadSheetChord } from '../dsl/ast.js';
 import { isSafeCssColor } from '../core/color.js';
 import type { ScaleDegreeIR } from '../ir/types.js';
 import {
@@ -69,7 +69,8 @@ type MicroToken =
   | { readonly kind: 'command'; readonly name: string; readonly arg: string }
   | { readonly kind: 'word'; readonly text: string };
 
-const ARG_COMMANDS = new Set(['note', 'rest', 'rn', 'fig', 'clef', 'time', 'deg']);
+const ARG_COMMANDS = new Set(['note', 'rest', 'rn', 'fig', 'clef', 'time', 'deg', 'pitch']);
+const PITCH_ACCIDENTALS = { is: '#', es: 'b', isis: '##', eses: 'bb' } as const;
 
 const BREATH_GLYPH_MAP: Readonly<Record<string, { readonly glyph: SmuflGlyphName; readonly scale: number; readonly y: number }>> = {
   breathe: { glyph: 'breathMarkComma', scale: 1.35, y: 0.55 },
@@ -77,52 +78,51 @@ const BREATH_GLYPH_MAP: Readonly<Record<string, { readonly glyph: SmuflGlyphName
 };
 
 function tokenizeMicro(expr: string): MicroToken[] {
-  const bounded = expr.length > MAX_MICRO_LENGTH ? expr.slice(0, MAX_MICRO_LENGTH) : expr;
+  if (expr.length > MAX_MICRO_LENGTH) return [];
   const tokens: MicroToken[] = [];
   let i = 0;
 
   const skipWs = (): void => {
-    while (i < bounded.length && /\s/.test(bounded[i]!)) i += 1;
+    while (i < expr.length && /\s/.test(expr[i]!)) i += 1;
   };
 
-  while (i < bounded.length && tokens.length < MAX_MICRO_TOKENS) {
+  while (i < expr.length) {
     skipWs();
-    if (i >= bounded.length) break;
+    if (i >= expr.length) break;
+    if (tokens.length >= MAX_MICRO_TOKENS) return [];
 
-    if (bounded[i] === '\\') {
+    if (expr[i] === '\\') {
       i += 1;
       const cmdStart = i;
-      while (i < bounded.length && /[a-zA-Z]/.test(bounded[i]!)) i += 1;
-      const name = bounded.slice(cmdStart, i);
+      while (i < expr.length && /[a-zA-Z]/.test(expr[i]!)) i += 1;
+      const name = expr.slice(cmdStart, i);
       let arg = '';
       if (ARG_COMMANDS.has(name)) {
         skipWs();
-        const ch = bounded[i];
+        const ch = expr[i];
         if (ch === '"' || ch === '{') {
           const close = ch === '"' ? '"' : '}';
           i += 1;
           const sStart = i;
-          while (i < bounded.length && bounded[i] !== close) i += 1;
-          if (bounded[i] === close) {
-            arg = bounded.slice(sStart, i);
-            i += 1;
-          } else {
-            tokens.push({ kind: 'word', text: `\\${name}${ch}${bounded.slice(sStart)}` });
-            continue;
-          }
+          while (i < expr.length && expr[i] !== close) i += 1;
+          if (i === expr.length) return [];
+          arg = expr.slice(sStart, i).trim();
+          i += 1;
         } else {
           const aStart = i;
-          while (i < bounded.length && !/\s/.test(bounded[i]!)) i += 1;
-          arg = bounded.slice(aStart, i);
+          while (i < expr.length && !/[\s\\]/.test(expr[i]!)) i += 1;
+          arg = expr.slice(aStart, i);
         }
+        if (!arg) return [];
       }
+      if (i < expr.length && !/[\s\\]/.test(expr[i]!)) return [];
       tokens.push({ kind: 'command', name, arg });
       continue;
     }
 
     const wStart = i;
-    while (i < bounded.length && !/\s/.test(bounded[i]!)) i += 1;
-    tokens.push({ kind: 'word', text: bounded.slice(wStart, i) });
+    while (i < expr.length && !/[\s\\]/.test(expr[i]!)) i += 1;
+    tokens.push({ kind: 'word', text: expr.slice(wStart, i) });
   }
 
   return tokens;
@@ -152,6 +152,7 @@ export function compileMicroCore(
   const tokens = tokenizeMicro(expr);
   const items: LayoutItem[] = [];
   let cursorX = 0;
+  let hasFig = false;
   const itemGap = 0.75;
 
   const pushItem = (it: LayoutItem): void => {
@@ -184,18 +185,31 @@ export function compileMicroCore(
     }
   };
 
-  for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+  const pushShiftedBuilt = (
+    built: { readonly items: readonly LayoutItem[]; readonly width: number },
+    dy = 0
+  ): void => {
+    for (const it of built.items) {
+      const shifted = shiftItem(it, 'x', cursorX);
+      pushItem(dy ? shiftItem(shifted, 'y', dy) : shifted);
+    }
+    cursorX += built.width;
+  };
+  const pushChord = (chord: ParsedLeadSheetChord): void => {
+    pushShiftedBuilt(buildLeadSheetChordLocalItems(chord, metrics, { textRole: 'microText' }));
+  };
+
+  let tIdx = 0;
+  for (; tIdx < tokens.length; tIdx++) {
     const tok = tokens[tIdx]!;
     if (tIdx > 0) cursorX += itemGap;
 
     if (tok.kind === 'command') {
-      const pushCmdFallback = (): void =>
-        pushText(tok.arg ? `\\${tok.name} ${tok.arg}` : `\\${tok.name}`, 2.6);
-
       if (tok.name === 'note' || tok.name === 'rest') {
         const m = /^(1|2|4|8|16|32)(\.{0,2})$/.exec(tok.arg);
-        const den = m?.[1] ?? '4';
-        const dots = m?.[2]?.length ?? 0;
+        if (!m) break;
+        const den = m[1]!;
+        const dots = m[2]!.length;
         if (tok.name === 'note') {
           const ng = makeGlyphBox(
             tempoNoteGlyphForUnit(Number(den) as BaseDurationDen),
@@ -226,39 +240,44 @@ export function compileMicroCore(
         continue;
       }
 
-      const pushShiftedBuilt = (built: { readonly items: readonly LayoutItem[]; readonly width: number }): void => {
-        for (const it of built.items) pushItem(shiftItem(it, 'x', cursorX));
-        cursorX += built.width;
-      };
-
       if (tok.name === 'rn') {
         pushShiftedBuilt(buildRomanNumeralItems(tok.arg, 2.75, metrics, undefined, undefined, 'microText'));
         continue;
       }
 
       if (tok.name === 'fig') {
-        const rows = tok.arg
-          .split('/')
-          .filter((r) => r.length > 0)
-          .slice(0, MAX_MICRO_FIG_ROWS)
-          .map((r) => r.slice(0, MAX_MICRO_FIG_CHARS));
-        const scale = rows.length <= 2 ? 1.45 : 1.1;
-        pushShiftedBuilt(buildFiguredBassStack(rows, 1.5 * scale, metrics, scale, undefined, undefined, 'microText'));
+        const rows = tok.arg.split('/');
+        if (rows.length > MAX_MICRO_FIG_ROWS ||
+            rows.some(row => row.length > MAX_MICRO_FIG_CHARS || !/^[0-9#bn+\-]+$/.test(row))) break;
+        const stack = buildFiguredBassStack(rows, 2.25, metrics, 1.55, undefined, undefined, 'microText');
+        const bottom = rows.length === 1 ? stack.minY : -0.2 * (stack.maxY - stack.minY);
+        pushShiftedBuilt(stack, bottom - stack.minY);
+        hasFig = true;
+        continue;
+      }
+
+      if (tok.name === 'pitch') {
+        const name = tok.arg.replace(/^([ae])s(es)?$/, '$1es$2');
+        const pitch = /^([a-g])(isis|eses|is|es)?$/.exec(name);
+        if (!pitch) break;
+        const suffix = pitch[2] as keyof typeof PITCH_ACCIDENTALS | undefined;
+        pushChord({
+          root: pitch[1]!.toUpperCase(),
+          rootAccidental: suffix && PITCH_ACCIDENTALS[suffix],
+          quality: '',
+        });
         continue;
       }
 
       if (tok.name === 'deg') {
         const dm = /^([#bn])?([1-7])$/.exec(tok.arg.trim());
-        if (dm) {
-          const degIR: ScaleDegreeIR = {
-            degree: Number(dm[2]) as 1 | 2 | 3 | 4 | 5 | 6 | 7,
-            ...(dm[1] ? { accidental: dm[1] as '#' | 'b' | 'n' } : {}),
-            placement: 'above',
-          };
-          pushShiftedBuilt(buildScaleDegreeLocalItems(degIR, 1.05, metrics));
-        } else {
-          pushCmdFallback();
-        }
+        if (!dm) break;
+        const degIR: ScaleDegreeIR = {
+          degree: Number(dm[2]) as 1 | 2 | 3 | 4 | 5 | 6 | 7,
+          accidental: dm[1] as ScaleDegreeIR['accidental'],
+          placement: 'above',
+        };
+        pushShiftedBuilt(buildScaleDegreeLocalItems(degIR, 1.05, metrics, undefined, undefined, 0.23));
         continue;
       }
 
@@ -266,13 +285,11 @@ export function compileMicroCore(
         const gName = hasOwn(CLEF_SPECS, tok.arg)
           ? CLEF_SPECS[tok.arg as ClefName].glyphName
           : null;
-        if (gName) {
-          const gm = metrics.glyphs[gName];
-          const sc = 2.35 / Math.max(0.1, gm.height);
-          pushScaledGlyph(gName, 0, -0.20 - gm.bBoxSW[1] * sc, sc, 'clef');
-        } else {
-          pushCmdFallback();
-        }
+        if (!gName) break;
+        const gm = metrics.glyphs[gName];
+        const isTreble = gName.startsWith('gClef');
+        const sc = (isTreble ? 2.85 : 2.35) / Math.max(0.1, gm.height);
+        pushScaledGlyph(gName, 0, (isTreble ? -0.35 : -0.20) - gm.bBoxSW[1] * sc, sc, 'clef');
         continue;
       }
 
@@ -285,34 +302,31 @@ export function compileMicroCore(
           pushScaledGlyph(gName, 0, originY, sc, 'timeSig');
         } else {
           const tm = /^(\d{1,2})\/(\d{1,2})$/.exec(tok.arg);
-          if (tm) {
-            const sc = 0.55;
-            const digitGap = 0.08 * sc;
-            const rowWidth = (digits: string): number => {
-              let w = 0;
-              for (let d = 0; d < digits.length; d++) {
-                w += metrics.glyphs[`timeSig${digits[d]!}` as SmuflGlyphName].width * sc + (d > 0 ? digitGap : 0);
-              }
-              return w;
-            };
-            const numW = rowWidth(tm[1]!);
-            const denW = rowWidth(tm[2]!);
-            const maxWidth = Math.max(numW, denW);
-            const emitRow = (digits: string, w: number, y: number): void => {
-              let rx = cursorX + (maxWidth - w) / 2;
-              for (const ch of digits) {
-                const gName = `timeSig${ch}` as SmuflGlyphName;
-                const dg = makeLeftAlignedGlyphBox(gName, rx, y, 'timeSig', metrics, sc);
-                pushItem(dg);
-                rx = dg.bbox.maxX + digitGap;
-              }
-            };
-            emitRow(tm[1]!, numW, 1.66);
-            emitRow(tm[2]!, denW, 0.34);
-            cursorX += maxWidth;
-          } else {
-            pushCmdFallback();
-          }
+          if (!tm || Number(tm[1]) === 0 || Number(tm[2]) === 0) break;
+          const sc = 0.55;
+          const digitGap = 0.08 * sc;
+          const rowWidth = (digits: string): number => {
+            let w = 0;
+            for (let d = 0; d < digits.length; d++) {
+              w += metrics.glyphs[`timeSig${digits[d]!}` as SmuflGlyphName].width * sc + (d > 0 ? digitGap : 0);
+            }
+            return w;
+          };
+          const numW = rowWidth(tm[1]!);
+          const denW = rowWidth(tm[2]!);
+          const maxWidth = Math.max(numW, denW);
+          const emitRow = (digits: string, w: number, y: number): void => {
+            let rx = cursorX + (maxWidth - w) / 2;
+            for (const ch of digits) {
+              const gName = `timeSig${ch}` as SmuflGlyphName;
+              const dg = makeLeftAlignedGlyphBox(gName, rx, y, 'timeSig', metrics, sc);
+              pushItem(dg);
+              rx = dg.bbox.maxX + digitGap;
+            }
+          };
+          emitRow(tm[1]!, numW, 1.66);
+          emitRow(tm[2]!, denW, 0.34);
+          cursorX += maxWidth;
         }
         continue;
       }
@@ -348,8 +362,7 @@ export function compileMicroCore(
         continue;
       }
 
-      pushText(`\\${tok.name}`, 2.6);
-      continue;
+      break;
     }
 
     // Word token: standalone accidental (#, ##, x, b, bb, n), Pitch+Accidental, or Lead-Sheet/Slash Chord
@@ -361,19 +374,17 @@ export function compileMicroCore(
 
     const parsedChord = parseLeadSheetChordText(tok.text);
     if (parsedChord) {
-      const built = buildLeadSheetChordLocalItems(parsedChord, metrics, {
-        scale: 1,
-        textRole: 'microText',
-        boldRoot: false,
-      });
-      for (const it of built.items) pushItem(shiftItem(it, 'x', cursorX));
-      cursorX += built.width;
+      pushChord(parsedChord);
       continue;
     }
 
     pushText(tok.text, 2.75);
   }
 
+  if (tIdx < tokens.length) {
+    items.length = 0;
+    cursorX = 0;
+  }
   let minX = 0;
   let maxX = Math.max(1.0, cursorX);
   let minY = -0.35;
@@ -394,14 +405,16 @@ export function compileMicroCore(
   const effMinY = minY - padY;
   const effMaxY = maxY + padY;
 
-  // Baseline-anchored em budget (EMB-03) scaled cleanly within targetBudgetH (default 1.45em)
   const scaleFactor = targetBudgetH / 1.45;
-  const ascentBudgetEm = 1.15 * scaleFactor;
-  const descentBudgetEm = 0.3 * scaleFactor;
-  const emPerSp = Math.min(
-    ascentBudgetEm / Math.max(2.6, effMaxY),
-    descentBudgetEm / Math.max(0.65, -effMinY)
-  );
+  let emPerSp: number;
+  if (items.some(item => item.kind === 'text' && item.y === 0)) {
+    // Keep the text size fixed as ink above the baseline grows.
+    emPerSp = 0.39 * scaleFactor;
+  } else if (hasFig && items.length) {
+    emPerSp = targetBudgetH / (effMaxY - effMinY);
+  } else {
+    emPerSp = scaleFactor * Math.min(1.15 / Math.max(2.6, effMaxY), 0.3 / Math.max(0.65, -effMinY));
+  }
 
   const heightEm = (effMaxY - effMinY) * emPerSp;
   const widthEm = viewWidth * emPerSp;
